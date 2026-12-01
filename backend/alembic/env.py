@@ -18,9 +18,12 @@ if config.config_file_name is not None:
 
 target_metadata = Base.metadata
 
-# Override sqlalchemy.url with environment configuration if not already provided
-if not config.get_main_option("sqlalchemy.url"):
-    config.set_main_option("sqlalchemy.url", settings.DATABASE_URL)
+DEFAULT_INI_DATABASE_URL = "postgresql+asyncpg://postgres:postgres@localhost:5432/scholarpal"
+configured_url = config.get_main_option("sqlalchemy.url")
+if not configured_url or (
+    configured_url == DEFAULT_INI_DATABASE_URL and settings.DATABASE_URL != DEFAULT_INI_DATABASE_URL
+):
+    config.set_main_option("sqlalchemy.url", settings.DATABASE_URL.replace("%", "%%"))
 
 
 def run_migrations_offline() -> None:
