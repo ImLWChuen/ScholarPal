@@ -41,3 +41,12 @@ class MessageResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     message: str = Field(..., description="Response message")
+
+
+class OAuthLinkRequest(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    link_token: str = Field(..., min_length=1, description="Signed pending OAuth link token")
+    password: str = Field(
+        ..., min_length=1, description="Existing account password to prove ownership"
+    )

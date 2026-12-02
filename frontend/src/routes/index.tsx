@@ -1,5 +1,6 @@
 import { createBrowserRouter } from "react-router-dom";
 import { Layout } from "../components/Layout";
+import { ProtectedRoute } from "../components/ProtectedRoute";
 import { DashboardPage } from "../pages/DashboardPage";
 import { ProfilePage } from "../pages/ProfilePage";
 import { ScholarshipsPage } from "../pages/ScholarshipsPage";
@@ -8,24 +9,46 @@ import { ApplicationsPage } from "../pages/ApplicationsPage";
 import { InterviewsPage } from "../pages/InterviewsPage";
 import { ComparisonPage } from "../pages/ComparisonPage";
 import { AdminPage } from "../pages/AdminPage";
+import { LoginPage } from "../pages/LoginPage";
+import { RegisterPage } from "../pages/RegisterPage";
 import { NotFoundPage } from "../pages/NotFoundPage";
 
 export const router = createBrowserRouter([
+  {
+    path: "/login",
+    element: <LoginPage />,
+  },
+  {
+    path: "/register",
+    element: <RegisterPage />,
+  },
   {
     path: "/",
     element: <Layout />,
     children: [
       {
         index: true,
-        element: <DashboardPage />,
+        element: (
+          <ProtectedRoute>
+            <DashboardPage />
+          </ProtectedRoute>
+        ),
       },
       {
         path: "dashboard",
-        element: <DashboardPage />,
+        element: (
+          <ProtectedRoute>
+            <DashboardPage />
+          </ProtectedRoute>
+        ),
       },
       {
         path: "profile",
-        element: <ProfilePage />,
+        element: (
+          <ProtectedRoute requiredRole="student">
+            <ProfilePage />
+          </ProtectedRoute>
+        ),
       },
       {
         path: "scholarships",
@@ -37,19 +60,35 @@ export const router = createBrowserRouter([
       },
       {
         path: "applications",
-        element: <ApplicationsPage />,
+        element: (
+          <ProtectedRoute requiredRole="student">
+            <ApplicationsPage />
+          </ProtectedRoute>
+        ),
       },
       {
         path: "interviews",
-        element: <InterviewsPage />,
+        element: (
+          <ProtectedRoute requiredRole="student">
+            <InterviewsPage />
+          </ProtectedRoute>
+        ),
       },
       {
         path: "comparison",
-        element: <ComparisonPage />,
+        element: (
+          <ProtectedRoute>
+            <ComparisonPage />
+          </ProtectedRoute>
+        ),
       },
       {
         path: "admin",
-        element: <AdminPage />,
+        element: (
+          <ProtectedRoute requiredRole="administrator">
+            <AdminPage />
+          </ProtectedRoute>
+        ),
       },
       {
         path: "*",

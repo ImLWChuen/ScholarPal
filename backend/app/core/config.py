@@ -57,6 +57,18 @@ class Settings(BaseSettings):
     REFRESH_COOKIE_PATH: str = "/api/v1/auth"
     REFRESH_COOKIE_SAMESITE: str = "lax"
     REFRESH_COOKIE_SECURE: bool = False
+    FRONTEND_BASE_URL: str = "http://localhost:5173"
+
+    # External OAuth / OIDC Providers (Google & Apple)
+    OAUTH_STATE_COOKIE_NAME: str = "scholarpal_oauth_state"
+    GOOGLE_CLIENT_ID: str | None = None
+    GOOGLE_CLIENT_SECRET: str | None = None
+    GOOGLE_REDIRECT_URI: str = "http://localhost:8000/api/v1/auth/oauth/google/callback"
+    APPLE_CLIENT_ID: str | None = None
+    APPLE_TEAM_ID: str | None = None
+    APPLE_KEY_ID: str | None = None
+    APPLE_PRIVATE_KEY: str | None = None
+    APPLE_REDIRECT_URI: str = "http://localhost:8000/api/v1/auth/oauth/apple/callback"
 
     # Login Rate Limiting
     LOGIN_RATE_LIMIT_MAX_ATTEMPTS: int = 5

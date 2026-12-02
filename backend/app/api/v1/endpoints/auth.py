@@ -1,15 +1,29 @@
 from __future__ import annotations
 
 import asyncio
+from urllib.parse import parse_qs, urlencode
 from uuid import uuid4
 
 import jwt
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi.responses import RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, get_db, require_admin, require_student
 from app.core.config import settings
+from app.core.oauth import (
+    OAuthIdentity,
+    OAuthProviderError,
+    build_apple_authorize_url,
+    build_google_authorize_url,
+    create_oauth_state_token,
+    create_pending_link_token,
+    decode_pending_link_token,
+    exchange_apple_code,
+    exchange_google_code,
+    verify_oauth_state_token,
+)
 from app.core.rate_limiter import get_login_rate_limit_key, login_rate_limiter
 from app.core.security import (
     create_access_token,
@@ -23,11 +37,12 @@ from app.core.security import (
 from app.domain.auth_schemas import (
     LoginRequest,
     MessageResponse,
+    OAuthLinkRequest,
     RefreshTokenResponse,
     RegisterRequest,
     TokenResponse,
 )
-from app.domain.profile_preparation.models import StudentProfile, User
+from app.domain.profile_preparation.models import OAuthAccount, StudentProfile, User
 from app.domain.profile_preparation.schemas import UserRead
 from app.domain.shared_enums import UserRole
 
@@ -271,3 +286,332 @@ async def test_admin_role(
         "user_id": current_admin.id,
         "role": current_admin.role,
     }
+
+
+def _set_refresh_cookie(response: Response, refresh_token: str) -> None:
+    response.set_cookie(
+        key=settings.REFRESH_COOKIE_NAME,
+        value=refresh_token,
+        httponly=True,
+        secure=settings.REFRESH_COOKIE_SECURE,
+        samesite=settings.REFRESH_COOKIE_SAMESITE,
+        max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400,
+        path=settings.REFRESH_COOKIE_PATH,
+    )
+
+
+def _frontend_error_redirect(message: str, provider: str | None = None) -> RedirectResponse:
+    params: dict[str, str] = {"oauth_error": message}
+    if provider:
+        params["oauth_provider"] = provider
+    url = f"{settings.FRONTEND_BASE_URL.rstrip('/')}/login?{urlencode(params)}"
+    resp = RedirectResponse(url=url, status_code=status.HTTP_302_FOUND)
+    resp.delete_cookie(key=settings.OAUTH_STATE_COOKIE_NAME, path="/api/v1/auth")
+    return resp
+
+
+def _safe_next_path(next_path: str | None, role: str) -> str:
+    if role == UserRole.ADMINISTRATOR.value:
+        return "/admin"
+    if (
+        next_path
+        and next_path.startswith("/")
+        and not next_path.startswith("//")
+        and next_path not in {"/login", "/register", "/admin"}
+    ):
+        return next_path
+    return "/dashboard"
+
+
+async def _complete_oauth_callback(
+    db: AsyncSession,
+    identity: OAuthIdentity,
+    next_path: str | None,
+) -> RedirectResponse:
+    # 1. Existing linked provider identity (handles Apple private relay & absent name)
+    oauth_acc = await db.scalar(
+        select(OAuthAccount).where(
+            OAuthAccount.provider == identity.provider,
+            OAuthAccount.provider_subject == identity.subject,
+        )
+    )
+    if oauth_acc:
+        user = await db.scalar(select(User).where(User.id == oauth_acc.user_id))
+        if not user or not user.is_active:
+            return _frontend_error_redirect(
+                "This ScholarPal account is inactive.", provider=identity.provider
+            )
+        dest = _safe_next_path(next_path, user.role)
+        resp = RedirectResponse(
+            url=f"{settings.FRONTEND_BASE_URL.rstrip('/')}{dest}",
+            status_code=status.HTTP_302_FOUND,
+        )
+        _set_refresh_cookie(resp, create_refresh_token(subject=user.id))
+        resp.delete_cookie(key=settings.OAUTH_STATE_COOKIE_NAME, path="/api/v1/auth")
+        return resp
+
+    # 2. Email matches an existing unlinked account -> require proof of ownership first
+    existing_user = await db.scalar(select(User).where(User.email == identity.email))
+    if existing_user:
+        if not existing_user.is_active:
+            return _frontend_error_redirect(
+                "This ScholarPal account is inactive.", provider=identity.provider
+            )
+        link_token = create_pending_link_token(
+            user_id=existing_user.id,
+            provider=identity.provider,
+            provider_subject=identity.subject,
+            email=identity.email,
+        )
+        params = urlencode(
+            {
+                "oauth_link": link_token,
+                "email": identity.email,
+                "provider": identity.provider,
+            }
+        )
+        resp = RedirectResponse(
+            url=f"{settings.FRONTEND_BASE_URL.rstrip('/')}/login?{params}",
+            status_code=status.HTTP_302_FOUND,
+        )
+        resp.delete_cookie(key=settings.OAUTH_STATE_COOKIE_NAME, path="/api/v1/auth")
+        return resp
+
+    # 3. First-time OAuth registration -> create one student account & onboarding profile
+    user_id = f"usr-{uuid4()}"
+    fallback_name = (
+        identity.full_name
+        or (identity.email.split("@")[0].replace(".", " ").title() if "@" in identity.email else "")
+        or "ScholarPal Student"
+    )
+    new_user = User(
+        id=user_id,
+        email=identity.email,
+        hashed_password="",
+        full_name=fallback_name[:255],
+        role=UserRole.STUDENT.value,
+        is_active=True,
+        is_verified=True,
+    )
+    db.add(new_user)
+    db.add(StudentProfile(id=f"prof-{uuid4()}", user_id=user_id))
+    db.add(
+        OAuthAccount(
+            id=f"oauth-{uuid4()}",
+            user_id=user_id,
+            provider=identity.provider,
+            provider_subject=identity.subject,
+            provider_email=identity.email,
+        )
+    )
+    await db.commit()
+
+    resp = RedirectResponse(
+        url=f"{settings.FRONTEND_BASE_URL.rstrip('/')}/profile",
+        status_code=status.HTTP_302_FOUND,
+    )
+    _set_refresh_cookie(resp, create_refresh_token(subject=user_id))
+    resp.delete_cookie(key=settings.OAUTH_STATE_COOKIE_NAME, path="/api/v1/auth")
+    return resp
+
+
+@router.get(
+    "/oauth/{provider}/login",
+    summary="Initiate Google or Apple OAuth/OIDC authorization redirect",
+)
+async def oauth_login(
+    provider: str,
+    next: str | None = Query(default=None),
+) -> RedirectResponse:
+    provider_clean = provider.lower().strip()
+    if provider_clean not in {"google", "apple"}:
+        return _frontend_error_redirect("Unsupported sign-in provider.")
+
+    state, nonce = create_oauth_state_token(provider_clean, next_path=next)
+    try:
+        if provider_clean == "google":
+            authorize_url = build_google_authorize_url(state, nonce)
+        else:
+            authorize_url = build_apple_authorize_url(state, nonce)
+    except OAuthProviderError as err:
+        return _frontend_error_redirect(err.message, provider=provider_clean)
+
+    resp = RedirectResponse(url=authorize_url, status_code=status.HTTP_302_FOUND)
+    resp.set_cookie(
+        key=settings.OAUTH_STATE_COOKIE_NAME,
+        value=state,
+        httponly=True,
+        secure=settings.REFRESH_COOKIE_SECURE,
+        samesite="lax",
+        max_age=600,
+        path="/api/v1/auth",
+    )
+    return resp
+
+
+@router.get(
+    "/oauth/google/callback",
+    summary="Handle Google OAuth callback",
+)
+async def google_oauth_callback(
+    request: Request,
+    code: str | None = Query(default=None),
+    state: str | None = Query(default=None),
+    error: str | None = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> RedirectResponse:
+    if error:
+        msg = (
+            "Google sign-in was cancelled. You can try again or sign in with email."
+            if error == "access_denied"
+            else f"Google sign-in failed ({error}). Please try again."
+        )
+        return _frontend_error_redirect(msg, provider="google")
+
+    if not code:
+        return _frontend_error_redirect("Missing Google authorization code.", provider="google")
+
+    try:
+        state_payload = verify_oauth_state_token(
+            state,
+            request.cookies.get(settings.OAUTH_STATE_COOKIE_NAME),
+            expected_provider="google",
+        )
+        identity = await exchange_google_code(code, expected_nonce=state_payload.get("nonce"))
+        return await _complete_oauth_callback(
+            db, identity, next_path=state_payload.get("next_path")
+        )
+    except OAuthProviderError as err:
+        return _frontend_error_redirect(err.message, provider="google")
+
+
+@router.post(
+    "/oauth/apple/callback",
+    summary="Handle Apple Sign In form_post callback",
+)
+async def apple_oauth_callback_post(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+) -> RedirectResponse:
+    raw_body = (await request.body()).decode("utf-8", errors="ignore")
+    form = {k: v[0] for k, v in parse_qs(raw_body, keep_blank_values=True).items() if v}
+    code = form.get("code")
+    state = form.get("state")
+    error = form.get("error")
+    user = form.get("user")
+
+    if error:
+        msg = (
+            "Apple sign-in was cancelled. You can try again or sign in with email."
+            if error in {"user_cancelled_authorize", "access_denied"}
+            else f"Apple sign-in failed ({error}). Please try again."
+        )
+        return _frontend_error_redirect(msg, provider="apple")
+
+    if not code:
+        return _frontend_error_redirect("Missing Apple authorization code.", provider="apple")
+
+    try:
+        state_payload = verify_oauth_state_token(
+            state,
+            request.cookies.get(settings.OAUTH_STATE_COOKIE_NAME),
+            expected_provider="apple",
+        )
+        identity = await exchange_apple_code(
+            code,
+            expected_nonce=state_payload.get("nonce"),
+            user_json=user,
+        )
+        return await _complete_oauth_callback(
+            db, identity, next_path=state_payload.get("next_path")
+        )
+    except OAuthProviderError as err:
+        return _frontend_error_redirect(err.message, provider="apple")
+
+
+@router.get(
+    "/oauth/apple/callback",
+    summary="Handle Apple Sign In GET error/cancellation fallback",
+)
+async def apple_oauth_callback_get(
+    error: str | None = Query(default=None),
+) -> RedirectResponse:
+    msg = (
+        "Apple sign-in was cancelled. You can try again or sign in with email."
+        if error in {"user_cancelled_authorize", "access_denied"}
+        else "Apple sign-in could not be completed. Please try again."
+    )
+    return _frontend_error_redirect(msg, provider="apple")
+
+
+@router.post(
+    "/oauth/link",
+    response_model=TokenResponse,
+    summary="Verify existing account password to link an OAuth provider identity",
+)
+async def link_oauth_account(
+    data: OAuthLinkRequest,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+) -> TokenResponse:
+    try:
+        payload = decode_pending_link_token(data.link_token)
+    except OAuthProviderError as err:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=err.message,
+        ) from err
+
+    user_id = payload.get("user_id")
+    provider = payload.get("provider")
+    provider_subject = payload.get("provider_subject")
+    provider_email = payload.get("email")
+
+    user = await db.scalar(select(User).where(User.id == user_id))
+    if not user or not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Account not found or inactive.",
+        )
+
+    if not user.hashed_password:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This account does not have a password set. Sign in with its linked provider.",
+        )
+
+    password_ok = await asyncio.to_thread(verify_password, data.password, user.hashed_password)
+    if not password_ok:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incorrect password. Ownership could not be verified.",
+        )
+
+    existing_link = await db.scalar(
+        select(OAuthAccount).where(
+            OAuthAccount.provider == provider,
+            OAuthAccount.provider_subject == provider_subject,
+        )
+    )
+    if not existing_link:
+        db.add(
+            OAuthAccount(
+                id=f"oauth-{uuid4()}",
+                user_id=user.id,
+                provider=provider,
+                provider_subject=provider_subject,
+                provider_email=provider_email,
+            )
+        )
+        await db.commit()
+
+    access_token = create_access_token(subject=user.id, role=user.role)
+    refresh_token = create_refresh_token(subject=user.id)
+    _set_refresh_cookie(response, refresh_token)
+
+    return TokenResponse(
+        access_token=access_token,
+        token_type="bearer",
+        expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        user=UserRead.model_validate(user),
+    )
