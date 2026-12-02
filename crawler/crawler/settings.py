@@ -2,13 +2,15 @@
 Scrapy settings for ScholarPal crawler project.
 """
 
+import sys
+
 BOT_NAME = "crawler"
 
 SPIDER_MODULES = ["crawler.spiders"]
 NEWSPIDER_MODULE = "crawler.spiders"
 
 # Crawl responsibly by identifying yourself (and your website/contact)
-USER_AGENT = "ScholarPalBot/0.1 (+https://scholarpal.my/bot; info@scholarpal.my)"
+USER_AGENT = "ScholarPal-Crawler/1.0 (+https://scholarpal.my/bot; info@scholarpal.my)"
 
 # Obey robots.txt rules
 ROBOTSTXT_OBEY = True
@@ -16,11 +18,17 @@ ROBOTSTXT_OBEY = True
 # Configure maximum concurrent requests performed by Scrapy
 CONCURRENT_REQUESTS = 8
 
-# Configure a delay for requests for the same website
-DOWNLOAD_DELAY = 1.0
+# Configure polite crawl delay and AutoThrottle per source feasibility policy
+DOWNLOAD_DELAY = 2.0
+AUTOTHROTTLE_ENABLED = True
+AUTOTHROTTLE_START_DELAY = 2.0
+AUTOTHROTTLE_MAX_DELAY = 10.0
 
 # Disable cookies (enabled by default)
 COOKIES_ENABLED = False
+
+# MemoryUsage relies on stdlib 'resource', which is unavailable on Windows
+MEMUSAGE_ENABLED = sys.platform != "win32"
 
 # Enable or disable downloader middlewares
 DOWNLOADER_MIDDLEWARES = {
