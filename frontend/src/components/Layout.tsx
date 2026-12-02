@@ -1,19 +1,16 @@
-import React from "react";
 import { Outlet } from "react-router-dom";
 import { Navbar } from "./Navbar";
+import { useAuth } from "../features/auth/AuthContext";
 
-export const Layout: React.FC = () => {
+export function Layout() {
+  const { user } = useAuth();
+
   return (
-    <div className="app-container">
-      <Navbar />
+    <div className="app-container workspace-shell">
+      <Navbar user={user} />
       <main className="content-container">
         <Outlet />
       </main>
-      <footer className="footer">
-        <div className="footer-container">
-          <p>© {new Date().getFullYear()} ScholarPal — Malaysian Scholarship Portal</p>
-        </div>
-      </footer>
     </div>
   );
-};
+}

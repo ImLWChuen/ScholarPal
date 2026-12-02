@@ -55,19 +55,19 @@ export const RequirementOutcomeBadge: React.FC<{ outcome: RequirementOutcome }> 
     case RequirementOutcome.SATISFIED:
       return (
         <Badge variant="success" className="req-pill">
-          <CheckCircle2 size={12} style={{ marginRight: 4 }} /> Satisfied
+          <CheckCircle2 size={12} style={{ marginRight: 4 }} /> Meets requirement
         </Badge>
       );
     case RequirementOutcome.UNMET:
       return (
         <Badge variant="danger" className="req-pill">
-          <XCircle size={12} style={{ marginRight: 4 }} /> Unmet
+          <XCircle size={12} style={{ marginRight: 4 }} /> Doesn’t meet requirement
         </Badge>
       );
     case RequirementOutcome.UNRESOLVED:
       return (
         <Badge variant="warning" className="req-pill">
-          <HelpCircle size={12} style={{ marginRight: 4 }} /> Unresolved
+          <HelpCircle size={12} style={{ marginRight: 4 }} /> Needs clarification
         </Badge>
       );
     default:
@@ -137,3 +137,4 @@ export const VersionStatusBadge: React.FC<{ status: VersionStatus }> = ({ status
       return <Badge variant="neutral">{status}</Badge>;
   }
 };
+

@@ -4,12 +4,14 @@ import { useAuth } from "../features/auth/AuthContext";
 
 interface ProtectedRouteProps {
   children: React.ReactNode;
+  guestDestination?: "/" | "/login";
   requiredRole?: "student" | "administrator";
 }
 
 export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
   children,
   requiredRole,
+  guestDestination = "/login",
 }) => {
   const { isAuthenticated, isLoading, user } = useAuth();
   const location = useLocation();
@@ -24,7 +26,7 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
   }
 
   if (!isAuthenticated) {
-    return <Navigate to="/login" state={{ from: location }} replace />;
+    return <Navigate to={guestDestination} state={{ from: location }} replace />;
   }
 
   if (requiredRole && user?.role !== requiredRole) {

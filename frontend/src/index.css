@@ -8,8 +8,8 @@
   --sp-outline: #DFD8CA;
   --sp-input-border: #D8D0C0;
   --sp-font-serif: "Source Serif 4", Georgia, "Times New Roman", serif;
-  --sp-font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  --sp-font-auth: "Montserrat", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --sp-font-sans: "Montserrat", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --sp-font-auth: var(--sp-font-sans);
 
   --primary: #1e40af;
   --primary-hover: #1d4ed8;
@@ -28,7 +28,7 @@
   --text-muted: #64748b;
   --border-color: #e2e8f0;
   --radius: 8px;
-  --font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-family: var(--sp-font-sans);
 }
 
 * {

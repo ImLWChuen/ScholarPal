@@ -26,13 +26,12 @@ export const router = createBrowserRouter([
     element: <RegisterPage />,
   },
   {
-    path: "/",
     element: <Layout />,
     children: [
       {
         path: "dashboard",
         element: (
-          <ProtectedRoute>
+          <ProtectedRoute guestDestination="/">
             <DashboardPage />
           </ProtectedRoute>
         ),
