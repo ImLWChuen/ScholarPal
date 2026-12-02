@@ -13,7 +13,10 @@ import { LoginPage } from "../pages/LoginPage";
 import { RegisterPage } from "../pages/RegisterPage";
 import { NotFoundPage } from "../pages/NotFoundPage";
 
+import { LandingPage } from "../pages/LandingPage";
+
 export const router = createBrowserRouter([
+  { path: "/", element: <LandingPage /> },
   {
     path: "/login",
     element: <LoginPage />,
@@ -26,14 +29,6 @@ export const router = createBrowserRouter([
     path: "/",
     element: <Layout />,
     children: [
-      {
-        index: true,
-        element: (
-          <ProtectedRoute>
-            <DashboardPage />
-          </ProtectedRoute>
-        ),
-      },
       {
         path: "dashboard",
         element: (
