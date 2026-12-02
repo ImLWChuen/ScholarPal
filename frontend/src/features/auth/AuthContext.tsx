@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
+  completeOAuthRegistrationApi,
   fetchCurrentUser,
   linkOAuthAccount,
   loginUser,
@@ -11,13 +12,30 @@ import {
 } from "../../api/auth";
 import { setAccessToken } from "../../api/client";
 
+export class PostRegistrationLoginError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PostRegistrationLoginError";
+  }
+}
+
 interface AuthContextValue {
   user: UserDto | null;
   isAuthenticated: boolean;
   isLoading: boolean;
   login: (email: string, password: string) => Promise<UserDto>;
-  register: (email: string, password: string, fullName: string) => Promise<UserDto>;
+  register: (
+    email: string,
+    password: string,
+    fullName: string,
+    acceptTerms: boolean
+  ) => Promise<UserDto>;
   completeOAuthLink: (linkToken: string, password: string) => Promise<UserDto>;
+  completeOAuthRegistration: (
+    signupToken: string,
+    fullName: string | undefined,
+    acceptTerms: boolean
+  ) => Promise<UserDto>;
   logout: () => Promise<void>;
 }
 
@@ -61,11 +79,27 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const register = useCallback(
-    async (email: string, password: string, fullName: string): Promise<UserDto> => {
-      await registerUser({ email, password, full_name: fullName });
-      const res = await loginUser({ email, password });
-      setUser(res.user);
-      return res.user;
+    async (
+      email: string,
+      password: string,
+      fullName: string,
+      acceptTerms: boolean
+    ): Promise<UserDto> => {
+      await registerUser({
+        email,
+        password,
+        full_name: fullName,
+        accept_terms: acceptTerms,
+      });
+      try {
+        const res = await loginUser({ email, password });
+        setUser(res.user);
+        return res.user;
+      } catch {
+        throw new PostRegistrationLoginError(
+          "Your student account was created, but automatic sign-in failed. Please sign in with your new account."
+        );
+      }
     },
     []
   );
@@ -73,6 +107,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const completeOAuthLink = useCallback(
     async (linkToken: string, password: string): Promise<UserDto> => {
       const res = await linkOAuthAccount({ link_token: linkToken, password });
+      setUser(res.user);
+      return res.user;
+    },
+    []
+  );
+
+  const completeOAuthRegistration = useCallback(
+    async (
+      signupToken: string,
+      fullName: string | undefined,
+      acceptTerms: boolean
+    ): Promise<UserDto> => {
+      const res = await completeOAuthRegistrationApi({
+        signup_token: signupToken,
+        full_name: fullName,
+        accept_terms: acceptTerms,
+      });
       setUser(res.user);
       return res.user;
     },
@@ -94,6 +145,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         login,
         register,
         completeOAuthLink,
+        completeOAuthRegistration,
         logout,
       }}
     >

@@ -4,11 +4,13 @@ import { getOAuthLoginUrl } from "../api/auth";
 interface OAuthProviderButtonsProps {
   nextPath?: string;
   disabled?: boolean;
+  showDivider?: boolean;
 }
 
 export const OAuthProviderButtons: React.FC<OAuthProviderButtonsProps> = ({
   nextPath,
   disabled = false,
+  showDivider = true,
 }) => {
   const handleProviderClick = (provider: "google" | "apple") => {
     if (disabled) return;
@@ -73,11 +75,13 @@ export const OAuthProviderButtons: React.FC<OAuthProviderButtonsProps> = ({
         </button>
       </div>
 
-      <div className="oauth-divider" role="separator" aria-label="or">
-        <span className="oauth-divider-line" />
-        <span className="oauth-divider-text">or</span>
-        <span className="oauth-divider-line" />
-      </div>
+      {showDivider && (
+        <div className="oauth-divider" role="separator" aria-label="or">
+          <span className="oauth-divider-line" />
+          <span className="oauth-divider-text">or</span>
+          <span className="oauth-divider-line" />
+        </div>
+      )}
     </>
   );
 };
