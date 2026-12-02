@@ -23,6 +23,7 @@ from app.domain.extraction_review.models import (
     RequiredDocument,
 )
 from app.domain.profile_preparation.models import (
+    OAuthAccount,
     StudentProfile,
     User,
     UserRole,
@@ -48,6 +49,7 @@ from app.domain.shared_enums import (
 __all__ = [
     # Models
     "User",
+    "OAuthAccount",
     "StudentProfile",
     "Source",
     "Retrieval",

@@ -1,4 +1,5 @@
 from app.domain.profile_preparation.models import (
+    OAuthAccount,
     StudentProfile,
     User,
     UserRole,
@@ -15,6 +16,7 @@ from app.domain.profile_preparation.schemas import (
 )
 
 __all__ = [
+    "OAuthAccount",
     "User",
     "UserRole",
     "StudentProfile",
