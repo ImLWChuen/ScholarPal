@@ -51,21 +51,12 @@ export const router = createBrowserRouter([
     element: <PrivacyNoticePage />,
   },
   {
-    path: "/",
     element: <Layout />,
     children: [
       {
-        index: true,
-        element: (
-          <ProtectedRoute requiredRole="student">
-            <DashboardPage />
-          </ProtectedRoute>
-        ),
-      },
-      {
         path: "dashboard",
         element: (
-          <ProtectedRoute requiredRole="student">
+          <ProtectedRoute requiredRole="student" guestDestination="/">
             <DashboardPage />
           </ProtectedRoute>
         ),

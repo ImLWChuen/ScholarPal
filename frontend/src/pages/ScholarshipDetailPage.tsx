@@ -315,58 +315,22 @@ export const ScholarshipDetailPage: React.FC = () => {
             </div>
           </div>
 
-          <Card
-            title="Recorded Criteria Breakdown"
-            subtitle="Each condition is evaluated strictly using predefined deterministic operators. Subjective criteria are flagged for provider review."
-          >
-            <div className="criteria-table">
-              <div className="criteria-table-head">
-                <span className="col-desc">Requirement Description</span>
-                <span className="col-excerpt">Verbatim Source Excerpt</span>
-                <span className="col-mandatory">Mandatory?</span>
-                <span className="col-status">Outcome</span>
-                <span className="col-reason">Deterministic Rationale</span>
-              </div>
-
-              {baselineEval.evaluations.map((item) => (
-                <div key={item.requirement_id} className="criteria-table-row">
-                  <div className="col-desc">
-                    <strong>{item.description}</strong>
-                  </div>
-                  <div className="col-excerpt">
-                    <blockquote>"{item.source_excerpt}"</blockquote>
-                  </div>
-                  <div className="col-mandatory">
-                    {item.is_mandatory ? (
-                      <Badge variant="danger">Mandatory</Badge>
-                    ) : (
-                      <Badge variant="neutral">Priority / Optional</Badge>
-                    )}
-                  </div>
-                  <div className="col-status">
-                    <RequirementOutcomeBadge outcome={item.outcome} />
-                  </div>
-                  <div className="col-reason">
-                    <span className="reason-text">{item.reason}</span>
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            <div className="eligibility-legend">
-              <div className="legend-item">
-                <Badge variant="success">Satisfied</Badge>
-                <span>Recorded profile attribute definitively satisfies the rule threshold.</span>
-              </div>
-              <div className="legend-item">
-                <Badge variant="danger">Unmet</Badge>
-                <span>Recorded profile attribute fails to meet the threshold.</span>
-              </div>
-              <div className="legend-item">
-                <Badge variant="warning">Unresolved</Badge>
-                <span>Missing student attribute or subjective criterion requiring manual provider discretion.</span>
-              </div>
-            </div>
+          <Card title="How you meet the requirements">
+            {baselineEval.evaluations.map((item) => (
+              <article key={item.requirement_id} className="evidence-row">
+                <header>
+                  <strong>{item.description}</strong>
+                  <RequirementOutcomeBadge outcome={item.outcome} />
+                </header>
+                <small>{item.is_mandatory ? "Mandatory" : "Priority / optional"}</small>
+                <p>{item.reason}</p>
+                <details>
+                  <summary>View evidence</summary>
+                  <blockquote>{item.source_excerpt || "Source excerpt unavailable."}</blockquote>
+                  <a href={scholarship.official_portal_url} target="_blank" rel="noreferrer">Official provider portal ↗</a>
+                </details>
+              </article>
+            ))}
           </Card>
         </div>
       )}
@@ -656,3 +620,4 @@ export const ScholarshipDetailPage: React.FC = () => {
     </div>
   );
 };
+

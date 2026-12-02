@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import {
   getStoredInterviews,
   saveStoredInterviews,
@@ -25,6 +25,10 @@ import {
 } from "lucide-react";
 
 export const InterviewsPage: React.FC = () => {
+  const { hash } = useLocation();
+  useEffect(() => {
+    if (hash) document.getElementById(hash.slice(1))?.scrollIntoView({ block: "center", inline: "nearest" });
+  }, [hash]);
   const [interviews, setInterviews] = useState<MockInterview[]>(getStoredInterviews());
   const [scholarships] = useState(getStoredScholarships());
 
@@ -323,6 +327,7 @@ export const InterviewsPage: React.FC = () => {
           return (
             <div
               key={item.id}
+              id={`interview-${item.id}`}
               className={`interview-item-card ${hasConflict ? "conflict-highlight" : ""}`}
             >
               <div className="interview-left-col">
@@ -337,6 +342,9 @@ export const InterviewsPage: React.FC = () => {
               </div>
 
               <div className="interview-center-col">
+                {item.previous_scheduled_at && item.previous_scheduled_at !== item.scheduled_at && (
+                  <p>Previously scheduled for {item.previous_scheduled_at}</p>
+                )}
                 <div className="interview-header-line">
                   <h4 className="interview-scholarship">{item.scholarship_title}</h4>
                   {hasConflict && (

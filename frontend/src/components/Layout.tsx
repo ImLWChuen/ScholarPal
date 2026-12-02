@@ -1,38 +1,25 @@
-import React from "react";
 import { Link, Outlet } from "react-router-dom";
-import { useAuth } from "../features/auth/AuthContext";
-import { Navbar, SidebarNav } from "./Navbar";
+import { Navbar } from "./Navbar";
+import "./workspace-navigation.css";
 
-export const Layout: React.FC = () => {
-  const { isAuthenticated } = useAuth();
-  const currentYear = new Date().getFullYear();
+export function Layout() {
 
   return (
-    <div className={`sp-outer-canvas ${isAuthenticated ? "is-signed-in" : "is-guest"}`}>
-      <div className={`sp-workspace-frame ${isAuthenticated ? "has-sidebar" : ""}`}>
-        {isAuthenticated && <SidebarNav />}
-
-        <div className="sp-workspace-main">
-          <Navbar />
-          <main className="sp-main-content">
-            <Outlet />
-          </main>
-          <footer className="sp-workspace-footer">
-            <div className="sp-workspace-footer-inner">
-              <span>Copyright © {currentYear} ScholarPal. All rights reserved.</span>
-              <nav className="sp-footer-links" aria-label="Legal">
-                <Link to="/privacy" className="sp-footer-link">
-                  Privacy Notice
-                </Link>
-                <Link to="/terms" className="sp-footer-link">
-                  Terms of Service
-                </Link>
-              </nav>
-              <span className="sp-footer-region">Malaysia</span>
-            </div>
-          </footer>
+    <div className="app-container workspace-shell">
+      <Navbar />
+      <main className="content-container">
+        <Outlet />
+      </main>
+      <footer className="sp-workspace-footer">
+        <div className="sp-workspace-footer-inner">
+          <span>Copyright © {new Date().getFullYear()} ScholarPal. All rights reserved.</span>
+          <nav className="sp-footer-links" aria-label="Legal">
+            <Link className="sp-footer-link" to="/privacy">Privacy Notice</Link>
+            <Link className="sp-footer-link" to="/terms">Terms of Service</Link>
+          </nav>
+          <span className="sp-footer-region">Malaysia</span>
         </div>
-      </div>
+      </footer>
     </div>
   );
-};
+}

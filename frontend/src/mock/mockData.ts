@@ -74,6 +74,7 @@ export interface MockStudentProfile {
 }
 
 export interface MockApplication {
+  updated_at?: string;
   id: string;
   scholarship_id: string;
   student_id: string;
@@ -98,6 +99,7 @@ export interface MockApplication {
 }
 
 export interface MockInterview {
+  previous_scheduled_at?: string;
   id: string;
   application_id: string;
   scholarship_title: string;
@@ -657,6 +659,10 @@ export const INITIAL_ADMIN_REVIEWS: MockAdminReviewItem[] = [
 // LOCAL STORAGE PERSISTENCE HELPERS
 // ---------------------------------------------------------------------------
 
+function accountStorage(key: string) {
+  return key + ":" + (sessionStorage.getItem("scholarpal.account") || "guest");
+}
+
 const STORAGE_KEYS = {
   PROFILE: "scholarpal_wireframe_profile",
   SCHOLARSHIPS: "scholarpal_wireframe_scholarships",
@@ -667,12 +673,12 @@ const STORAGE_KEYS = {
 };
 
 export function getStoredProfile(): MockStudentProfile {
-  const data = localStorage.getItem(STORAGE_KEYS.PROFILE);
+  const data = localStorage.getItem(accountStorage(STORAGE_KEYS.PROFILE));
   return data ? JSON.parse(data) : INITIAL_STUDENT_PROFILE;
 }
 
 export function saveStoredProfile(profile: MockStudentProfile): void {
-  localStorage.setItem(STORAGE_KEYS.PROFILE, JSON.stringify(profile));
+  localStorage.setItem(accountStorage(STORAGE_KEYS.PROFILE), JSON.stringify(profile));
 }
 
 export function getStoredScholarships(): MockScholarship[] {
@@ -686,39 +692,50 @@ export function getStoredScholarship(id: string): MockScholarship | undefined {
 }
 
 export function getStoredApplications(): MockApplication[] {
-  const data = localStorage.getItem(STORAGE_KEYS.APPLICATIONS);
+  const data = localStorage.getItem(accountStorage(STORAGE_KEYS.APPLICATIONS));
   return data ? JSON.parse(data) : INITIAL_APPLICATIONS;
 }
 
 export function saveStoredApplications(apps: MockApplication[]): void {
-  localStorage.setItem(STORAGE_KEYS.APPLICATIONS, JSON.stringify(apps));
+  const previous = new Map(getStoredApplications().map(app => [app.id, app]));
+  const records = apps.map(app => JSON.stringify(app) === JSON.stringify(previous.get(app.id))
+    ? app
+    : { ...app, updated_at: new Date().toISOString() });
+  localStorage.setItem(accountStorage(STORAGE_KEYS.APPLICATIONS), JSON.stringify(records));
 }
 
 export function getStoredInterviews(): MockInterview[] {
-  const data = localStorage.getItem(STORAGE_KEYS.INTERVIEWS);
+  const data = localStorage.getItem(accountStorage(STORAGE_KEYS.INTERVIEWS));
   return data ? JSON.parse(data) : INITIAL_INTERVIEWS;
 }
 
 export function saveStoredInterviews(interviews: MockInterview[]): void {
-  localStorage.setItem(STORAGE_KEYS.INTERVIEWS, JSON.stringify(interviews));
+  const previous = new Map(getStoredInterviews().map(item => [item.id, item]));
+  const records = interviews.map(item => {
+    const old = previous.get(item.id);
+    return old && old.scheduled_at !== item.scheduled_at
+      ? { ...item, previous_scheduled_at: old.scheduled_at }
+      : item;
+  });
+  localStorage.setItem(accountStorage(STORAGE_KEYS.INTERVIEWS), JSON.stringify(records));
 }
 
 export function getStoredAdminReviews(): MockAdminReviewItem[] {
-  const data = localStorage.getItem(STORAGE_KEYS.ADMIN_REVIEWS);
+  const data = localStorage.getItem(accountStorage(STORAGE_KEYS.ADMIN_REVIEWS));
   return data ? JSON.parse(data) : INITIAL_ADMIN_REVIEWS;
 }
 
 export function saveStoredAdminReviews(reviews: MockAdminReviewItem[]): void {
-  localStorage.setItem(STORAGE_KEYS.ADMIN_REVIEWS, JSON.stringify(reviews));
+  localStorage.setItem(accountStorage(STORAGE_KEYS.ADMIN_REVIEWS), JSON.stringify(reviews));
 }
 
 export function getStoredComparisonIds(): string[] {
-  const data = localStorage.getItem(STORAGE_KEYS.COMPARISON_IDS);
+  const data = localStorage.getItem(accountStorage(STORAGE_KEYS.COMPARISON_IDS));
   return data ? JSON.parse(data) : ["sch-khazanah-global-2026", "sch-petronas-pesp-2026"];
 }
 
 export function saveStoredComparisonIds(ids: string[]): void {
-  localStorage.setItem(STORAGE_KEYS.COMPARISON_IDS, JSON.stringify(ids.slice(0, 3)));
+  localStorage.setItem(accountStorage(STORAGE_KEYS.COMPARISON_IDS), JSON.stringify(ids.slice(0, 3)));
 }
 
 // ---------------------------------------------------------------------------
@@ -892,6 +909,5 @@ export function evaluateEligibility(
 }
 
 export function resetAllMockData(): void {
-  Object.values(STORAGE_KEYS).forEach((k) => localStorage.removeItem(k));
+  Object.values(STORAGE_KEYS).forEach((k) => localStorage.removeItem(accountStorage(k)));
 }
-

@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import {
   getStoredApplications,
   saveStoredApplications,
@@ -23,6 +23,10 @@ import {
 } from "lucide-react";
 
 export const ApplicationsPage: React.FC = () => {
+  const { hash } = useLocation();
+  useEffect(() => {
+    if (hash) document.getElementById(hash.slice(1))?.scrollIntoView({ block: "center", inline: "nearest" });
+  }, [hash]);
   const [applications, setApplications] = useState<MockApplication[]>(getStoredApplications());
   const [scholarships] = useState<MockScholarship[]>(getStoredScholarships());
 
@@ -115,7 +119,7 @@ export const ApplicationsPage: React.FC = () => {
                       const currentStageIndex = STAGES.indexOf(app.stage);
 
                       return (
-                        <div key={app.id} className="kanban-card">
+                        <div key={app.id} id={`application-${app.id}`} className="kanban-card">
                           <div className="card-sponsor">{sch?.provider || "Sponsor"}</div>
                           <h4 className="card-sch-title">
                             <Link to={`/scholarships/${app.scholarship_id}`}>

@@ -7,7 +7,7 @@ import {
   KanbanSquare,
   LayoutDashboard,
   LogOut,
-  Menu,
+  List,
   Scale,
   Search,
   ShieldCheck,
@@ -266,23 +266,13 @@ export const Navbar: React.FC = () => {
 
   return (
     <>
-      <header className="sp-header">
-        <div className="sp-header-inner">
+      <header className="workspace-header">
+        <div className="workspace-header-inner">
           <div className="sp-header-left">
             {isAuthenticated ? (
               <>
-                <button
-                  ref={hamburgerRef}
-                  type="button"
-                  className="sp-hamburger-btn sp-mobile-only"
-                  onClick={() => setDrawerOpen((prev) => !prev)}
-                  aria-label="Open navigation menu"
-                  aria-expanded={drawerOpen}
-                  aria-controls="workspace-nav-drawer"
-                >
-                  <Menu size={19} aria-hidden="true" />
-                </button>
-                <Link to={homePath} className="sp-wordmark sp-mobile-only">
+
+                <Link to={homePath} className="workspace-wordmark">
                   ScholarPal
                 </Link>
               </>
@@ -422,6 +412,21 @@ export const Navbar: React.FC = () => {
             )}
           </div>
         </div>
+        {isAuthenticated && (
+          <div className="workspace-menu-strip">
+            <button
+              ref={hamburgerRef}
+              type="button"
+              className="workspace-icon-button workspace-menu-trigger"
+              onClick={() => setDrawerOpen((prev) => !prev)}
+              aria-label="Open navigation menu"
+              aria-expanded={drawerOpen}
+              aria-controls="workspace-nav-drawer"
+            >
+              <List size={20} aria-hidden="true" />
+            </button>
+          </div>
+        )}
       </header>
 
       {isAuthenticated && drawerOpen && (
