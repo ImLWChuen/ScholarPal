@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import {
   getStoredScholarships,
   getStoredProfile,
@@ -24,12 +24,13 @@ import {
 } from "lucide-react";
 
 export const ScholarshipsPage: React.FC = () => {
+  const [searchParams] = useSearchParams();
   const [scholarships, setScholarships] = useState<MockScholarship[]>(getStoredScholarships());
   const [profile] = useState(getStoredProfile());
   const [comparisonIds, setComparisonIds] = useState<string[]>(getStoredComparisonIds());
 
   // Search & Filter state
-  const [searchQuery, setSearchQuery] = useState("");
+  const [searchQuery, setSearchQuery] = useState(() => searchParams.get("q") || "");
   const [studyLevelFilter, setStudyLevelFilter] = useState<string>("ALL");
   const [freshnessFilter, setFreshnessFilter] = useState<string>("ALL");
 
@@ -37,6 +38,13 @@ export const ScholarshipsPage: React.FC = () => {
     setScholarships(getStoredScholarships());
     setComparisonIds(getStoredComparisonIds());
   }, []);
+
+  useEffect(() => {
+    const q = searchParams.get("q");
+    if (q !== null) {
+      setSearchQuery(q);
+    }
+  }, [searchParams]);
 
   const handleToggleCompare = (id: string) => {
     let updated: string[];

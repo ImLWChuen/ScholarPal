@@ -11,6 +11,10 @@ class RegisterRequest(BaseModel):
     email: str = Field(..., max_length=255, description="Unique email address")
     password: str = Field(..., min_length=6, description="User password")
     full_name: str = Field(..., min_length=1, max_length=255, description="Full name")
+    accept_terms: bool = Field(
+        ...,
+        description="Explicit acceptance of ScholarPal Terms of Service",
+    )
 
 
 class LoginRequest(BaseModel):
@@ -49,4 +53,27 @@ class OAuthLinkRequest(BaseModel):
     link_token: str = Field(..., min_length=1, description="Signed pending OAuth link token")
     password: str = Field(
         ..., min_length=1, description="Existing account password to prove ownership"
+    )
+
+
+class ForgotPasswordRequest(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    email: str = Field(..., max_length=255, description="Account email address")
+
+
+class ResetPasswordRequest(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    token: str = Field(..., min_length=1, description="Password reset token")
+    new_password: str = Field(..., min_length=6, description="New account password")
+
+
+class OAuthCompleteRegistrationRequest(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    signup_token: str = Field(..., min_length=1, description="Signed pending OAuth signup token")
+    full_name: str | None = Field(default=None, max_length=255, description="Student full name")
+    accept_terms: bool = Field(
+        ..., description="Explicit acceptance of ScholarPal Terms of Service"
     )

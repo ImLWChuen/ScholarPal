@@ -6,14 +6,15 @@ it never marks a scholarship closed.
 """
 
 import logging
-from bs4 import BeautifulSoup
+
 import trafilatura
+from bs4 import BeautifulSoup
 
 logger = logging.getLogger(__name__)
 
 
 class ContentCleaningPipeline:
-    def process_item(self, item, spider):
+    def process_item(self, item):
         raw_html = item.get("raw_html")
         if not raw_html:
             item["extracted_text"] = ""
@@ -40,7 +41,7 @@ class ContentCleaningPipeline:
 
 
 class BackendSyncPipeline:
-    def process_item(self, item, spider):
+    def process_item(self, item):
         # Pipeline stub for passing cleaned content to backend extraction review queue
         logger.info(f"Processed item from {item.get('source_url')}")
         return item

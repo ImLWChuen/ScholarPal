@@ -14,5 +14,15 @@ dependencies = [
     "trafilatura>=2.0,<3.0",
 ]
 
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0,<10.0",
+]
+
 [tool.setuptools.packages.find]
 include = ["crawler*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+pythonpath = ["."]

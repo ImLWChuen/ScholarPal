@@ -234,3 +234,10 @@ html:has(.workspace-drawer[open]) {
   margin-top: auto;
   border: 1px solid var(--sp-outline);
 }
+
+.workspace-shell .sp-drawer-nav { flex: 1; overflow-y: auto; }
+.workspace-shell .sp-drawer-nav a[href="/profile"] {
+  order: 1;
+  margin-top: auto;
+  border: 1px solid var(--sp-outline);
+}

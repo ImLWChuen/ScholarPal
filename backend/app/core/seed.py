@@ -18,7 +18,7 @@ import argparse
 import asyncio
 import logging
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
 
@@ -80,7 +80,12 @@ SAMPLE_SOURCES = [
         "id": "src-yayasan-khazanah",
         "name": "Yayasan Khazanah",
         "base_url": "https://www.yayasankhazanah.com.my",
-        "config": {"crawl_delay": 2, "timeout": 15},
+        "config": {
+            "spider_name": "yayasan_khazanah",
+            "listing_url": "https://www.yayasankhazanah.com.my/scholarship-programmes",
+            "crawl_delay": 2,
+            "timeout": 15,
+        },
         "schedule": "0 2 * * *",
         "is_active": True,
     },
@@ -88,7 +93,12 @@ SAMPLE_SOURCES = [
         "id": "src-jpa-penajaan",
         "name": "JPA Penajaan (eSila)",
         "base_url": "https://penajaan.jpa.gov.my",
-        "config": {"crawl_delay": 3, "timeout": 20},
+        "config": {
+            "spider_name": "jpa",
+            "listing_url": "https://penajaan.jpa.gov.my",
+            "crawl_delay": 3,
+            "timeout": 20,
+        },
         "schedule": "0 3 * * *",
         "is_active": True,
     },
@@ -96,7 +106,12 @@ SAMPLE_SOURCES = [
         "id": "src-bank-negara-malaysia",
         "name": "Bank Negara Malaysia",
         "base_url": "https://www.bnm.gov.my",
-        "config": {"crawl_delay": 2, "timeout": 15},
+        "config": {
+            "spider_name": "bnm",
+            "listing_url": "https://www.bnm.gov.my/careers/scholarships",
+            "crawl_delay": 2,
+            "timeout": 15,
+        },
         "schedule": "0 4 * * *",
         "is_active": True,
     },
@@ -356,6 +371,35 @@ DEMO_NOTIFICATION = {
 }
 
 
+def _build_seed_sources() -> list[dict[str, Any]]:
+    """Combine primary and fixture sources without duplicating source IDs."""
+    all_sources = list(SAMPLE_SOURCES)
+    seen_ids = {src["id"] for src in all_sources}
+    for src in FIXTURE_SOURCES:
+        if src["id"] not in seen_ids:
+            all_sources.append(src)
+            seen_ids.add(src["id"])
+    return all_sources
+
+
+def _sync_source_record(
+    session: AsyncSession | Session,
+    existing: Source | None,
+    src_data: dict[str, Any],
+) -> bool:
+    """Insert a new Source or backfill missing config defaults on an existing one."""
+    if existing is None:
+        session.add(Source(**src_data))
+        return True
+
+    default_config = src_data.get("config") or {}
+    existing_config = existing.config or {}
+    merged_config = {**default_config, **existing_config}
+    if merged_config != existing_config:
+        existing.config = merged_config
+    return False
+
+
 async def seed_data(session: AsyncSession | None = None) -> None:
     """Inserts baseline seed data and test fixtures into existing tables."""
     if session is not None:
@@ -378,14 +422,13 @@ async def _seed_with_async_session(session: AsyncSession) -> None:
     await session.flush()
 
     # 2. Seed Sources: 5 Monitored Malaysian Scholarship Sources
-    all_sources = list(SAMPLE_SOURCES)
-    for src in FIXTURE_SOURCES:
-        if not any(s["id"] == src["id"] for s in all_sources):
-            all_sources.append(src)
-    for src_data in all_sources:
-        existing = await session.execute(select(Source).where(Source.id == src_data["id"]))
-        if not existing.scalars().first():
-            session.add(Source(**src_data))
+    for src_data in _build_seed_sources():
+        existing = (
+            (await session.execute(select(Source).where(Source.id == src_data["id"])))
+            .scalars()
+            .first()
+        )
+        if _sync_source_record(session, existing, src_data):
             logger.info(f"Seeded source: {src_data['name']}")
     await session.flush()
 
@@ -522,13 +565,11 @@ def seed_data_sync(session: Session) -> None:
     session.flush()
 
     # 2. Sources
-    all_sources = list(SAMPLE_SOURCES)
-    for src in FIXTURE_SOURCES:
-        if not any(s["id"] == src["id"] for s in all_sources):
-            all_sources.append(src)
-    for src_data in all_sources:
-        if not session.execute(select(Source).where(Source.id == src_data["id"])).scalars().first():
-            session.add(Source(**src_data))
+    for src_data in _build_seed_sources():
+        existing = (
+            session.execute(select(Source).where(Source.id == src_data["id"])).scalars().first()
+        )
+        _sync_source_record(session, existing, src_data)
     session.flush()
 
     # 3. Scholarships

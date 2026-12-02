@@ -58,6 +58,7 @@ class Settings(BaseSettings):
     REFRESH_COOKIE_SAMESITE: str = "lax"
     REFRESH_COOKIE_SECURE: bool = False
     FRONTEND_BASE_URL: str = "http://localhost:5173"
+    CURRENT_TERMS_VERSION: str = "2026-12-02"
 
     # External OAuth / OIDC Providers (Google & Apple)
     OAUTH_STATE_COOKIE_NAME: str = "scholarpal_oauth_state"
@@ -69,6 +70,15 @@ class Settings(BaseSettings):
     APPLE_KEY_ID: str | None = None
     APPLE_PRIVATE_KEY: str | None = None
     APPLE_REDIRECT_URI: str = "http://localhost:8000/api/v1/auth/oauth/apple/callback"
+
+    # Password Reset & SMTP Email
+    PASSWORD_RESET_EXPIRE_MINUTES: int = 30
+    SMTP_HOST: str | None = None
+    SMTP_PORT: int = 587
+    SMTP_USER: str | None = None
+    SMTP_PASSWORD: str | None = None
+    SMTP_FROM_EMAIL: str = "no-reply@scholarpal.local"
+    SMTP_USE_TLS: bool = True
 
     # Login Rate Limiting
     LOGIN_RATE_LIMIT_MAX_ATTEMPTS: int = 5

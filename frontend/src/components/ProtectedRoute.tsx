@@ -30,6 +30,9 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
   }
 
   if (requiredRole && user?.role !== requiredRole) {
+    if (requiredRole === "student" && user?.role === "administrator") {
+      return <Navigate to="/admin" replace />;
+    }
     return (
       <div className="alert-banner danger-banner" style={{ margin: "2rem auto", maxWidth: 600 }}>
         <span>You do not have permission to access this page ({requiredRole} role required).</span>
