@@ -2381,12 +2381,13 @@ a {
   background-color: #FDC408;
 }
 
+.signin-photo-pause-btn,
 .signin-photo-next-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 0.25rem;
   height: 32px;
-  padding: 0 0.7rem 0 0.85rem;
   border-radius: 999px;
   border: 1px solid rgba(255, 248, 235, 0.35);
   background-color: rgba(12, 11, 8, 0.56);
@@ -2399,7 +2400,17 @@ a {
   transition: background-color 150ms ease-out, border-color 150ms ease-out, transform 150ms ease-out;
 }
 
+.signin-photo-pause-btn {
+  width: 32px;
+  padding: 0;
+}
+
+.signin-photo-next-btn {
+  padding: 0 0.7rem 0 0.85rem;
+}
+
 @media (hover: hover) and (pointer: fine) {
+  .signin-photo-pause-btn:hover,
   .signin-photo-next-btn:hover {
     background-color: rgba(12, 11, 8, 0.78);
     border-color: #FDC408;
@@ -2407,10 +2418,12 @@ a {
   }
 }
 
+.signin-photo-pause-btn:active,
 .signin-photo-next-btn:active {
   transform: scale(0.99);
 }
 
+.signin-photo-pause-btn:focus-visible,
 .signin-photo-next-btn:focus-visible {
   outline: 1.5px solid #FDC408;
   outline-offset: 2px;
@@ -2419,14 +2432,92 @@ a {
 @media (prefers-reduced-motion: reduce) {
   .signin-photo-track,
   .signin-photo-dot,
+  .signin-photo-pause-btn,
   .signin-photo-next-btn {
     transition: none;
   }
 
+  .signin-photo-pause-btn:hover,
+  .signin-photo-pause-btn:active,
   .signin-photo-next-btn:hover,
   .signin-photo-next-btn:active {
     transform: none;
   }
+}
+
+.legal-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background-color: rgba(12, 11, 8, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.legal-dialog {
+  width: 100%;
+  max-width: 520px;
+  background-color: var(--sp-ivory);
+  border: 1px solid #DFD7C8;
+  border-radius: 20px;
+  padding: 22px 24px;
+  box-shadow: 0 24px 48px -16px rgba(12, 11, 8, 0.28);
+  color: var(--sp-ink);
+}
+
+.legal-dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 0.75rem;
+}
+
+.legal-dialog-title {
+  font-size: 1.25rem;
+  font-weight: 700;
+  margin: 0;
+}
+
+.legal-dialog-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: var(--sp-ink);
+  cursor: pointer;
+}
+
+.legal-dialog-close:focus-visible {
+  outline: 1.5px solid var(--sp-ink);
+  outline-offset: 2px;
+}
+
+.legal-dialog-body {
+  font-size: 0.9rem;
+  line-height: 1.55;
+  color: #3D382E;
+}
+
+.legal-dialog-footer {
+  margin-top: 1.25rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.legal-dialog-done {
+  width: auto;
+  padding: 0 1.25rem;
+  height: 40px;
+  margin-top: 0;
 }
 
 .signin-form-panel {

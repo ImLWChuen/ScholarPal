@@ -6,9 +6,9 @@ from urllib.parse import parse_qs, urlencode
 from uuid import uuid4
 
 import jwt
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import RedirectResponse
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, get_db, require_admin, require_student
@@ -653,6 +653,14 @@ async def link_oauth_account(
     )
 
 
+async def _deliver_password_reset_safely(to_email: str, reset_url: str) -> None:
+    try:
+        await send_password_reset_email(to_email, reset_url)
+    except Exception:
+        # Never propagate background mail delivery errors into request handling.
+        pass
+
+
 @router.post(
     "/forgot-password",
     response_model=MessageResponse,
@@ -660,6 +668,7 @@ async def link_oauth_account(
 )
 async def forgot_password(
     data: ForgotPasswordRequest,
+    background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
 ) -> MessageResponse:
     email_clean = data.email.lower().strip()
@@ -667,7 +676,7 @@ async def forgot_password(
     if user and user.is_active:
         token = create_password_reset_token(user.id, user.hashed_password or "")
         reset_url = f"{settings.FRONTEND_BASE_URL.rstrip('/')}/reset-password?token={token}"
-        await send_password_reset_email(user.email, reset_url)
+        background_tasks.add_task(_deliver_password_reset_safely, user.email, reset_url)
 
     return MessageResponse(message="If an account uses this email, we’ll send a reset link.")
 
@@ -692,14 +701,31 @@ async def reset_password(
             detail="Invalid or expired password reset link.",
         )
 
-    current_fp = password_fingerprint(user.hashed_password or "")
+    original_hashed_password = user.hashed_password or ""
+    current_fp = password_fingerprint(original_hashed_password)
     if token_fp != current_fp:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="This password reset link has already been used or is no longer valid.",
         )
 
-    user.hashed_password = await asyncio.to_thread(get_password_hash, data.new_password)
+    new_hashed_password = await asyncio.to_thread(get_password_hash, data.new_password)
+    result = await db.execute(
+        update(User)
+        .where(
+            User.id == user.id,
+            User.is_active.is_(True),
+            User.hashed_password == original_hashed_password,
+        )
+        .values(hashed_password=new_hashed_password)
+    )
+    if result.rowcount != 1:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This password reset link has already been used or is no longer valid.",
+        )
+
     await db.commit()
     refresh_session_store.revoke_user_sessions(user.id)
 

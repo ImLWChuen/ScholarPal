@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, Pause, Play } from "lucide-react";
 import { CampusPhotoSlide, LOGIN_CAMPUS_PHOTOS } from "./campusPhotos";
 
 interface ScholarPalCampusPhotoProps {
@@ -18,19 +18,20 @@ export const ScholarPalCampusPhoto: React.FC<ScholarPalCampusPhotoProps> = ({
   showControls = true,
 }) => {
   const [activeIndex, setActiveIndex] = useState(0);
+  const [isPaused, setIsPaused] = useState(false);
   const [timerResetKey, setTimerResetKey] = useState(0);
 
   const slideCount = slides.length;
 
   useEffect(() => {
-    if (slideCount <= 1) return;
+    if (slideCount <= 1 || isPaused) return;
 
     const id = window.setInterval(() => {
       setActiveIndex((prev) => (prev + 1) % slideCount);
     }, intervalMs);
 
     return () => window.clearInterval(id);
-  }, [slideCount, intervalMs, timerResetKey]);
+  }, [slideCount, intervalMs, isPaused, timerResetKey]);
 
   const handleNext = () => {
     if (slideCount <= 1) return;
@@ -61,29 +62,42 @@ export const ScholarPalCampusPhoto: React.FC<ScholarPalCampusPhotoProps> = ({
         <p className="signin-photo-subtitle">Find and track scholarships</p>
       </div>
 
-      {showControls && slideCount > 1 && (
+      {slideCount > 1 && (
         <div
           className={`signin-photo-controls ${
             align === "right" ? "controls-left" : "controls-right"
           }`}
         >
-          <div className="signin-photo-dots" aria-hidden="true">
-            {slides.map((slide, idx) => (
-              <span
-                key={slide.src}
-                className={`signin-photo-dot ${idx === activeIndex ? "is-active" : ""}`}
-              />
-            ))}
-          </div>
+          {showControls && (
+            <div className="signin-photo-dots" aria-hidden="true">
+              {slides.map((slide, idx) => (
+                <span
+                  key={slide.src}
+                  className={`signin-photo-dot ${idx === activeIndex ? "is-active" : ""}`}
+                />
+              ))}
+            </div>
+          )}
           <button
             type="button"
-            className="signin-photo-next-btn"
-            onClick={handleNext}
-            aria-label={`Next campus photo (${activeIndex + 1} of ${slideCount})`}
+            className="signin-photo-pause-btn"
+            onClick={() => setIsPaused((prev) => !prev)}
+            aria-label={isPaused ? "Resume photo slideshow" : "Pause photo slideshow"}
+            aria-pressed={isPaused}
           >
-            <span>Next</span>
-            <ChevronRight size={15} aria-hidden="true" />
+            {isPaused ? <Play size={14} aria-hidden="true" /> : <Pause size={14} aria-hidden="true" />}
           </button>
+          {showControls && (
+            <button
+              type="button"
+              className="signin-photo-next-btn"
+              onClick={handleNext}
+              aria-label={`Next campus photo (${activeIndex + 1} of ${slideCount})`}
+            >
+              <span>Next</span>
+              <ChevronRight size={15} aria-hidden="true" />
+            </button>
+          )}
         </div>
       )}
     </div>
