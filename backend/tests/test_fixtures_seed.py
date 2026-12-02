@@ -186,3 +186,27 @@ def test_seed_data_sync_database_execution(sync_session: Session):
 
     documents = sync_session.execute(select(RequiredDocument)).scalars().all()
     assert len(documents) >= 6
+
+
+def test_seed_data_sync_backfills_missing_source_config(sync_session: Session):
+    """Verify re-seeding backfills missing spider_name/listing_url without overwriting overrides."""
+    legacy_khazanah = Source(
+        id="src-yayasan-khazanah",
+        name="Yayasan Khazanah",
+        base_url="https://www.yayasankhazanah.com.my",
+        config={"crawl_delay": 9, "timeout": 15},
+        schedule="0 2 * * *",
+        is_active=True,
+    )
+    sync_session.add(legacy_khazanah)
+    sync_session.commit()
+
+    seed_data_sync(sync_session)
+
+    updated = sync_session.get(Source, "src-yayasan-khazanah")
+    assert updated is not None
+    assert updated.config["spider_name"] == "yayasan_khazanah"
+    assert (
+        updated.config["listing_url"] == "https://www.yayasankhazanah.com.my/scholarship-programmes"
+    )
+    assert updated.config["crawl_delay"] == 9
