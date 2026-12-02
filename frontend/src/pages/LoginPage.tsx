@@ -9,20 +9,27 @@ import { useAuth } from "../features/auth/AuthContext";
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+interface FromLocation {
+  pathname?: string;
+  search?: string;
+  hash?: string;
+}
+
 function getPostLoginDestination(
   role: "student" | "administrator",
-  requestedFrom?: string
+  fromLocation?: FromLocation
 ): string {
   if (role === "administrator") {
     return "/admin";
   }
+  const pathname = fromLocation?.pathname;
   if (
-    requestedFrom &&
-    requestedFrom !== "/login" &&
-    requestedFrom !== "/register" &&
-    requestedFrom !== "/admin"
+    pathname &&
+    pathname !== "/login" &&
+    pathname !== "/register" &&
+    pathname !== "/admin"
   ) {
-    return requestedFrom;
+    return `${pathname}${fromLocation.search || ""}${fromLocation.hash || ""}`;
   }
   return "/dashboard";
 }
@@ -32,7 +39,10 @@ export const LoginPage: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
-  const requestedFrom = (location.state as { from?: { pathname?: string } } | null)?.from?.pathname;
+  const fromLocation = (location.state as { from?: FromLocation } | null)?.from;
+  const requestedFrom = fromLocation?.pathname
+    ? `${fromLocation.pathname}${fromLocation.search || ""}${fromLocation.hash || ""}`
+    : undefined;
 
   const oauthErrorParam = searchParams.get("oauth_error");
   const oauthProviderParam = searchParams.get("oauth_provider") as "google" | "apple" | null;
@@ -56,9 +66,9 @@ export const LoginPage: React.FC = () => {
 
   useEffect(() => {
     if (isAuthenticated && user) {
-      navigate(getPostLoginDestination(user.role, requestedFrom), { replace: true });
+      navigate(getPostLoginDestination(user.role, fromLocation), { replace: true });
     }
-  }, [isAuthenticated, user, navigate, requestedFrom]);
+  }, [isAuthenticated, user, navigate, fromLocation]);
 
   const validate = (): boolean => {
     const errors: { email?: string; password?: string } = {};
@@ -90,7 +100,7 @@ export const LoginPage: React.FC = () => {
     setIsSubmitting(true);
     try {
       const authenticatedUser = await login(email.trim(), password);
-      navigate(getPostLoginDestination(authenticatedUser.role, requestedFrom), {
+      navigate(getPostLoginDestination(authenticatedUser.role, fromLocation), {
         replace: true,
       });
     } catch (err) {
@@ -117,7 +127,7 @@ export const LoginPage: React.FC = () => {
     setIsSubmitting(true);
     try {
       const authenticatedUser = await completeOAuthLink(oauthLinkToken, linkPassword);
-      navigate(getPostLoginDestination(authenticatedUser.role, requestedFrom), {
+      navigate(getPostLoginDestination(authenticatedUser.role, fromLocation), {
         replace: true,
       });
     } catch (err) {

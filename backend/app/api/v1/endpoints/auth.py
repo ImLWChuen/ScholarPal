@@ -437,12 +437,13 @@ async def oauth_login(
         return _frontend_error_redirect(err.message, provider=provider_clean)
 
     resp = RedirectResponse(url=authorize_url, status_code=status.HTTP_302_FOUND)
+    is_apple = provider_clean == "apple"
     resp.set_cookie(
         key=settings.OAUTH_STATE_COOKIE_NAME,
         value=state,
         httponly=True,
-        secure=settings.REFRESH_COOKIE_SECURE,
-        samesite="lax",
+        secure=True if is_apple else settings.REFRESH_COOKIE_SECURE,
+        samesite="none" if is_apple else "lax",
         max_age=600,
         path="/api/v1/auth",
     )
@@ -580,12 +581,16 @@ async def link_oauth_account(
             detail="This account does not have a password set. Sign in with its linked provider.",
         )
 
-    password_ok = await asyncio.to_thread(verify_password, data.password, user.hashed_password)
-    if not password_ok:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Incorrect password. Ownership could not be verified.",
-        )
+    rate_key = f"oauth_link:{user.id}"
+    with login_rate_limiter.reserve_attempt(rate_key):
+        password_ok = await asyncio.to_thread(verify_password, data.password, user.hashed_password)
+        if not password_ok:
+            login_rate_limiter.record_failed_attempt(rate_key)
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Incorrect password. Ownership could not be verified.",
+            )
+        login_rate_limiter.reset(rate_key)
 
     existing_link = await db.scalar(
         select(OAuthAccount).where(

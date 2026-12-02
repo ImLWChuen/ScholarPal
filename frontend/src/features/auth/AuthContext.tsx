@@ -11,6 +11,13 @@ import {
 } from "../../api/auth";
 import { setAccessToken } from "../../api/client";
 
+export class PostRegistrationLoginError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PostRegistrationLoginError";
+  }
+}
+
 interface AuthContextValue {
   user: UserDto | null;
   isAuthenticated: boolean;
@@ -63,9 +70,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const register = useCallback(
     async (email: string, password: string, fullName: string): Promise<UserDto> => {
       await registerUser({ email, password, full_name: fullName });
-      const res = await loginUser({ email, password });
-      setUser(res.user);
-      return res.user;
+      try {
+        const res = await loginUser({ email, password });
+        setUser(res.user);
+        return res.user;
+      } catch {
+        throw new PostRegistrationLoginError(
+          "Your student account was created, but automatic sign-in failed. Please sign in with your new account."
+        );
+      }
     },
     []
   );

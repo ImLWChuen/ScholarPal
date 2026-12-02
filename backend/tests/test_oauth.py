@@ -303,3 +303,78 @@ async def test_oauth_cancellation_and_state_mismatch_redirect_cleanly(
     )
     assert resp_bad_state.status_code == 302
     assert "oauth_error=" in resp_bad_state.headers["location"]
+
+
+async def test_apple_state_cookie_uses_samesite_none_and_secure(
+    async_client: AsyncClient,
+) -> None:
+    resp = await async_client.get(
+        "/api/v1/auth/oauth/apple/login",
+        follow_redirects=False,
+    )
+    assert resp.status_code == 302
+    set_cookie_header = resp.headers.get("set-cookie", "").lower()
+    assert "samesite=none" in set_cookie_header
+    assert "secure" in set_cookie_header
+
+
+async def test_google_token_exchange_http_error_redirects_cleanly(
+    async_client: AsyncClient,
+) -> None:
+    import httpx
+
+    state, _ = create_oauth_state_token("google")
+    with patch(
+        "app.core.oauth.httpx.AsyncClient.post",
+        new=AsyncMock(side_effect=httpx.ConnectError("network down")),
+    ):
+        resp = await async_client.get(
+            f"/api/v1/auth/oauth/google/callback?code=c1&state={state}",
+            cookies={settings.OAUTH_STATE_COOKIE_NAME: state},
+            follow_redirects=False,
+        )
+    assert resp.status_code == 302
+    assert "oauth_error=" in resp.headers["location"]
+    assert "oauth_provider=google" in resp.headers["location"]
+
+
+async def test_oauth_link_rate_limited_by_account(
+    async_client: AsyncClient,
+    async_db: async_sessionmaker[AsyncSession],
+) -> None:
+    from app.core.oauth import create_pending_link_token
+
+    async with async_db() as session:
+        user = User(
+            id="usr-link-limit",
+            email="limit@example.com",
+            hashed_password=get_password_hash("CorrectPass123!"),
+            full_name="Rate Limit User",
+            role=UserRole.STUDENT.value,
+            is_active=True,
+        )
+        session.add(user)
+        await session.commit()
+
+    link_token = create_pending_link_token(
+        user_id="usr-link-limit",
+        provider="google",
+        provider_subject="sub-limit-1",
+        email="limit@example.com",
+    )
+
+    # 5 failed attempts from different forwarded IPs still count against the account
+    for idx in range(5):
+        resp = await async_client.post(
+            "/api/v1/auth/oauth/link",
+            json={"link_token": link_token, "password": "WrongPassword!"},
+            headers={"X-Forwarded-For": f"198.51.100.{idx + 1}"},
+        )
+        assert resp.status_code == 401
+
+    resp_locked = await async_client.post(
+        "/api/v1/auth/oauth/link",
+        json={"link_token": link_token, "password": "CorrectPass123!"},
+        headers={"X-Forwarded-For": "203.0.113.99"},
+    )
+    assert resp_locked.status_code == 429

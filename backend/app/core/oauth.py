@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import secrets
 from dataclasses import dataclass
@@ -153,7 +154,7 @@ async def _verify_oidc_id_token(
     expected_nonce: str | None,
 ) -> dict[str, Any]:
     jwk_client = jwt.PyJWKClient(jwks_url)
-    signing_key = jwk_client.get_signing_key_from_jwt(id_token)
+    signing_key = await asyncio.to_thread(jwk_client.get_signing_key_from_jwt, id_token)
     claims = jwt.decode(
         id_token,
         signing_key.key,
@@ -170,17 +171,22 @@ async def exchange_google_code(code: str, expected_nonce: str | None) -> OAuthId
     if not is_google_configured():
         raise OAuthProviderError("Google sign-in is not configured.", status_code=503)
 
-    async with httpx.AsyncClient(timeout=15.0) as client:
-        resp = await client.post(
-            GOOGLE_TOKEN_URL,
-            data={
-                "code": code,
-                "client_id": settings.GOOGLE_CLIENT_ID,
-                "client_secret": settings.GOOGLE_CLIENT_SECRET,
-                "redirect_uri": settings.GOOGLE_REDIRECT_URI,
-                "grant_type": "authorization_code",
-            },
-        )
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.post(
+                GOOGLE_TOKEN_URL,
+                data={
+                    "code": code,
+                    "client_id": settings.GOOGLE_CLIENT_ID,
+                    "client_secret": settings.GOOGLE_CLIENT_SECRET,
+                    "redirect_uri": settings.GOOGLE_REDIRECT_URI,
+                    "grant_type": "authorization_code",
+                },
+            )
+    except httpx.HTTPError as err:
+        raise OAuthProviderError(
+            "Unable to reach Google authentication service. Please try again."
+        ) from err
     if resp.status_code != 200:
         raise OAuthProviderError("Failed to exchange Google authorization code.")
 
@@ -245,17 +251,22 @@ async def exchange_apple_code(
         raise OAuthProviderError("Apple sign-in is not configured.", status_code=503)
 
     client_secret = generate_apple_client_secret()
-    async with httpx.AsyncClient(timeout=15.0) as client:
-        resp = await client.post(
-            APPLE_TOKEN_URL,
-            data={
-                "code": code,
-                "client_id": settings.APPLE_CLIENT_ID,
-                "client_secret": client_secret,
-                "redirect_uri": settings.APPLE_REDIRECT_URI,
-                "grant_type": "authorization_code",
-            },
-        )
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.post(
+                APPLE_TOKEN_URL,
+                data={
+                    "code": code,
+                    "client_id": settings.APPLE_CLIENT_ID,
+                    "client_secret": client_secret,
+                    "redirect_uri": settings.APPLE_REDIRECT_URI,
+                    "grant_type": "authorization_code",
+                },
+            )
+    except httpx.HTTPError as err:
+        raise OAuthProviderError(
+            "Unable to reach Apple authentication service. Please try again."
+        ) from err
     if resp.status_code != 200:
         raise OAuthProviderError("Failed to exchange Apple authorization code.")
 

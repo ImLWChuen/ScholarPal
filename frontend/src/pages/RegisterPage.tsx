@@ -4,7 +4,7 @@ import { AlertCircle } from "lucide-react";
 import { ApiError } from "../api/client";
 import { OAuthProviderButtons } from "../components/OAuthProviderButtons";
 import { ScholarPalCampusPhoto } from "../components/ScholarPalCampusPhoto";
-import { useAuth } from "../features/auth/AuthContext";
+import { PostRegistrationLoginError, useAuth } from "../features/auth/AuthContext";
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -76,7 +76,9 @@ export const RegisterPage: React.FC = () => {
       await register(email.trim(), password, fullName.trim());
       navigate("/profile", { replace: true });
     } catch (err) {
-      if (err instanceof ApiError) {
+      if (err instanceof PostRegistrationLoginError) {
+        setApiError(err.message);
+      } else if (err instanceof ApiError) {
         setApiError(err.message);
       } else {
         setApiError("Unable to create account right now. Please try again.");
