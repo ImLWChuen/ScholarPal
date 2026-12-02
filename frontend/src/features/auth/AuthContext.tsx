@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
+  completeOAuthRegistrationApi,
   fetchCurrentUser,
   linkOAuthAccount,
   loginUser,
@@ -23,8 +24,18 @@ interface AuthContextValue {
   isAuthenticated: boolean;
   isLoading: boolean;
   login: (email: string, password: string) => Promise<UserDto>;
-  register: (email: string, password: string, fullName: string) => Promise<UserDto>;
+  register: (
+    email: string,
+    password: string,
+    fullName: string,
+    acceptTerms: boolean
+  ) => Promise<UserDto>;
   completeOAuthLink: (linkToken: string, password: string) => Promise<UserDto>;
+  completeOAuthRegistration: (
+    signupToken: string,
+    fullName: string | undefined,
+    acceptTerms: boolean
+  ) => Promise<UserDto>;
   logout: () => Promise<void>;
 }
 
@@ -68,8 +79,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const register = useCallback(
-    async (email: string, password: string, fullName: string): Promise<UserDto> => {
-      await registerUser({ email, password, full_name: fullName });
+    async (
+      email: string,
+      password: string,
+      fullName: string,
+      acceptTerms: boolean
+    ): Promise<UserDto> => {
+      await registerUser({
+        email,
+        password,
+        full_name: fullName,
+        accept_terms: acceptTerms,
+      });
       try {
         const res = await loginUser({ email, password });
         setUser(res.user);
@@ -92,6 +113,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     []
   );
 
+  const completeOAuthRegistration = useCallback(
+    async (
+      signupToken: string,
+      fullName: string | undefined,
+      acceptTerms: boolean
+    ): Promise<UserDto> => {
+      const res = await completeOAuthRegistrationApi({
+        signup_token: signupToken,
+        full_name: fullName,
+        accept_terms: acceptTerms,
+      });
+      setUser(res.user);
+      return res.user;
+    },
+    []
+  );
+
   const logout = useCallback(async (): Promise<void> => {
     await logoutUser();
     setUser(null);
@@ -107,6 +145,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         login,
         register,
         completeOAuthLink,
+        completeOAuthRegistration,
         logout,
       }}
     >

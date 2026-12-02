@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime
 from urllib.parse import parse_qs, urlencode
 from uuid import uuid4
 
@@ -12,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, get_db, require_admin, require_student
 from app.core.config import settings
+from app.core.email import send_password_reset_email
 from app.core.oauth import (
     OAuthIdentity,
     OAuthProviderError,
@@ -19,7 +21,9 @@ from app.core.oauth import (
     build_google_authorize_url,
     create_oauth_state_token,
     create_pending_link_token,
+    create_pending_oauth_signup_token,
     decode_pending_link_token,
+    decode_pending_oauth_signup_token,
     exchange_apple_code,
     exchange_google_code,
     verify_oauth_state_token,
@@ -27,19 +31,25 @@ from app.core.oauth import (
 from app.core.rate_limiter import get_login_rate_limit_key, login_rate_limiter
 from app.core.security import (
     create_access_token,
+    create_password_reset_token,
     create_refresh_token,
+    decode_password_reset_token,
     decode_token,
     get_password_hash,
+    password_fingerprint,
     refresh_session_store,
     rotate_refresh_token,
     verify_password,
 )
 from app.domain.auth_schemas import (
+    ForgotPasswordRequest,
     LoginRequest,
     MessageResponse,
+    OAuthCompleteRegistrationRequest,
     OAuthLinkRequest,
     RefreshTokenResponse,
     RegisterRequest,
+    ResetPasswordRequest,
     TokenResponse,
 )
 from app.domain.profile_preparation.models import OAuthAccount, StudentProfile, User
@@ -59,6 +69,12 @@ async def register(
     data: RegisterRequest,
     db: AsyncSession = Depends(get_db),
 ) -> UserRead:
+    if not data.accept_terms:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="You must agree to the Terms of Service to create an account.",
+        )
+
     email_clean = data.email.lower().strip()
 
     existing = await db.scalar(select(User).where(User.email == email_clean))
@@ -81,6 +97,8 @@ async def register(
         role=role_str,
         is_active=True,
         is_verified=False,
+        terms_accepted_version=settings.CURRENT_TERMS_VERSION,
+        terms_accepted_at=datetime.now(UTC),
     )
     db.add(new_user)
 
@@ -341,12 +359,35 @@ async def _complete_oauth_callback(
             return _frontend_error_redirect(
                 "This ScholarPal account is inactive.", provider=identity.provider
             )
-        dest = _safe_next_path(next_path, user.role)
+        if user.terms_accepted_version == settings.CURRENT_TERMS_VERSION:
+            dest = _safe_next_path(next_path, user.role)
+            resp = RedirectResponse(
+                url=f"{settings.FRONTEND_BASE_URL.rstrip('/')}{dest}",
+                status_code=status.HTTP_302_FOUND,
+            )
+            _set_refresh_cookie(resp, create_refresh_token(subject=user.id))
+            resp.delete_cookie(key=settings.OAUTH_STATE_COOKIE_NAME, path="/api/v1/auth")
+            return resp
+
+        # Returning user who has not yet accepted current Terms -> compact finish step
+        signup_token = create_pending_oauth_signup_token(
+            provider=identity.provider,
+            provider_subject=identity.subject,
+            email=user.email,
+            full_name=user.full_name,
+        )
+        params = urlencode(
+            {
+                "token": signup_token,
+                "provider": identity.provider,
+                "email": user.email,
+                "name": user.full_name,
+            }
+        )
         resp = RedirectResponse(
-            url=f"{settings.FRONTEND_BASE_URL.rstrip('/')}{dest}",
+            url=f"{settings.FRONTEND_BASE_URL.rstrip('/')}/finish-signup?{params}",
             status_code=status.HTTP_302_FOUND,
         )
-        _set_refresh_cookie(resp, create_refresh_token(subject=user.id))
         resp.delete_cookie(key=settings.OAUTH_STATE_COOKIE_NAME, path="/api/v1/auth")
         return resp
 
@@ -377,40 +418,30 @@ async def _complete_oauth_callback(
         resp.delete_cookie(key=settings.OAUTH_STATE_COOKIE_NAME, path="/api/v1/auth")
         return resp
 
-    # 3. First-time OAuth registration -> create one student account & onboarding profile
-    user_id = f"usr-{uuid4()}"
+    # 3. First-time OAuth registration -> require Terms acceptance before creating account
     fallback_name = (
         identity.full_name
         or (identity.email.split("@")[0].replace(".", " ").title() if "@" in identity.email else "")
         or "ScholarPal Student"
     )
-    new_user = User(
-        id=user_id,
+    signup_token = create_pending_oauth_signup_token(
+        provider=identity.provider,
+        provider_subject=identity.subject,
         email=identity.email,
-        hashed_password="",
         full_name=fallback_name[:255],
-        role=UserRole.STUDENT.value,
-        is_active=True,
-        is_verified=True,
     )
-    db.add(new_user)
-    db.add(StudentProfile(id=f"prof-{uuid4()}", user_id=user_id))
-    db.add(
-        OAuthAccount(
-            id=f"oauth-{uuid4()}",
-            user_id=user_id,
-            provider=identity.provider,
-            provider_subject=identity.subject,
-            provider_email=identity.email,
-        )
+    params = urlencode(
+        {
+            "token": signup_token,
+            "provider": identity.provider,
+            "email": identity.email,
+            "name": fallback_name[:255],
+        }
     )
-    await db.commit()
-
     resp = RedirectResponse(
-        url=f"{settings.FRONTEND_BASE_URL.rstrip('/')}/profile",
+        url=f"{settings.FRONTEND_BASE_URL.rstrip('/')}/finish-signup?{params}",
         status_code=status.HTTP_302_FOUND,
     )
-    _set_refresh_cookie(resp, create_refresh_token(subject=user_id))
     resp.delete_cookie(key=settings.OAUTH_STATE_COOKIE_NAME, path="/api/v1/auth")
     return resp
 
@@ -609,6 +640,153 @@ async def link_oauth_account(
             )
         )
         await db.commit()
+
+    access_token = create_access_token(subject=user.id, role=user.role)
+    refresh_token = create_refresh_token(subject=user.id)
+    _set_refresh_cookie(response, refresh_token)
+
+    return TokenResponse(
+        access_token=access_token,
+        token_type="bearer",
+        expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        user=UserRead.model_validate(user),
+    )
+
+
+@router.post(
+    "/forgot-password",
+    response_model=MessageResponse,
+    summary="Request a password reset email",
+)
+async def forgot_password(
+    data: ForgotPasswordRequest,
+    db: AsyncSession = Depends(get_db),
+) -> MessageResponse:
+    email_clean = data.email.lower().strip()
+    user = await db.scalar(select(User).where(User.email == email_clean))
+    if user and user.is_active:
+        token = create_password_reset_token(user.id, user.hashed_password or "")
+        reset_url = f"{settings.FRONTEND_BASE_URL.rstrip('/')}/reset-password?token={token}"
+        await send_password_reset_email(user.email, reset_url)
+
+    return MessageResponse(message="If an account uses this email, we’ll send a reset link.")
+
+
+@router.post(
+    "/reset-password",
+    response_model=MessageResponse,
+    summary="Reset password using a single-use password reset token",
+)
+async def reset_password(
+    data: ResetPasswordRequest,
+    db: AsyncSession = Depends(get_db),
+) -> MessageResponse:
+    payload = decode_password_reset_token(data.token)
+    user_id = payload.get("sub")
+    token_fp = payload.get("pwd_fp")
+
+    user = await db.scalar(select(User).where(User.id == user_id))
+    if not user or not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid or expired password reset link.",
+        )
+
+    current_fp = password_fingerprint(user.hashed_password or "")
+    if token_fp != current_fp:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This password reset link has already been used or is no longer valid.",
+        )
+
+    user.hashed_password = await asyncio.to_thread(get_password_hash, data.new_password)
+    await db.commit()
+    refresh_session_store.revoke_user_sessions(user.id)
+
+    return MessageResponse(message="Your password has been updated. You can now sign in.")
+
+
+@router.post(
+    "/oauth/complete-registration",
+    response_model=TokenResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Complete first-time Google or Apple registration after accepting Terms of Service",
+)
+async def complete_oauth_registration(
+    data: OAuthCompleteRegistrationRequest,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+) -> TokenResponse:
+    if not data.accept_terms:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="You must agree to the Terms of Service to create an account.",
+        )
+
+    try:
+        payload = decode_pending_oauth_signup_token(data.signup_token)
+    except OAuthProviderError as err:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=err.message,
+        ) from err
+
+    provider = str(payload.get("provider") or "")
+    provider_subject = str(payload.get("provider_subject") or "")
+    email = str(payload.get("email") or "").strip().lower()
+    token_name = str(payload.get("full_name") or "").strip()
+    chosen_name = (data.full_name or "").strip() or token_name or "ScholarPal Student"
+
+    oauth_acc = await db.scalar(
+        select(OAuthAccount).where(
+            OAuthAccount.provider == provider,
+            OAuthAccount.provider_subject == provider_subject,
+        )
+    )
+    if oauth_acc:
+        user = await db.scalar(select(User).where(User.id == oauth_acc.user_id))
+        if not user or not user.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This ScholarPal account is inactive.",
+            )
+        user.terms_accepted_version = settings.CURRENT_TERMS_VERSION
+        user.terms_accepted_at = datetime.now(UTC)
+        await db.commit()
+        await db.refresh(user)
+    else:
+        existing_user = await db.scalar(select(User).where(User.email == email))
+        if existing_user:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="An account already exists for this email. Sign in to verify ownership.",
+            )
+
+        user_id = f"usr-{uuid4()}"
+        user = User(
+            id=user_id,
+            email=email,
+            hashed_password="",
+            full_name=chosen_name[:255],
+            role=UserRole.STUDENT.value,
+            is_active=True,
+            is_verified=True,
+            terms_accepted_version=settings.CURRENT_TERMS_VERSION,
+            terms_accepted_at=datetime.now(UTC),
+        )
+        db.add(user)
+        db.add(StudentProfile(id=f"prof-{uuid4()}", user_id=user_id))
+        db.add(
+            OAuthAccount(
+                id=f"oauth-{uuid4()}",
+                user_id=user_id,
+                provider=provider,
+                provider_subject=provider_subject,
+                provider_email=email,
+            )
+        )
+        await db.commit()
+        await db.refresh(user)
 
     access_token = create_access_token(subject=user.id, role=user.role)
     refresh_token = create_refresh_token(subject=user.id)

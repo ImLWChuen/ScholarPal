@@ -15,6 +15,7 @@ export interface RegisterRequestDto {
   email: string;
   password: string;
   full_name: string;
+  accept_terms: boolean;
 }
 
 export interface LoginRequestDto {
@@ -102,4 +103,42 @@ export function getOAuthLoginUrl(
   const apiBase = import.meta.env.VITE_API_URL || "";
   const query = nextPath ? `?next=${encodeURIComponent(nextPath)}` : "";
   return `${apiBase}/api/v1/auth/oauth/${provider}/login${query}`;
+}
+
+
+export async function requestPasswordReset(email: string): Promise<{ message: string }> {
+  return apiClient<{ message: string }>("/api/v1/auth/forgot-password", {
+    method: "POST",
+    body: JSON.stringify({ email }),
+    skipAuthRefresh: true,
+  });
+}
+
+export async function confirmPasswordReset(
+  token: string,
+  newPassword: string
+): Promise<{ message: string }> {
+  return apiClient<{ message: string }>("/api/v1/auth/reset-password", {
+    method: "POST",
+    body: JSON.stringify({ token, new_password: newPassword }),
+    skipAuthRefresh: true,
+  });
+}
+
+export interface OAuthCompleteRegistrationDto {
+  signup_token: string;
+  full_name?: string;
+  accept_terms: boolean;
+}
+
+export async function completeOAuthRegistrationApi(
+  data: OAuthCompleteRegistrationDto
+): Promise<TokenResponseDto> {
+  const res = await apiClient<TokenResponseDto>("/api/v1/auth/oauth/complete-registration", {
+    method: "POST",
+    body: JSON.stringify(data),
+    skipAuthRefresh: true,
+  });
+  setAccessToken(res.access_token);
+  return res;
 }

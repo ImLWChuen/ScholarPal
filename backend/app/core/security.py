@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import threading
 import time
 from datetime import UTC, datetime, timedelta
@@ -77,6 +78,13 @@ class RefreshSessionStore:
     def revoke_session(self, sid: str) -> bool:
         with self._lock:
             return self._sessions.pop(sid, None) is not None
+
+    def revoke_user_sessions(self, user_id: str) -> int:
+        with self._lock:
+            sids = [sid for sid, s in self._sessions.items() if s.get("user_id") == user_id]
+            for sid in sids:
+                self._sessions.pop(sid, None)
+            return len(sids)
 
     def is_session_active(self, sid: str, jti: str) -> bool:
         now = time.time()
@@ -254,3 +262,34 @@ def verify_student_ownership(resource_owner_id: Any, current_student_id: Any) ->
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Forbidden: You do not have permission to access or modify this record.",
         )
+
+
+def password_fingerprint(hashed_password: str) -> str:
+    """Short fingerprint of the current password hash so reset tokens are single-use."""
+    return hashlib.sha256(hashed_password.encode("utf-8")).hexdigest()[:16]
+
+
+def create_password_reset_token(user_id: str, hashed_password: str) -> str:
+    """Create a short-lived signed JWT for password recovery."""
+    now = datetime.now(UTC)
+    expire = now + timedelta(minutes=settings.PASSWORD_RESET_EXPIRE_MINUTES)
+    payload: dict[str, Any] = {
+        "sub": str(user_id),
+        "type": "password_reset",
+        "pwd_fp": password_fingerprint(hashed_password),
+        "iat": int(now.timestamp()),
+        "exp": int(expire.timestamp()),
+        "jti": str(uuid4()),
+    }
+    return jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
+
+
+def decode_password_reset_token(token: str) -> dict[str, Any]:
+    """Decode and validate a password reset JWT."""
+    payload = decode_token(token)
+    if payload.get("type") != "password_reset" or not payload.get("sub"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid password reset token.",
+        )
+    return payload

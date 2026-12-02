@@ -49,6 +49,8 @@ class UserUpdate(BaseModel):
 
 class UserRead(UserBase):
     id: str
+    terms_accepted_version: str | None = None
+    terms_accepted_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
 

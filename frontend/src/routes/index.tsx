@@ -11,6 +11,11 @@ import { ComparisonPage } from "../pages/ComparisonPage";
 import { AdminPage } from "../pages/AdminPage";
 import { LoginPage } from "../pages/LoginPage";
 import { RegisterPage } from "../pages/RegisterPage";
+import { FinishSignupPage } from "../pages/FinishSignupPage";
+import { ForgotPasswordPage } from "../pages/ForgotPasswordPage";
+import { ResetPasswordPage } from "../pages/ResetPasswordPage";
+import { TermsOfServicePage } from "../pages/TermsOfServicePage";
+import { PrivacyNoticePage } from "../pages/PrivacyNoticePage";
 import { NotFoundPage } from "../pages/NotFoundPage";
 
 export const router = createBrowserRouter([
@@ -21,6 +26,26 @@ export const router = createBrowserRouter([
   {
     path: "/register",
     element: <RegisterPage />,
+  },
+  {
+    path: "/finish-signup",
+    element: <FinishSignupPage />,
+  },
+  {
+    path: "/forgot-password",
+    element: <ForgotPasswordPage />,
+  },
+  {
+    path: "/reset-password",
+    element: <ResetPasswordPage />,
+  },
+  {
+    path: "/terms",
+    element: <TermsOfServicePage />,
+  },
+  {
+    path: "/privacy",
+    element: <PrivacyNoticePage />,
   },
   {
     path: "/",

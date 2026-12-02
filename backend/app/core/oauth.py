@@ -40,16 +40,45 @@ class OAuthIdentity:
     full_name: str | None
 
 
+_GOOGLE_PLACEHOLDERS = (
+    "your-google-client-id",
+    "your-google-client-secret",
+    "<your-",
+    "changeme",
+)
+
+_APPLE_PLACEHOLDERS = (
+    "your_apple_team_id",
+    "your_apple_key_id",
+    "your_apple_p8_private_key",
+    "<your-",
+    "changeme",
+)
+
+
+def _is_real_config_value(value: str | None, placeholders: tuple[str, ...]) -> bool:
+    cleaned = (value or "").strip()
+    if not cleaned:
+        return False
+    lowered = cleaned.lower()
+    return not any(marker in lowered for marker in placeholders)
+
+
 def is_google_configured() -> bool:
-    return bool(settings.GOOGLE_CLIENT_ID and settings.GOOGLE_CLIENT_SECRET)
+    return (
+        _is_real_config_value(settings.GOOGLE_CLIENT_ID, _GOOGLE_PLACEHOLDERS)
+        and _is_real_config_value(settings.GOOGLE_CLIENT_SECRET, _GOOGLE_PLACEHOLDERS)
+        and _is_real_config_value(settings.GOOGLE_REDIRECT_URI, ("<your-",))
+    )
 
 
 def is_apple_configured() -> bool:
-    return bool(
-        settings.APPLE_CLIENT_ID
-        and settings.APPLE_TEAM_ID
-        and settings.APPLE_KEY_ID
-        and settings.APPLE_PRIVATE_KEY
+    return (
+        _is_real_config_value(settings.APPLE_CLIENT_ID, _APPLE_PLACEHOLDERS)
+        and _is_real_config_value(settings.APPLE_TEAM_ID, _APPLE_PLACEHOLDERS)
+        and _is_real_config_value(settings.APPLE_KEY_ID, _APPLE_PLACEHOLDERS)
+        and _is_real_config_value(settings.APPLE_PRIVATE_KEY, _APPLE_PLACEHOLDERS)
+        and _is_real_config_value(settings.APPLE_REDIRECT_URI, ("<your-",))
     )
 
 
@@ -338,4 +367,41 @@ def decode_pending_link_token(token: str) -> dict[str, Any]:
 
     if payload.get("type") != "oauth_link":
         raise OAuthProviderError("Invalid account-linking token type.")
+    return payload
+
+
+def create_pending_oauth_signup_token(
+    provider: str,
+    provider_subject: str,
+    email: str,
+    full_name: str | None,
+) -> str:
+    """Create a short-lived signed token for completing first-time OAuth Terms acceptance."""
+    now = datetime.now(UTC)
+    payload: dict[str, Any] = {
+        "type": "oauth_signup",
+        "provider": provider,
+        "provider_subject": provider_subject,
+        "email": email,
+        "full_name": full_name or "",
+        "iat": int(now.timestamp()),
+        "exp": int((now + timedelta(minutes=15)).timestamp()),
+    }
+    return jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
+
+
+def decode_pending_oauth_signup_token(token: str) -> dict[str, Any]:
+    try:
+        payload = jwt.decode(
+            token,
+            settings.SECRET_KEY,
+            algorithms=[settings.JWT_ALGORITHM],
+        )
+    except jwt.PyJWTError as err:
+        raise OAuthProviderError(
+            "Expired or invalid registration session. Please try again."
+        ) from err
+
+    if payload.get("type") != "oauth_signup":
+        raise OAuthProviderError("Invalid registration session token.")
     return payload

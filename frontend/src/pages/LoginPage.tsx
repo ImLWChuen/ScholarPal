@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
-import { AlertCircle, Eye, EyeOff, RotateCcw, ShieldCheck } from "lucide-react";
+import { AlertCircle, Eye, EyeOff, Lock, Mail, RotateCcw, ShieldCheck } from "lucide-react";
 import { getOAuthLoginUrl } from "../api/auth";
 import { ApiError } from "../api/client";
 import { OAuthProviderButtons } from "../components/OAuthProviderButtons";
+import { LOGIN_CAMPUS_PHOTOS } from "../components/campusPhotos";
 import { ScholarPalCampusPhoto } from "../components/ScholarPalCampusPhoto";
 import { useAuth } from "../features/auth/AuthContext";
 
@@ -27,6 +28,9 @@ function getPostLoginDestination(
     pathname &&
     pathname !== "/login" &&
     pathname !== "/register" &&
+    pathname !== "/forgot-password" &&
+    pathname !== "/reset-password" &&
+    pathname !== "/finish-signup" &&
     pathname !== "/admin"
   ) {
     return `${pathname}${fromLocation.search || ""}${fromLocation.hash || ""}`;
@@ -159,15 +163,34 @@ export const LoginPage: React.FC = () => {
 
   return (
     <div className="signin-canvas">
-      <div className="signin-shell">
-        {/* Compact mobile photo header */}
+      <div className="signin-backdrop" aria-hidden="true">
+        <img
+          src="/images/campus-library-students.jpg"
+          alt=""
+          className="signin-backdrop-img"
+        />
+        <div className="signin-backdrop-overlay" />
+      </div>
+
+      <div className="signin-shell signin-shell-login">
+        {/* Compact mobile brand header */}
         <header className="signin-mobile-header">
-          <ScholarPalCampusPhoto />
+          <div className="signin-mobile-photo">
+            <ScholarPalCampusPhoto
+              align="left"
+              objectPosition="52% 22%"
+              slides={LOGIN_CAMPUS_PHOTOS}
+              showControls={false}
+            />
+          </div>
+          <div className="signin-mobile-brand-bar">
+            <p className="signin-brand-wordmark">ScholarPal</p>
+          </div>
         </header>
 
-        {/* Left inset campus library photograph */}
+        {/* Left inset photograph (desktop) */}
         <aside className="signin-art-panel">
-          <ScholarPalCampusPhoto />
+          <ScholarPalCampusPhoto align="left" slides={LOGIN_CAMPUS_PHOTOS} />
         </aside>
 
         {/* Right sign-in form panel */}
@@ -196,25 +219,24 @@ export const LoginPage: React.FC = () => {
                     <label htmlFor="link-password" className="signin-label">
                       ScholarPal password
                     </label>
-                    <input
-                      id="link-password"
-                      name="password"
-                      type="password"
-                      autoComplete="current-password"
-                      value={linkPassword}
-                      onChange={(e) => setLinkPassword(e.target.value)}
-                      placeholder="Enter your existing password"
-                      className="signin-input"
-                      disabled={isSubmitting}
-                      required
-                    />
+                    <div className="signin-input-wrap">
+                      <Lock size={17} className="signin-input-icon" aria-hidden="true" />
+                      <input
+                        id="link-password"
+                        name="password"
+                        type="password"
+                        autoComplete="current-password"
+                        value={linkPassword}
+                        onChange={(e) => setLinkPassword(e.target.value)}
+                        placeholder="Enter your existing password"
+                        className="signin-input signin-input-with-icon"
+                        disabled={isSubmitting}
+                        required
+                      />
+                    </div>
                   </div>
 
-                  <button
-                    type="submit"
-                    className="signin-submit-btn"
-                    disabled={isSubmitting}
-                  >
+                  <button type="submit" className="signin-submit-btn" disabled={isSubmitting}>
                     {isSubmitting ? "Verifying…" : `Verify & link ${providerLabel}`}
                   </button>
                 </form>
@@ -234,7 +256,8 @@ export const LoginPage: React.FC = () => {
               </>
             ) : (
               <>
-                <h1 className="signin-heading">Sign in</h1>
+                <h1 className="signin-heading signin-heading-with-subtitle">Welcome back!</h1>
+                <p className="signin-subtitle">Please login to your account</p>
 
                 {apiError && (
                   <div className="signin-error-banner" role="alert" aria-live="assertive">
@@ -255,32 +278,34 @@ export const LoginPage: React.FC = () => {
                   </div>
                 )}
 
-                <OAuthProviderButtons nextPath={requestedFrom} disabled={isSubmitting} />
-
                 <form onSubmit={handleSubmit} noValidate className="signin-form">
                   <div className="signin-field">
                     <label htmlFor="signin-email" className="signin-label">
                       Email
                     </label>
-                    <input
-                      id="signin-email"
-                      name="email"
-                      type="email"
-                      autoComplete="email"
-                      value={email}
-                      onChange={(e) => {
-                        setEmail(e.target.value);
-                        if (fieldErrors.email) {
-                          setFieldErrors((prev) => ({ ...prev, email: undefined }));
-                        }
-                      }}
-                      placeholder="Enter your email"
-                      className={`signin-input ${fieldErrors.email ? "has-error" : ""}`}
-                      aria-invalid={Boolean(fieldErrors.email)}
-                      aria-describedby={fieldErrors.email ? "signin-email-error" : undefined}
-                      disabled={isSubmitting}
-                      required
-                    />
+                    <div className="signin-input-wrap">
+                      <Mail size={17} className="signin-input-icon" aria-hidden="true" />
+                      <input
+                        id="signin-email"
+                        name="email"
+                        type="email"
+                        autoComplete="email"
+                        value={email}
+                        onChange={(e) => {
+                          setEmail(e.target.value);
+                          if (fieldErrors.email) {
+                            setFieldErrors((prev) => ({ ...prev, email: undefined }));
+                          }
+                        }}
+                        placeholder="Enter your email"
+                        className={`signin-input signin-input-with-icon ${fieldErrors.email ? "has-error" : ""
+                          }`}
+                        aria-invalid={Boolean(fieldErrors.email)}
+                        aria-describedby={fieldErrors.email ? "signin-email-error" : undefined}
+                        disabled={isSubmitting}
+                        required
+                      />
+                    </div>
                     {fieldErrors.email && (
                       <span id="signin-email-error" className="signin-field-error" role="alert">
                         {fieldErrors.email}
@@ -289,10 +314,16 @@ export const LoginPage: React.FC = () => {
                   </div>
 
                   <div className="signin-field">
-                    <label htmlFor="signin-password" className="signin-label">
-                      Password
-                    </label>
+                    <div className="signin-label-row">
+                      <label htmlFor="signin-password" className="signin-label">
+                        Password
+                      </label>
+                      <Link to="/forgot-password" className="signin-forgot-link">
+                        Forgot password?
+                      </Link>
+                    </div>
                     <div className="signin-password-wrap">
+                      <Lock size={17} className="signin-input-icon" aria-hidden="true" />
                       <input
                         id="signin-password"
                         name="password"
@@ -306,9 +337,8 @@ export const LoginPage: React.FC = () => {
                           }
                         }}
                         placeholder="Enter your password"
-                        className={`signin-input signin-password-input ${
-                          fieldErrors.password ? "has-error" : ""
-                        }`}
+                        className={`signin-input signin-input-with-icon signin-password-input ${fieldErrors.password ? "has-error" : ""
+                          }`}
                         aria-invalid={Boolean(fieldErrors.password)}
                         aria-describedby={fieldErrors.password ? "signin-password-error" : undefined}
                         disabled={isSubmitting}
@@ -336,23 +366,40 @@ export const LoginPage: React.FC = () => {
                     )}
                   </div>
 
-                  <button
-                    type="submit"
-                    className="signin-submit-btn"
-                    disabled={isSubmitting}
-                  >
+                  <button type="submit" className="signin-submit-btn" disabled={isSubmitting}>
                     {isSubmitting ? "Signing in…" : "Sign in"}
                   </button>
                 </form>
 
+                <div className="oauth-divider" role="separator" aria-label="or">
+                  <span className="oauth-divider-line" />
+                  <span className="oauth-divider-text">or</span>
+                  <span className="oauth-divider-line" />
+                </div>
+
+                <OAuthProviderButtons
+                  nextPath={requestedFrom}
+                  disabled={isSubmitting}
+                  showDivider={false}
+                />
+
                 <p className="signin-register-row">
                   Don’t have an account?{" "}
                   <Link to="/register" className="signin-register-link">
-                    Create a student account
+                    Create a new account
                   </Link>
                 </p>
               </>
             )}
+
+            <footer className="signin-auth-footer">
+              <Link to="/terms" className="signin-legal-link">
+                Terms of Service
+              </Link>
+              <Link to="/privacy" className="signin-legal-link">
+                Privacy Policy
+              </Link>
+            </footer>
           </div>
         </main>
       </div>
