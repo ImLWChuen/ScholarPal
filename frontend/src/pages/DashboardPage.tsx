@@ -1,370 +1,436 @@
-import React, { useState, useEffect } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
+import { ArrowUpRight, GraduationCap } from "lucide-react";
+import { useAuth } from "../features/auth/AuthContext";
 import {
-  getStoredProfile,
-  getStoredApplications,
-  getStoredScholarships,
-  getStoredInterviews,
   evaluateEligibility,
-  MockStudentProfile,
+  getStoredApplications,
+  getStoredInterviews,
+  getStoredProfile,
+  getStoredScholarships,
   MockApplication,
-  MockScholarship,
   MockInterview,
+  MockScholarship,
+  MockStudentProfile,
 } from "../mock/mockData";
-import { OverallEligibility, ApplicationStage } from "../types";
-import { Card, Badge, Button } from "../components/ui";
-import { ReadinessBar } from "../components/ReadinessBar";
-import { StageBadge, OverallEligibilityBadge } from "../components/StatusBadges";
-import {
-  User,
-  Search,
-  KanbanSquare,
-  Calendar,
-  Scale,
-  AlertTriangle,
-  ArrowRight,
-  CheckCircle2,
-  Clock,
-  Sparkles,
-  ExternalLink,
-} from "lucide-react";
+import { OverallEligibility } from "../types";
+
+const MY_TIMEZONE = "Asia/Kuala_Lumpur";
+
+function parseTimestampMs(raw: string | null | undefined, defaultMalaysiaOffset = false): number | null {
+  if (!raw || !raw.trim()) return null;
+  const trimmed = raw.trim();
+  const normalized =
+    defaultMalaysiaOffset && !trimmed.includes("Z") && !/[+-]\d{2}:?\d{2}$/.test(trimmed)
+      ? `${trimmed}+08:00`
+      : trimmed;
+  const ms = Date.parse(normalized);
+  return Number.isNaN(ms) ? null : ms;
+}
+
+function formatMalaysiaDayMonth(ms: number): { day: string; month: string } {
+  const date = new Date(ms);
+  const day = new Intl.DateTimeFormat("en-MY", {
+    timeZone: MY_TIMEZONE,
+    day: "numeric",
+  }).format(date);
+  const month = new Intl.DateTimeFormat("en-MY", {
+    timeZone: MY_TIMEZONE,
+    month: "short",
+  }).format(date);
+  return { day, month };
+}
+
+function formatMalaysiaTime(ms: number): string {
+  return new Intl.DateTimeFormat("en-MY", {
+    timeZone: MY_TIMEZONE,
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+  }).format(new Date(ms));
+}
+
+function getProviderMonogram(provider?: string | null): string {
+  const words = (provider || "SP").trim().split(/\s+/).filter(Boolean);
+  if (words.length >= 2) {
+    return `${words[0][0]}${words[1][0]}`.toUpperCase();
+  }
+  return (words[0] || "SP").slice(0, 2).toUpperCase();
+}
+
+function getCoverageSummary(scholarship: MockScholarship): string {
+  if (scholarship.coverage_summary && scholarship.coverage_summary.trim()) {
+    return scholarship.coverage_summary.trim();
+  }
+  if (scholarship.tuition_covered && scholarship.monthly_allowance > 0) {
+    return `Full tuition + RM ${scholarship.monthly_allowance.toLocaleString()}/mo`;
+  }
+  if (scholarship.monthly_allowance > 0) {
+    return `RM ${scholarship.monthly_allowance.toLocaleString()}/mo allowance`;
+  }
+  if (scholarship.tuition_covered) {
+    return "Tuition fee covered";
+  }
+  return "Coverage details not listed";
+}
+
+interface InterviewConflict {
+  item1: MockInterview;
+  item2: MockInterview;
+  startMs: number;
+}
+
+function detectInterviewConflicts(interviews: MockInterview[]): InterviewConflict[] {
+  const conflicts: InterviewConflict[] = [];
+  for (let i = 0; i < interviews.length; i += 1) {
+    for (let j = i + 1; j < interviews.length; j += 1) {
+      const a = interviews[i];
+      const b = interviews[j];
+      const startA = parseTimestampMs(a.scheduled_at, true);
+      const startB = parseTimestampMs(b.scheduled_at, true);
+      if (startA === null || startB === null) continue;
+      const endA = startA + a.duration_minutes * 60 * 1000;
+      const endB = startB + b.duration_minutes * 60 * 1000;
+      if (startA < endB && startB < endA) {
+        conflicts.push({
+          item1: a,
+          item2: b,
+          startMs: Math.min(startA, startB),
+        });
+      }
+    }
+  }
+  return conflicts.sort((a, b) => a.startMs - b.startMs);
+}
 
 export const DashboardPage: React.FC = () => {
-  const [profile, setProfile] = useState<MockStudentProfile>(getStoredProfile());
-  const [applications, setApplications] = useState<MockApplication[]>(getStoredApplications());
-  const [scholarships, setScholarships] = useState<MockScholarship[]>(getStoredScholarships());
-  const [interviews, setInterviews] = useState<MockInterview[]>(getStoredInterviews());
+  const { user } = useAuth();
+  const [profile, setProfile] = useState<MockStudentProfile>(getStoredProfile);
+  const [applications, setApplications] = useState<MockApplication[]>(getStoredApplications);
+  const [scholarships, setScholarships] = useState<MockScholarship[]>(getStoredScholarships);
+  const [interviews, setInterviews] = useState<MockInterview[]>(getStoredInterviews);
 
-  useEffect(() => {
+  const syncWorkspaceData = useCallback(() => {
     setProfile(getStoredProfile());
     setApplications(getStoredApplications());
     setScholarships(getStoredScholarships());
     setInterviews(getStoredInterviews());
   }, []);
 
-  // Normalizes offset-free timestamps to intended Malaysian Standard Time (UTC+8)
-  const parseInterviewTimestamp = (ts: string): number => {
-    if (!ts.includes("Z") && !/[+-]\d{2}:?\d{2}$/.test(ts)) {
-      return new Date(`${ts}+08:00`).getTime();
-    }
-    return new Date(ts).getTime();
-  };
+  useEffect(() => {
+    syncWorkspaceData();
+    window.addEventListener("focus", syncWorkspaceData);
+    window.addEventListener("storage", syncWorkspaceData);
+    return () => {
+      window.removeEventListener("focus", syncWorkspaceData);
+      window.removeEventListener("storage", syncWorkspaceData);
+    };
+  }, [syncWorkspaceData]);
 
-  // Detect Interview Overlaps
-  const detectOverlaps = () => {
-    const conflicts: { item1: MockInterview; item2: MockInterview }[] = [];
-    for (let i = 0; i < interviews.length; i++) {
-      for (let j = i + 1; j < interviews.length; j++) {
-        const int1 = interviews[i];
-        const int2 = interviews[j];
-        const start1 = parseInterviewTimestamp(int1.scheduled_at);
-        const end1 = start1 + int1.duration_minutes * 60 * 1000;
-        const start2 = parseInterviewTimestamp(int2.scheduled_at);
-        const end2 = start2 + int2.duration_minutes * 60 * 1000;
+  const conflicts = useMemo(() => detectInterviewConflicts(interviews), [interviews]);
 
-        if (start1 < end2 && start2 < end1) {
-          conflicts.push({ item1: int1, item2: int2 });
-        }
+  const eligibleMatches = useMemo(
+    () =>
+      scholarships.filter(
+        (s) => evaluateEligibility(s, profile).overall === OverallEligibility.MEETS_RECORDED_REQUIREMENTS
+      ).length,
+    [scholarships, profile]
+  );
+
+  const deadlineEntries = useMemo(() => {
+    const nowMs = Date.now();
+    const knownFuture: { scholarship: MockScholarship; deadlineMs: number }[] = [];
+    const unknown: MockScholarship[] = [];
+
+    for (const sch of scholarships) {
+      const ms = parseTimestampMs(sch.deadline);
+      if (ms === null) {
+        unknown.push(sch);
+      } else if (ms >= nowMs) {
+        knownFuture.push({ scholarship: sch, deadlineMs: ms });
       }
     }
-    return conflicts;
-  };
 
-  const conflicts = detectOverlaps();
+    knownFuture.sort((a, b) => a.deadlineMs - b.deadlineMs);
+    return { knownFuture, unknown };
+  }, [scholarships]);
 
-  // Calculate Eligibility Match Counts
-  const eligibleMatches = scholarships.filter((s) => {
-    const res = evaluateEligibility(s, profile);
-    return res.overall === OverallEligibility.MEETS_RECORDED_REQUIREMENTS;
-  }).length;
+  const sortedInterviews = useMemo(() => {
+    return interviews
+      .map((item) => ({ item, ms: parseTimestampMs(item.scheduled_at, true) }))
+      .filter((entry): entry is { item: MockInterview; ms: number } => entry.ms !== null)
+      .sort((a, b) => a.ms - b.ms);
+  }, [interviews]);
+
+  const spotlightCard = useMemo(() => {
+    if (conflicts.length > 0) {
+      const conflict = conflicts[0];
+      const { day, month } = formatMalaysiaDayMonth(conflict.startMs);
+      return {
+        eyebrow: "Interview conflict",
+        title: `${conflict.item1.scholarship_title} & ${conflict.item2.scholarship_title}`,
+        meta: `${formatMalaysiaTime(conflict.startMs)} MYT · Overlapping sessions`,
+        tileTop: day,
+        tileBottom: month,
+        tileSub: formatMalaysiaTime(conflict.startMs),
+        actionLabel: "View details",
+        actionTo: "/interviews",
+      };
+    }
+
+    if (sortedInterviews.length > 0) {
+      const nextInt = sortedInterviews[0];
+      const { day, month } = formatMalaysiaDayMonth(nextInt.ms);
+      return {
+        eyebrow: "Upcoming interview",
+        title: `${nextInt.item.scholarship_title} — ${nextInt.item.round_name}`,
+        meta: `${nextInt.item.location_or_link} · ${formatMalaysiaTime(nextInt.ms)} MYT`,
+        tileTop: day,
+        tileBottom: month,
+        tileSub: `${nextInt.item.duration_minutes} min`,
+        actionLabel: "View details",
+        actionTo: "/interviews",
+      };
+    }
+
+    if (deadlineEntries.knownFuture.length > 0) {
+      const nextDeadline = deadlineEntries.knownFuture[0];
+      const { day, month } = formatMalaysiaDayMonth(nextDeadline.deadlineMs);
+      return {
+        eyebrow: "Nearest deadline",
+        title: nextDeadline.scholarship.title,
+        meta: `${nextDeadline.scholarship.provider} · ${formatMalaysiaTime(nextDeadline.deadlineMs)} MYT`,
+        tileTop: day,
+        tileBottom: month,
+        tileSub: "MYT",
+        actionLabel: "View details",
+        actionTo: `/scholarships/${nextDeadline.scholarship.id}`,
+      };
+    }
+
+    return {
+      eyebrow: "Upcoming schedule",
+      title: "No interviews or urgent deadlines",
+      meta: "Add an interview or save a scholarship deadline to track it here.",
+      tileTop: "—",
+      tileBottom: "MYT",
+      tileSub: "Clear",
+      actionLabel: "Open planner",
+      actionTo: "/interviews",
+    };
+  }, [conflicts, sortedInterviews, deadlineEntries]);
+
+  const featuredScholarships = useMemo(() => scholarships.slice(0, 3), [scholarships]);
+
+  const readinessTotals = useMemo(() => {
+    let ready = 0;
+    let total = 0;
+    for (const app of applications) {
+      ready += app.checklist.filter((c) => c.is_ready).length;
+      total += app.checklist.length;
+    }
+    return { ready, total };
+  }, [applications]);
+
+  const quickDestinations = useMemo(
+    () => [
+      {
+        title: "My profile",
+        subtitle: profile.cgpa != null ? `CGPA ${profile.cgpa.toFixed(2)} · ${profile.study_level}` : "Update academic details",
+        to: "/profile",
+        image: "/images/campus-library-students.jpg",
+      },
+      {
+        title: "My applications",
+        subtitle:
+          readinessTotals.total > 0
+            ? `${readinessTotals.ready} of ${readinessTotals.total} documents ready`
+            : `${applications.length} tracked applications`,
+        to: "/applications",
+        image: "/images/register-library-discussion.jpg",
+      },
+      {
+        title: "Interview planner",
+        subtitle:
+          conflicts.length > 0
+            ? `${conflicts.length} scheduling conflict`
+            : `${interviews.length} scheduled session${interviews.length === 1 ? "" : "s"}`,
+        to: "/interviews",
+        image: "/images/login-library-books.jpg",
+      },
+      {
+        title: "Compare scholarships",
+        subtitle: "Compare funding & service bonds",
+        to: "/comparison",
+        image: "/images/register-library-group.jpg",
+      },
+    ],
+    [profile, readinessTotals, applications.length, conflicts.length, interviews.length]
+  );
+
+  const studentName = user?.full_name || profile.full_name || "Student";
 
   return (
-    <div className="page-dashboard">
-      {/* Student Welcome & Overview Header */}
-      <div className="dashboard-welcome-banner">
-        <div>
-          <h2>Selamat Datang, {profile.full_name} 👋</h2>
-          <p className="dashboard-subtitle">
-            ScholarPal student workspace & advisory hub. Track requirements, simulate eligibility, and prepare official submissions.
-          </p>
-        </div>
-        <div className="profile-quick-stats">
-          <div className="quick-stat">
-            <span className="stat-label">Current CGPA</span>
-            <span className="stat-value">{profile.cgpa.toFixed(2)}</span>
+    <div className="sp-dash" aria-label={`Student dashboard for ${studentName}`}>
+      {/* First content row — 58:42 feature cards */}
+      <section className="sp-hero-row" aria-label="Featured actions">
+        <article className="sp-hero-gold">
+          <div className="sp-hero-gold-copy">
+            <h1 className="sp-hero-title">Explore scholarships</h1>
+            <p className="sp-hero-desc">
+              {eligibleMatches} of {scholarships.length} monitored Malaysian scholarships match your
+              recorded profile.
+            </p>
+            <Link to="/scholarships" className="sp-hero-light-btn">
+              Explore now
+            </Link>
           </div>
-          <div className="quick-stat">
-            <span className="stat-label">Study Level</span>
-            <span className="stat-value">{profile.study_level}</span>
+          <div className="sp-hero-art" aria-hidden="true">
+            <div className="sp-hero-art-badge">
+              <GraduationCap size={44} strokeWidth={1.6} />
+            </div>
           </div>
-          <div className="quick-stat">
-            <span className="stat-label">Household Income</span>
-            <span className="stat-value">
-              {profile.household_income !== null && profile.household_income !== undefined
-                ? `RM ${profile.household_income.toLocaleString()}`
-                : "Not Disclosed"}
-            </span>
+        </article>
+
+        <article className="sp-hero-dark">
+          <div className="sp-hero-dark-copy">
+            <span className="sp-hero-eyebrow">{spotlightCard.eyebrow}</span>
+            <h2 className="sp-hero-dark-title">{spotlightCard.title}</h2>
+            <p className="sp-hero-dark-meta">{spotlightCard.meta}</p>
+            <Link to={spotlightCard.actionTo} className="sp-hero-gold-btn">
+              {spotlightCard.actionLabel}
+            </Link>
           </div>
-          <Link to="/profile">
-            <Button variant="outline" size="sm">
-              <User size={14} style={{ marginRight: 6 }} /> Edit Profile
-            </Button>
+          <div className="sp-hero-date-tile" aria-hidden="true">
+            <span className="sp-date-tile-day">{spotlightCard.tileTop}</span>
+            <span className="sp-date-tile-month">{spotlightCard.tileBottom}</span>
+            <span className="sp-date-tile-sub">{spotlightCard.tileSub}</span>
+          </div>
+        </article>
+      </section>
+
+      {/* Middle row — three equal scholarship cards */}
+      <section className="sp-mid-section" aria-labelledby="dash-scholarships-heading">
+        <div className="sp-row-head">
+          <h2 id="dash-scholarships-heading" className="sp-row-heading">
+            Scholarships
+          </h2>
+          <Link to="/scholarships" className="sp-view-all-link">
+            View all
           </Link>
         </div>
-      </div>
 
-      {/* Critical Overlap Warning Alert */}
-      {conflicts.length > 0 && (
-        <div className="alert-banner warning-banner">
-          <AlertTriangle className="alert-icon" size={24} />
-          <div className="alert-content">
-            <h4>⚠️ Critical Interview Scheduling Conflict Detected</h4>
-            <p>
-              You have {conflicts.length} overlapping interview session(s).{" "}
-              <strong>{conflicts[0].item1.scholarship_title}</strong> conflicts with{" "}
-              <strong>{conflicts[0].item2.scholarship_title}</strong> on{" "}
-              {new Date(conflicts[0].item1.scheduled_at).toLocaleDateString("en-GB", {
-                day: "numeric",
-                month: "short",
-                year: "numeric",
-              })}.
+        {featuredScholarships.length === 0 ? (
+          <div className="sp-empty-card">
+            <p>No scholarships are currently available in the catalogue.</p>
+          </div>
+        ) : (
+          <div className="sp-three-grid">
+            {featuredScholarships.map((sch) => (
+              <Link
+                key={sch.id}
+                to={`/scholarships/${sch.id}`}
+                className="sp-scholarship-card"
+              >
+                <div className="sp-scholarship-card-top">
+                  <h3 className="sp-scholarship-card-title">{sch.title}</h3>
+                  <p className="sp-scholarship-card-funding">{getCoverageSummary(sch)}</p>
+                </div>
+                <div className="sp-scholarship-card-provider">
+                  <span className="sp-provider-dot" aria-hidden="true">
+                    {getProviderMonogram(sch.provider)}
+                  </span>
+                  <span className="sp-provider-name">{sch.provider || "Official provider"}</span>
+                </div>
+              </Link>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Lower row — 60:40 panels */}
+      <section className="sp-lower-row" aria-label="Workspace tools and deadlines">
+        <div className="sp-panel-card">
+          <div className="sp-panel-card-head">
+            <h2 className="sp-row-heading">Your workspace</h2>
+            <p className="sp-panel-card-sub">
+              Continue your profile, checklists, interviews, and side-by-side comparisons
             </p>
           </div>
-          <Link to="/interviews">
-            <Button variant="danger" size="sm">
-              Resolve Conflict Now
-            </Button>
-          </Link>
+
+          <div className="sp-dest-grid">
+            {quickDestinations.map((item) => (
+              <Link key={item.to} to={item.to} className="sp-dest-tile">
+                <img src={item.image} alt="" className="sp-dest-img" />
+                <div className="sp-dest-gradient" aria-hidden="true" />
+                <div className="sp-dest-label">
+                  <span className="sp-dest-title">{item.title}</span>
+                  <span className="sp-dest-sub">{item.subtitle}</span>
+                </div>
+              </Link>
+            ))}
+          </div>
         </div>
-      )}
 
-      {/* Student User Journey Stepper (Figure 11) */}
-      <Card
-        title="Student User Journey Flow"
-        subtitle="Follow the recommended systematic progression to discover, evaluate, and track your scholarships"
-        className="journey-card"
-      >
-        <div className="journey-stepper">
-          <Link to="/profile" className="journey-step completed">
-            <div className="step-num">1</div>
-            <div className="step-info">
-              <strong>Student Profile</strong>
-              <span>Academic results & income</span>
-            </div>
-          </Link>
-          <div className="journey-arrow">→</div>
-          <Link to="/scholarships" className="journey-step active">
-            <div className="step-num">2</div>
-            <div className="step-info">
-              <strong>Explore & Filter</strong>
-              <span>Official sources & cycles</span>
-            </div>
-          </Link>
-          <div className="journey-arrow">→</div>
-          <Link to="/scholarships/sch-khazanah-global-2026" className="journey-step">
-            <div className="step-num">3</div>
-            <div className="step-info">
-              <strong>Eligibility & What-If</strong>
-              <span>Rule 2 deterministic logic</span>
-            </div>
-          </Link>
-          <div className="journey-arrow">→</div>
-          <Link to="/applications" className="journey-step">
-            <div className="step-num">4</div>
-            <div className="step-info">
-              <strong>Track & Checklist</strong>
-              <span>Readiness bar & stages</span>
-            </div>
-          </Link>
-          <div className="journey-arrow">→</div>
-          <Link to="/interviews" className="journey-step">
-            <div className="step-num">5</div>
-            <div className="step-info">
-              <strong>Interviews</strong>
-              <span>Conflict & overlap alerts</span>
-            </div>
-          </Link>
-          <div className="journey-arrow">→</div>
-          <Link to="/comparison" className="journey-step">
-            <div className="step-num">6</div>
-            <div className="step-info">
-              <strong>Compare Options</strong>
-              <span>Gap & bond obligations</span>
-            </div>
-          </Link>
-        </div>
-      </Card>
-
-      {/* Metrics Grid */}
-      <div className="stats-grid">
-        <Card>
-          <div className="metric-box">
-            <div className="metric-icon bg-blue">
-              <Search size={22} />
-            </div>
-            <div>
-              <div className="metric-num">{scholarships.length}</div>
-              <div className="metric-title">Monitored Scholarships</div>
-              <span className="metric-subtitle">{eligibleMatches} match recorded criteria</span>
-            </div>
+        <div className="sp-panel-card">
+          <div className="sp-panel-card-head">
+            <h2 className="sp-row-heading">Upcoming deadlines</h2>
+            <p className="sp-panel-card-sub">
+              Sorted chronologically in Malaysian time (MYT)
+            </p>
           </div>
-        </Card>
 
-        <Card>
-          <div className="metric-box">
-            <div className="metric-icon bg-purple">
-              <KanbanSquare size={22} />
+          {deadlineEntries.knownFuture.length === 0 && deadlineEntries.unknown.length === 0 ? (
+            <div className="sp-empty-card">
+              <p>No upcoming deadlines are scheduled.</p>
             </div>
-            <div>
-              <div className="metric-num">{applications.length}</div>
-              <div className="metric-title">Tracked Applications</div>
-              <span className="metric-subtitle">
-                Across {new Set(applications.map((a) => a.stage)).size} active stages
-              </span>
-            </div>
-          </div>
-        </Card>
-
-        <Card>
-          <div className="metric-box">
-            <div className="metric-icon bg-amber">
-              <Calendar size={22} />
-            </div>
-            <div>
-              <div className="metric-num">{interviews.length}</div>
-              <div className="metric-title">Scheduled Interviews</div>
-              <span className="metric-subtitle">
-                {conflicts.length > 0 ? (
-                  <strong style={{ color: "var(--danger)" }}>1 Overlap Alert</strong>
-                ) : (
-                  "No timing conflicts"
-                )}
-              </span>
-            </div>
-          </div>
-        </Card>
-
-        <Card>
-          <div className="metric-box">
-            <div className="metric-icon bg-green">
-              <Sparkles size={22} />
-            </div>
-            <div>
-              <div className="metric-num">Rule 2</div>
-              <div className="metric-title">Deterministic Engine</div>
-              <span className="metric-subtitle">Predefined rules (never LLM)</span>
-            </div>
-          </div>
-        </Card>
-      </div>
-
-      {/* Main Dashboard Two-Column Section */}
-      <div className="dashboard-columns">
-        {/* Left Column: Active Applications & Document Readiness */}
-        <div className="dashboard-col-left">
-          <Card
-            title="My Tracked Applications"
-            subtitle="Monitor progress across stages and track required document readiness"
-          >
-            <div className="applications-preview-list">
-              {applications.map((app) => {
-                const scholarship = scholarships.find((s) => s.id === app.scholarship_id);
-                const readyDocs = app.checklist.filter((d) => d.is_ready).length;
-                const totalDocs = app.checklist.length;
-
+          ) : (
+            <div className="sp-deadlines-stack">
+              {deadlineEntries.knownFuture.map(({ scholarship, deadlineMs }) => {
+                const { day, month } = formatMalaysiaDayMonth(deadlineMs);
                 return (
-                  <div key={app.id} className="app-preview-card">
-                    <div className="app-preview-header">
-                      <div>
-                        <h4>{scholarship?.title || "Scholarship"}</h4>
-                        <span className="text-muted text-sm">{scholarship?.provider} • Cycle: {scholarship?.application_cycle}</span>
-                      </div>
-                      <StageBadge stage={app.stage} />
+                  <Link
+                    key={scholarship.id}
+                    to={`/scholarships/${scholarship.id}`}
+                    className="sp-deadline-card"
+                  >
+                    <div className="sp-deadline-tile" aria-hidden="true">
+                      <span className="sp-deadline-tile-day">{day}</span>
+                      <span className="sp-deadline-tile-month">{month}</span>
                     </div>
-
-                    <div className="app-preview-body">
-                      <ReadinessBar readyCount={readyDocs} totalCount={totalDocs} />
-                      {app.submission_reference && (
-                        <div className="submission-ref-tag">
-                          <span>Portal Ref: </span>
-                          <code>{app.submission_reference}</code>
-                        </div>
-                      )}
+                    <div className="sp-deadline-copy">
+                      <span className="sp-deadline-title">{scholarship.title}</span>
+                      <span className="sp-deadline-provider">{scholarship.provider}</span>
                     </div>
-
-                    <div className="app-preview-footer">
-                      <Link to={`/scholarships/${app.scholarship_id}`} className="text-link text-sm">
-                        View Criteria & What-If
-                      </Link>
-                      <Link to="/applications">
-                        <Button variant="outline" size="sm">
-                          Board View <ArrowRight size={14} style={{ marginLeft: 4 }} />
-                        </Button>
-                      </Link>
-                    </div>
-                  </div>
+                    <span className="sp-deadline-arrow" aria-hidden="true">
+                      <ArrowUpRight size={15} />
+                    </span>
+                  </Link>
                 );
               })}
-            </div>
-          </Card>
-        </div>
 
-        {/* Right Column: Deadlines, Eligibility Highlights & Quick Actions */}
-        <div className="dashboard-col-right">
-          <Card title="Upcoming Official Deadlines" subtitle="Verified from official Malaysian scholarship portals">
-            <div className="deadlines-list">
-              {scholarships.map((sch) => {
-                const evalResult = evaluateEligibility(sch, profile);
-                return (
-                  <div key={sch.id} className="deadline-item">
-                    <div className="deadline-date-box">
-                      <Clock size={16} />
-                      <span>{new Date(sch.deadline).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}</span>
-                    </div>
-                    <div className="deadline-details">
-                      <h5>{sch.title}</h5>
-                      <div className="deadline-meta">
-                        <OverallEligibilityBadge status={evalResult.overall} />
-                      </div>
-                    </div>
-                    <Link to={`/scholarships/${sch.id}`}>
-                      <Button variant="outline" size="sm">
-                        Inspect
-                      </Button>
-                    </Link>
+              {deadlineEntries.unknown.map((scholarship) => (
+                <Link
+                  key={scholarship.id}
+                  to={`/scholarships/${scholarship.id}`}
+                  className="sp-deadline-card"
+                >
+                  <div className="sp-deadline-tile is-tba" aria-hidden="true">
+                    <span className="sp-deadline-tile-day">TBA</span>
                   </div>
-                );
-              })}
+                  <div className="sp-deadline-copy">
+                    <span className="sp-deadline-title">{scholarship.title}</span>
+                    <span className="sp-deadline-provider">{scholarship.provider}</span>
+                  </div>
+                  <span className="sp-deadline-arrow" aria-hidden="true">
+                    <ArrowUpRight size={15} />
+                  </span>
+                </Link>
+              ))}
             </div>
-          </Card>
-
-          <Card title="Quick Advisory Actions" subtitle="Fast paths for student tasks">
-            <div className="quick-actions-list">
-              <Link to="/scholarships" className="quick-action-btn">
-                <Search size={18} />
-                <div>
-                  <strong>Search & Filter Scholarships</strong>
-                  <span>Browse 2026 cycles with freshness timestamps</span>
-                </div>
-              </Link>
-              <Link to="/interviews" className="quick-action-btn">
-                <Calendar size={18} />
-                <div>
-                  <strong>Check Interview Schedule</strong>
-                  <span>Verify venue/link and detect time collisions</span>
-                </div>
-              </Link>
-              <Link to="/comparison" className="quick-action-btn">
-                <Scale size={18} />
-                <div>
-                  <strong>Compare Up to 3 Options</strong>
-                  <span>Analyze funding gaps and service bonds</span>
-                </div>
-              </Link>
-            </div>
-          </Card>
+          )}
         </div>
-      </div>
+      </section>
     </div>
   );
 };

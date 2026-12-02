@@ -78,6 +78,7 @@ async def test_register_student_success(
         "email": "nurul.student@scholarpal.my",
         "password": "SecurePassword123!",
         "full_name": "Nurul Huda binti Ismail",
+        "accept_terms": True,
     }
     response = await async_client.post("/api/v1/auth/register", json=payload)
     assert response.status_code == 201
@@ -113,6 +114,7 @@ async def test_register_always_creates_student_role(
         "password": "AdminPassword123!",
         "full_name": "Sneaky Admin",
         "role": "administrator",
+        "accept_terms": True,
     }
     response = await async_client.post("/api/v1/auth/register", json=payload)
     assert response.status_code == 201
@@ -135,6 +137,7 @@ async def test_register_duplicate_email_fails(async_client: AsyncClient) -> None
         "email": "duplicate@scholarpal.my",
         "password": "Password123!",
         "full_name": "Test User",
+        "accept_terms": True,
     }
     first_res = await async_client.post("/api/v1/auth/register", json=payload)
     assert first_res.status_code == 201
@@ -154,6 +157,7 @@ async def test_login_success_and_httponly_cookie(async_client: AsyncClient) -> N
         "email": "haziq.login@scholarpal.my",
         "password": "CorrectPassword123!",
         "full_name": "Haziq bin Zulkifli",
+        "accept_terms": True,
     }
     await async_client.post("/api/v1/auth/register", json=reg_payload)
 
@@ -184,6 +188,7 @@ async def test_login_invalid_credentials(async_client: AsyncClient) -> None:
         "email": "valid.user@scholarpal.my",
         "password": "CorrectPassword123!",
         "full_name": "Valid User",
+        "accept_terms": True,
     }
     await async_client.post("/api/v1/auth/register", json=reg_payload)
 
@@ -209,6 +214,7 @@ async def test_login_rate_limiting(async_client: AsyncClient) -> None:
         "email": "ratelimit.target@scholarpal.my",
         "password": "RealPassword123!",
         "full_name": "Target User",
+        "accept_terms": True,
     }
     await async_client.post("/api/v1/auth/register", json=reg_payload)
 
@@ -284,6 +290,7 @@ async def test_refresh_token_flow(async_client: AsyncClient) -> None:
         "email": "refresh.user@scholarpal.my",
         "password": "Password123!",
         "full_name": "Refresh User",
+        "accept_terms": True,
     }
     await async_client.post("/api/v1/auth/register", json=reg_payload)
     login_res = await async_client.post(
@@ -311,6 +318,7 @@ async def test_consumed_refresh_token_rejected_on_reuse(async_client: AsyncClien
         "email": "consumed.token@scholarpal.my",
         "password": "Password123!",
         "full_name": "Consumed Token User",
+        "accept_terms": True,
     }
     await async_client.post("/api/v1/auth/register", json=reg_payload)
     await async_client.post(
@@ -338,6 +346,7 @@ async def test_logout_revokes_server_side_session(async_client: AsyncClient) -> 
         "email": "logout.revoked@scholarpal.my",
         "password": "Password123!",
         "full_name": "Logout Revoked User",
+        "accept_terms": True,
     }
     await async_client.post("/api/v1/auth/register", json=reg_payload)
     await async_client.post(
@@ -378,6 +387,7 @@ async def test_role_based_student_access(async_client: AsyncClient) -> None:
             "email": "student.role@scholarpal.my",
             "password": "Password123!",
             "full_name": "Student Role User",
+            "accept_terms": True,
         },
     )
     login_res = await async_client.post(

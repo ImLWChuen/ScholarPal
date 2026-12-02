@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   completeOAuthRegistrationApi,
@@ -44,20 +44,22 @@ const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<UserDto | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const sessionEpochRef = useRef(0);
   const queryClient = useQueryClient();
 
   useEffect(() => {
     let cancelled = false;
+    const restoreEpoch = sessionEpochRef.current;
     async function restoreSession() {
       try {
         await refreshAccessToken();
         const me = await fetchCurrentUser();
-        if (!cancelled) {
+        if (!cancelled && sessionEpochRef.current === restoreEpoch) {
           setUser(me);
         }
       } catch {
-        setAccessToken(null);
-        if (!cancelled) {
+        if (!cancelled && sessionEpochRef.current === restoreEpoch) {
+          setAccessToken(null);
           setUser(null);
         }
       } finally {
@@ -73,6 +75,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const login = useCallback(async (email: string, password: string): Promise<UserDto> => {
+    sessionEpochRef.current += 1;
     const res = await loginUser({ email, password });
     setUser(res.user);
     return res.user;
@@ -85,6 +88,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       fullName: string,
       acceptTerms: boolean
     ): Promise<UserDto> => {
+      sessionEpochRef.current += 1;
       await registerUser({
         email,
         password,
@@ -106,6 +110,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const completeOAuthLink = useCallback(
     async (linkToken: string, password: string): Promise<UserDto> => {
+      sessionEpochRef.current += 1;
       const res = await linkOAuthAccount({ link_token: linkToken, password });
       setUser(res.user);
       return res.user;
@@ -119,6 +124,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       fullName: string | undefined,
       acceptTerms: boolean
     ): Promise<UserDto> => {
+      sessionEpochRef.current += 1;
       const res = await completeOAuthRegistrationApi({
         signup_token: signupToken,
         full_name: fullName,
@@ -131,6 +137,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
 
   const logout = useCallback(async (): Promise<void> => {
+    sessionEpochRef.current += 1;
     await logoutUser();
     setUser(null);
     queryClient.clear();

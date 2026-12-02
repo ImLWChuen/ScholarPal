@@ -12,7 +12,7 @@ class RegisterRequest(BaseModel):
     password: str = Field(..., min_length=6, description="User password")
     full_name: str = Field(..., min_length=1, max_length=255, description="Full name")
     accept_terms: bool = Field(
-        default=True,
+        ...,
         description="Explicit acceptance of ScholarPal Terms of Service",
     )
 

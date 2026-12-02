@@ -27,9 +27,14 @@ def _send_smtp_sync(to_email: str, subject: str, body: str) -> None:
 
 async def send_password_reset_email(to_email: str, reset_url: str) -> None:
     """
-    Send a password reset email via SMTP when configured, or log the reset link
-    in development environments where SMTP_HOST is unset.
+    Send a password reset email via SMTP when configured.
+    When SMTP_HOST is unset, password recovery delivery is disabled and no token
+    or reset URL is logged.
     """
+    if not settings.SMTP_HOST:
+        logger.warning("SMTP_HOST is not configured; password reset delivery is disabled.")
+        return
+
     subject = "Reset your ScholarPal password"
     body = (
         "We received a request to reset your ScholarPal password.\n\n"
@@ -38,8 +43,7 @@ async def send_password_reset_email(to_email: str, reset_url: str) -> None:
         f"{reset_url}\n\n"
         "If you did not request a password reset, you can safely ignore this email."
     )
-    if not settings.SMTP_HOST:
-        logger.info("SMTP_HOST not configured; password reset link for %s: %s", to_email, reset_url)
-        return
-
-    await asyncio.to_thread(_send_smtp_sync, to_email, subject, body)
+    try:
+        await asyncio.to_thread(_send_smtp_sync, to_email, subject, body)
+    except Exception:
+        logger.exception("Failed to send password reset email via SMTP.")

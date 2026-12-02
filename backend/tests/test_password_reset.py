@@ -102,3 +102,32 @@ async def test_reset_password_rejects_wrong_token_type(async_client: AsyncClient
         json={"token": wrong_token, "new_password": "ValidPassword123!"},
     )
     assert resp.status_code == 400
+
+
+async def test_forgot_password_smtp_failure_still_returns_generic_message(
+    async_client: AsyncClient,
+    async_db: async_sessionmaker[AsyncSession],
+) -> None:
+    async with async_db() as session:
+        user = User(
+            id="usr-reset-fail",
+            email="reset.fail@example.com",
+            hashed_password=get_password_hash("OldPassword123!"),
+            full_name="Reset Fail",
+            role=UserRole.STUDENT.value,
+            is_active=True,
+        )
+        session.add(user)
+        await session.commit()
+
+    with patch(
+        "app.api.v1.endpoints.auth.send_password_reset_email",
+        new=AsyncMock(side_effect=RuntimeError("SMTP connection failed")),
+    ):
+        resp = await async_client.post(
+            "/api/v1/auth/forgot-password",
+            json={"email": "reset.fail@example.com"},
+        )
+
+    assert resp.status_code == 200
+    assert resp.json()["message"] == "If an account uses this email, we’ll send a reset link."

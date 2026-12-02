@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import React, { useEffect, useState } from "react";
+import { X } from "lucide-react";
 
 const OPENED_TERMS_KEY = "scholarpal_opened_terms";
 const OPENED_PRIVACY_KEY = "scholarpal_opened_privacy";
@@ -19,6 +19,8 @@ function writeSessionFlag(key: string): void {
     // Ignore storage errors
   }
 }
+
+type LegalDocKind = "terms" | "privacy" | null;
 
 interface TermsAcceptanceBlockProps {
   checkboxId: string;
@@ -41,15 +43,26 @@ export const TermsAcceptanceBlock: React.FC<TermsAcceptanceBlockProps> = ({
   privacyError,
   disabled = false,
 }) => {
-  const navigate = useNavigate();
   const [hasOpenedTerms, setHasOpenedTerms] = useState(() => readSessionFlag(OPENED_TERMS_KEY));
   const [hasOpenedPrivacy, setHasOpenedPrivacy] = useState(() =>
     readSessionFlag(OPENED_PRIVACY_KEY)
   );
   const [termsOpenHint, setTermsOpenHint] = useState<string | null>(null);
   const [privacyOpenHint, setPrivacyOpenHint] = useState<string | null>(null);
+  const [activeDialog, setActiveDialog] = useState<LegalDocKind>(null);
 
   const hasPrivacyCheckbox = privacyChecked !== undefined && onPrivacyChange !== undefined;
+
+  useEffect(() => {
+    if (!activeDialog) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setActiveDialog(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeDialog]);
 
   const markTermsOpened = () => {
     writeSessionFlag(OPENED_TERMS_KEY);
@@ -63,16 +76,20 @@ export const TermsAcceptanceBlock: React.FC<TermsAcceptanceBlockProps> = ({
     setPrivacyOpenHint(null);
   };
 
-  const openDocument = (path: string) => {
-    navigate(path);
+  const openDocumentDialog = (doc: "terms" | "privacy") => {
+    if (doc === "terms") {
+      markTermsOpened();
+    } else {
+      markPrivacyOpened();
+    }
+    setActiveDialog(doc);
   };
 
   const handleTermsChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (!hasOpenedTerms) {
       e.preventDefault();
-      markTermsOpened();
       setTermsOpenHint("Please review the Terms of Service first, then check to agree.");
-      openDocument("/terms");
+      openDocumentDialog("terms");
       return;
     }
     setTermsOpenHint(null);
@@ -83,9 +100,8 @@ export const TermsAcceptanceBlock: React.FC<TermsAcceptanceBlockProps> = ({
     if (!onPrivacyChange) return;
     if (!hasOpenedPrivacy) {
       e.preventDefault();
-      markPrivacyOpened();
       setPrivacyOpenHint("Please review the Privacy Policy first, then check to confirm.");
-      openDocument("/privacy");
+      openDocumentDialog("privacy");
       return;
     }
     setPrivacyOpenHint(null);
@@ -110,9 +126,16 @@ export const TermsAcceptanceBlock: React.FC<TermsAcceptanceBlockProps> = ({
         />
         <span className="terms-checkbox-text">
           I agree to the{" "}
-          <Link to="/terms" className="signin-register-link" onClick={markTermsOpened}>
+          <a
+            href="/terms"
+            className="signin-register-link"
+            onClick={(e) => {
+              e.preventDefault();
+              openDocumentDialog("terms");
+            }}
+          >
             Terms of Service
-          </Link>
+          </a>
           .
         </span>
       </label>
@@ -137,18 +160,32 @@ export const TermsAcceptanceBlock: React.FC<TermsAcceptanceBlockProps> = ({
           />
           <span className="terms-checkbox-text">
             Read how we use your information{" "}
-            <Link to="/privacy" className="signin-register-link" onClick={markPrivacyOpened}>
+            <a
+              href="/privacy"
+              className="signin-register-link"
+              onClick={(e) => {
+                e.preventDefault();
+                openDocumentDialog("privacy");
+              }}
+            >
               Privacy Policy
-            </Link>
+            </a>
             .
           </span>
         </label>
       ) : (
         <p className="terms-privacy-sentence">
           Read how we use your information{" "}
-          <Link to="/privacy" className="signin-register-link" onClick={markPrivacyOpened}>
+          <a
+            href="/privacy"
+            className="signin-register-link"
+            onClick={(e) => {
+              e.preventDefault();
+              openDocumentDialog("privacy");
+            }}
+          >
             Privacy Policy
-          </Link>
+          </a>
           .
         </p>
       )}
@@ -157,6 +194,75 @@ export const TermsAcceptanceBlock: React.FC<TermsAcceptanceBlockProps> = ({
         <span id={`${checkboxId}-privacy-error`} className="signin-field-error" role="alert">
           {displayedPrivacyError}
         </span>
+      )}
+
+      {activeDialog && (
+        <div
+          className="legal-dialog-backdrop"
+          role="presentation"
+          onClick={() => setActiveDialog(null)}
+        >
+          <div
+            className="legal-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={`${checkboxId}-dialog-title`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="legal-dialog-header">
+              <h2 id={`${checkboxId}-dialog-title`} className="legal-dialog-title">
+                {activeDialog === "terms" ? "Terms of Service" : "Privacy Policy"}
+              </h2>
+              <button
+                type="button"
+                className="legal-dialog-close"
+                onClick={() => setActiveDialog(null)}
+                aria-label="Close document"
+              >
+                <X size={18} aria-hidden="true" />
+              </button>
+            </div>
+            <div className="legal-dialog-body">
+              {activeDialog === "terms" ? (
+                <>
+                  <p className="legal-meta">Effective date: 2 December 2026 · Version 2026-12-02</p>
+                  <p>
+                    ScholarPal provides scholarship discovery, deterministic eligibility estimates,
+                    document readiness checklists, interview conflict checks, and award comparison
+                    tools for students. You are responsible for keeping your account accurate and
+                    verifying official scholarship deadlines directly with providers.
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p className="legal-meta">Effective date: 2 December 2026 · Version 2026-12-02</p>
+                  <p>
+                    ScholarPal collects your account details, Student Profile information, and
+                    session security cookies strictly to authenticate your session, isolate student
+                    records, compute eligibility estimates, and track preparation checklists.
+                  </p>
+                </>
+              )}
+            </div>
+            <div className="legal-dialog-footer">
+              <a
+                href={activeDialog === "terms" ? "/terms" : "/privacy"}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="signin-register-link"
+              >
+                Open full page in new tab
+              </a>
+              <button
+                type="button"
+                className="signin-submit-btn legal-dialog-done"
+                onClick={() => setActiveDialog(null)}
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

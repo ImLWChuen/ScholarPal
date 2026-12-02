@@ -19,7 +19,7 @@ export const PrivacyNoticePage: React.FC = () => {
 
   return (
     <div className="signin-canvas">
-      <div className="legal-shell">
+      <div className="legal-shell" lang={lang}>
         <div className="legal-top-bar">
           <button type="button" className="signin-back-link legal-back-btn" onClick={handleBack}>
             <ArrowLeft size={14} aria-hidden="true" />
@@ -30,6 +30,7 @@ export const PrivacyNoticePage: React.FC = () => {
             <Globe size={14} aria-hidden="true" />
             <button
               type="button"
+              lang="en"
               className={`legal-lang-btn ${lang === "en" ? "active" : ""}`}
               onClick={() => setLang("en")}
               aria-pressed={lang === "en"}
@@ -38,6 +39,7 @@ export const PrivacyNoticePage: React.FC = () => {
             </button>
             <button
               type="button"
+              lang="ms"
               className={`legal-lang-btn ${lang === "ms" ? "active" : ""}`}
               onClick={() => setLang("ms")}
               aria-pressed={lang === "ms"}
