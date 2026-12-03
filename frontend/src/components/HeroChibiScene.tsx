@@ -431,113 +431,14 @@ export const HeroChibiScene: React.FC = () => {
       role="region"
       aria-label="Animated campus promenade showing ten students strolling along two paths and discussing scholarship deadlines, living costs, eligibility, and funding"
     >
-      {/* Custom ScholarPal university campus backdrop (ivory, soft grey, sage-olive, golden yellow — no orange) */}
+      {/* Colour-matched ScholarPal campus backdrop from 2628802_384310-PBZSQ4-133.eps */}
       <div className="chibi-layer-sky" aria-hidden="true">
-        <svg
+        <img
           className="chibi-backdrop-svg"
-          viewBox="0 0 1280 340"
-          preserveAspectRatio="xMidYMid slice"
-        >
-          <defs>
-            <linearGradient id="spCampusSky" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#FFF8EB" />
-              <stop offset="55%" stopColor="#FAF1DC" />
-              <stop offset="100%" stopColor="#F2E5C6" />
-            </linearGradient>
-            <linearGradient id="spCourtyardPath" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#FFFDF8" />
-              <stop offset="100%" stopColor="#F5ECD7" />
-            </linearGradient>
-          </defs>
-
-          {/* Soft ivory sky */}
-          <rect width="1280" height="340" fill="url(#spCampusSky)" />
-
-          {/* Subtle cream clouds */}
-          <g fill="#FFFDF8" opacity="0.88">
-            <path d="M190 66 Q 214 44 252 54 Q 278 36 312 56 Q 336 58 340 72 Z" />
-            <path d="M890 74 Q 914 54 948 62 Q 974 44 1004 64 Q 1028 66 1032 78 Z" />
-          </g>
-
-          {/* Distant rolling campus lawn hills in soft sage-grey */}
-          <path d="M0 196 Q 280 148 560 184 Q 920 210 1280 162 L 1280 232 L 0 232 Z" fill="#E3E6D8" />
-
-          {/* Central University Hall & Clock Tower (soft grey, ivory, stone, golden clock) */}
-          <g>
-            {/* Left & Right academic wings */}
-            <rect x="332" y="126" width="196" height="96" rx="4" fill="#E6E3DC" />
-            <polygon points="322,128 430,92 538,128" fill="#C9C3B4" />
-            <rect x="752" y="126" width="196" height="96" rx="4" fill="#E6E3DC" />
-            <polygon points="742,128 850,92 958,128" fill="#C9C3B4" />
-
-            {/* Central university portico & clock tower */}
-            <rect x="520" y="96" width="240" height="126" rx="4" fill="#ECE9E2" />
-            <rect x="606" y="42" width="68" height="62" rx="4" fill="#DFDBD2" />
-            <polygon points="596,44 640,14 684,44" fill="#9E937D" />
-            {/* Pediment */}
-            <polygon points="508,98 640,56 772,98" fill="#B5AC98" />
-            {/* Golden clock / crest medallion */}
-            <circle cx="640" cy="66" r="11" fill="#FFC72C" stroke="#5A4E38" strokeWidth="2" />
-            <path d="M640 60 V 66 H 645" stroke="#0C0B08" strokeWidth="1.8" strokeLinecap="round" fill="none" />
-
-            {/* University arched & tall windows */}
-            <g fill="#FFFDF8" stroke="#D1CCC0" strokeWidth="1.5">
-              <rect x="358" y="146" width="24" height="38" rx="12" />
-              <rect x="404" y="146" width="24" height="38" rx="12" />
-              <rect x="450" y="146" width="24" height="38" rx="12" />
-              <rect x="786" y="146" width="24" height="38" rx="12" />
-              <rect x="832" y="146" width="24" height="38" rx="12" />
-              <rect x="878" y="146" width="24" height="38" rx="12" />
-              <rect x="546" y="124" width="24" height="42" rx="12" />
-              <rect x="590" y="124" width="24" height="42" rx="12" />
-              <rect x="666" y="124" width="24" height="42" rx="12" />
-              <rect x="710" y="124" width="24" height="42" rx="12" />
-            </g>
-            {/* Entrance archway */}
-            <path d="M622 222 V 172 A 18 18 0 0 1 658 172 V 222 Z" fill="#7D725D" />
-          </g>
-
-          {/* Left-side campus trees (sage-olive & golden yellow) */}
-          <g>
-            <rect x="86" y="140" width="12" height="86" rx="4" fill="#6E5D44" />
-            <ellipse cx="92" cy="112" rx="54" ry="44" fill="#B6C38E" />
-            <ellipse cx="70" cy="126" rx="34" ry="28" fill="#C9D3A6" />
-
-            <rect x="174" y="154" width="10" height="72" rx="4" fill="#6E5D44" />
-            <ellipse cx="179" cy="134" rx="40" ry="34" fill="#F2C84B" opacity="0.9" />
-            <ellipse cx="194" cy="144" rx="26" ry="22" fill="#FFD65A" opacity="0.85" />
-          </g>
-
-          {/* Right-side campus trees (sage-olive & golden yellow) */}
-          <g>
-            <rect x="1182" y="138" width="12" height="88" rx="4" fill="#6E5D44" />
-            <ellipse cx="1188" cy="110" rx="56" ry="46" fill="#B6C38E" />
-            <ellipse cx="1210" cy="126" rx="34" ry="28" fill="#9FAD74" />
-
-            <rect x="1096" y="156" width="10" height="70" rx="4" fill="#6E5D44" />
-            <ellipse cx="1101" cy="136" rx="42" ry="34" fill="#F2C84B" opacity="0.9" />
-            <ellipse cx="1084" cy="146" rx="26" ry="22" fill="#C7D2A2" />
-          </g>
-
-          {/* Background courtyard terrace */}
-          <rect x="0" y="218" width="1280" height="122" fill="#EFE6D2" />
-          <rect x="0" y="218" width="1280" height="5" fill="#DDD0B4" />
-
-          {/* Foreground ivory courtyard promenade */}
-          <path d="M0 264 Q 640 250 1280 264 L 1280 340 L 0 340 Z" fill="url(#spCourtyardPath)" />
-          <path d="M0 264 Q 640 250 1280 264" stroke="#DDD0B4" strokeWidth="2.5" fill="none" />
-
-          {/* Side framing leaves in ScholarPal sage-olive, warm gold, and stone */}
-          <g>
-            <ellipse cx="28" cy="318" rx="36" ry="14" transform="rotate(-28 28 318)" fill="#9FAD74" />
-            <ellipse cx="74" cy="328" rx="28" ry="12" transform="rotate(16 74 328)" fill="#F2C84B" />
-            <ellipse cx="8" cy="296" rx="22" ry="9" transform="rotate(-60 8 296)" fill="#B6C38E" />
-
-            <ellipse cx="1252" cy="318" rx="36" ry="14" transform="rotate(28 1252 318)" fill="#9FAD74" />
-            <ellipse cx="1206" cy="328" rx="28" ry="12" transform="rotate(-16 1206 328)" fill="#F2C84B" />
-            <ellipse cx="1272" cy="296" rx="22" ry="9" transform="rotate(60 1272 296)" fill="#B6C38E" />
-          </g>
-        </svg>
+          src="/sprites/campus-backdrop.svg"
+          alt=""
+          draggable={false}
+        />
       </div>
 
       {/* Ten students across two depth-ordered paths (never overlapping) */}
