@@ -43,4 +43,5 @@
 - **Register slide 1 (`frontend/public/images/register-library-discussion.jpg`):** Pexels `8197508` — https://www.pexels.com/photo/a-diverse-group-of-students-studying-together-at-a-university-library-engaged-in-discussion-8197508/
 - **Register slide 2 (`frontend/public/images/register-library-shelves.jpg`):** Pexels `6549588` — https://www.pexels.com/photo/students-studying-together-at-a-library-6549588/
 - **Register slide 3 (`frontend/public/images/register-library-group.jpg`):** Pexels `16420457` — https://www.pexels.com/photo/a-group-of-students-sitting-in-a-library-and-studying-16420457/
-- **License:** Pexels License (free for personal and commercial use; attribution recorded here for project transparency).
+- **Hero animated student vector characters (`frontend/public/sprites/student-coat.svg`, `frontend/public/sprites/student-backpack.svg`, `frontend/public/sprites/student-scarf.svg`, `frontend/public/sprites/student-walker.svg`):** *People wearing autumn clothes 2* (`5648415_2963571.eps`) and *People Autumm 2 copy* (`5528706_2867732.eps`), Freepik (`designed by freepik`), exported as tightly cropped transparent SVGs for the landing-page hero scene.
+- **License:** Pexels License (photos) and Freepik License (vector character artwork).
