@@ -12,6 +12,7 @@ dependencies = [
     "scrapy>=2.11,<3.0",
     "beautifulsoup4>=4.12,<5.0",
     "trafilatura>=2.0,<3.0",
+    "httpx>=0.27,<1.0",
 ]
 
 [project.optional-dependencies]

@@ -3,7 +3,8 @@ FROM python:3.12-slim
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
-    PYTHONPATH=/app
+    PYTHONPATH=/app \
+    CRAWLER_WORKDIR=/app/crawler
 
 WORKDIR /app
 
@@ -14,17 +15,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     gcc \
     && rm -rf /var/lib/apt/lists/*
 
-# Install python dependencies
-COPY pyproject.toml README.md ./
+# Install backend and crawler python dependencies
+COPY backend/pyproject.toml backend/README.md ./
+COPY crawler/pyproject.toml crawler/README.md ./crawler/
 RUN pip install --upgrade pip && \
     pip install ".[dev]" greenlet
 
-# Copy application source
-COPY app/ app/
-COPY alembic/ alembic/
-COPY alembic.ini .
-COPY entrypoint.sh .
-RUN sed -i 's/\r$//' entrypoint.sh && chmod +x entrypoint.sh
+# Copy backend and crawler application sources
+COPY backend/app/ app/
+COPY backend/alembic/ alembic/
+COPY backend/alembic.ini backend/entrypoint.sh ./
+COPY crawler/crawler/ ./crawler/crawler/
+COPY crawler/scrapy.cfg ./crawler/scrapy.cfg
+RUN pip install ./crawler && \
+    sed -i 's/\r$//' entrypoint.sh && chmod +x entrypoint.sh
 
 EXPOSE 8000
 

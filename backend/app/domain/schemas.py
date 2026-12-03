@@ -101,6 +101,7 @@ from app.domain.profile_preparation.schemas import (
 from app.domain.scholarship_discovery.schemas import (
     RetrievalBase,
     RetrievalCreate,
+    RetrievalIngestRequest,
     RetrievalProcessingClaimBase,
     RetrievalProcessingClaimCreate,
     RetrievalProcessingClaimRead,
@@ -154,6 +155,7 @@ ALL_DOMAIN_SCHEMAS: list[type[BaseModel]] = [
     SourceRead,
     RetrievalBase,
     RetrievalCreate,
+    RetrievalIngestRequest,
     RetrievalRead,
     RetrievalProcessingClaimBase,
     RetrievalProcessingClaimCreate,
