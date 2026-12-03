@@ -165,9 +165,11 @@ export function LandingPage() {
                   alt="Students studying beside stacks of books in a library"
                 />
               </div>
-              <div className="landing-collage-note">
-                <p>Do I qualify?</p>
-                <p>When does it close?</p>
+              <div className="landing-collage-tile landing-collage-side-bottom">
+                <img
+                  src="/images/login-students-studying.jpg"
+                  alt="Students celebrating together around a laptop in the library"
+                />
               </div>
             </div>
 

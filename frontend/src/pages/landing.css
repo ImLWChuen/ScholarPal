@@ -619,7 +619,7 @@
 .landing-collage {
   display: grid;
   grid-template-columns: minmax(0, 1.18fr) minmax(0, 0.82fr);
-  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-rows: auto auto;
   gap: 0.9rem;
 }
 
@@ -632,10 +632,12 @@
 
 .landing-collage-lead {
   grid-row: 1 / span 2;
-  min-height: 290px;
+  height: 100%;
+  min-height: 0;
 }
 
-.landing-collage-side {
+.landing-collage-side,
+.landing-collage-side-bottom {
   aspect-ratio: 4 / 3;
 }
 
@@ -654,25 +656,8 @@
   object-position: center 26%;
 }
 
-.landing-collage-note {
-  border-radius: 16px;
-  border: 1px solid rgba(12, 11, 8, 0.08);
-  background-color: var(--sp-gold);
-  color: var(--sp-ink);
-  padding: 1.15rem 1.25rem;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 0.55rem;
-  text-align: left;
-}
-
-.landing-collage-note p {
-  margin: 0;
-  font-size: 0.96rem;
-  font-weight: 600;
-  line-height: 1.35;
-  color: var(--sp-ink);
+.landing-collage-side-bottom img {
+  object-position: center 35%;
 }
 
 /* 3. Three-Column Benefits */
@@ -936,14 +921,6 @@
 
   .landing-collage-lead img {
     object-position: 50% 22%;
-  }
-
-  .landing-collage-note {
-    padding: 0.95rem 1rem;
-  }
-
-  .landing-collage-note p {
-    font-size: 0.95rem;
   }
 }
 
