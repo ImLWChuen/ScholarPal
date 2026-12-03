@@ -92,20 +92,27 @@
   outline-offset: 2px;
 }
 
-/* Hero */
+/* Hero: Centered editorial copy + full-width bottom animated promenade */
 .landing-hero {
-  padding: 3rem 2.25rem 3.5rem;
-  display: grid;
-  grid-template-columns: minmax(0, 4.4fr) minmax(0, 5.6fr);
+  padding: 3.1rem 0 0;
+  display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: clamp(1.75rem, 3.5vw, 3.5rem);
+  gap: 1.5rem;
+}
+
+.landing-hero-copy {
+  text-align: center;
+  max-width: 720px;
+  padding: 0 2.25rem;
+  margin: 0 auto;
 }
 
 .landing-hero-copy h1 {
   margin: 0;
-  font-size: clamp(2.4rem, 4.3vw, 3.65rem);
+  font-size: clamp(2.6rem, 4.9vw, 4.1rem);
   font-weight: 700;
-  line-height: 1.08;
+  line-height: 1.07;
   letter-spacing: -0.03em;
   color: var(--sp-ink);
 }
@@ -130,9 +137,9 @@
 }
 
 .landing-hero-lead {
-  margin: 1.25rem 0 1.65rem;
-  max-width: 42ch;
-  font-size: 1.02rem;
+  margin: 1.15rem auto 1.6rem;
+  max-width: 50ch;
+  font-size: 1.04rem;
   line-height: 1.6;
   color: #3D382E;
 }
@@ -140,7 +147,12 @@
 .landing-hero-actions {
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 0.85rem;
+}
+
+.landing-hero-media {
+  width: 100%;
 }
 
 .landing-primary-btn {
@@ -181,26 +193,24 @@
   background-color: var(--sp-soft-grey);
 }
 
-/* Choreographed 2D Chibi Campus Courtyard Scene */
+/* Full-width bottom animated campus promenade */
 .chibi-scene-card {
   position: relative;
-  border-radius: 24px;
+  width: 100%;
+  height: clamp(275px, 27vw, 345px);
   overflow: hidden;
-  border: 1px solid var(--sp-outline);
-  background: linear-gradient(180deg, #FFFDF8 0%, #FFF7E2 62%, #F3EAD4 100%);
-  aspect-ratio: 4 / 3;
-  min-height: 290px;
+  background: linear-gradient(180deg, rgba(255, 248, 235, 0) 0%, #FFF6E4 48%, #F3EAD4 100%);
   isolation: isolate;
 }
 
 .chibi-layer-sky {
   position: absolute;
-  inset: 0 0 36% 0;
+  inset: 0;
   z-index: 1;
   pointer-events: none;
 }
 
-.chibi-campus-bg {
+.chibi-backdrop-svg {
   width: 100%;
   height: 100%;
   display: block;
@@ -833,7 +843,6 @@
   }
 
   .landing-header,
-  .landing-hero,
   .landing-section,
   .landing-closing,
   .landing-footer {
@@ -842,12 +851,16 @@
   }
 
   .landing-hero {
-    padding-top: 2rem;
-    padding-bottom: 2.25rem;
+    padding: 2.1rem 0 0;
   }
 
   .landing-hero-copy {
+    padding: 0 1.25rem;
     text-align: center;
+  }
+
+  .chibi-scene-card {
+    min-height: 225px;
   }
 
   .landing-hero-lead {

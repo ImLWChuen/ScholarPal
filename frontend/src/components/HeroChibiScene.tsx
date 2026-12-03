@@ -323,52 +323,57 @@ export const HeroChibiScene: React.FC = () => {
       role="region"
       aria-label="Animated campus courtyard scene showing six students walking along two paths and discussing scholarship deadlines, living costs, and required documents"
     >
-      {/* Warm ivory, soft grey, and beige campus courtyard backdrop */}
+      {/* Warm ivory, soft grey, and beige full-width campus promenade */}
       <div className="chibi-layer-sky" aria-hidden="true">
         <svg
           className="chibi-backdrop-svg"
-          viewBox="0 0 800 500"
+          viewBox="0 0 1280 340"
           preserveAspectRatio="xMidYMid slice"
         >
           <defs>
             <linearGradient id="spSkyGrad" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#FFFDF8" />
-              <stop offset="100%" stopColor="#FFF6E2" />
+              <stop offset="0%" stopColor="#FFF8EB" stopOpacity="0" />
+              <stop offset="55%" stopColor="#FFF5DF" stopOpacity="0.85" />
+              <stop offset="100%" stopColor="#F5ECD7" stopOpacity="1" />
             </linearGradient>
           </defs>
 
-          <rect width="800" height="500" fill="url(#spSkyGrad)" />
+          <rect width="1280" height="340" fill="url(#spSkyGrad)" />
 
-          {/* Distant campus buildings in soft grey */}
-          <g fill="#DFDDD7">
-            <rect x="44" y="138" width="224" height="175" rx="6" />
-            <polygon points="32,140 156,90 280,140" fill="#CECBC3" />
-            <rect x="256" y="178" width="230" height="135" rx="4" fill="#E7E5E0" />
-            <rect x="520" y="158" width="220" height="155" rx="6" fill="#E2E0DA" />
-            <polygon points="508,160 630,112 752,160" fill="#D2CFC7" />
+          {/* Distant campus buildings in soft grey across the wide horizon */}
+          <g fill="#E4E2DC" opacity="0.88">
+            <rect x="64" y="96" width="230" height="128" rx="6" />
+            <polygon points="50,98 179,52 308,98" fill="#D5D2CA" />
+            <rect x="330" y="128" width="220" height="96" rx="4" fill="#EAE8E2" />
+            <rect x="610" y="112" width="250" height="112" rx="6" fill="#E4E2DC" />
+            <polygon points="596,114 735,66 874,114" fill="#D5D2CA" />
+            <rect x="920" y="132" width="180" height="92" rx="4" fill="#EAE8E2" />
+            <rect x="1120" y="102" width="130" height="122" rx="6" fill="#E1DFD9" />
           </g>
-          <g fill="#F8F6F1">
-            <rect x="76" y="170" width="28" height="42" rx="4" />
-            <rect x="142" y="170" width="28" height="42" rx="4" />
-            <rect x="208" y="170" width="28" height="42" rx="4" />
-            <rect x="292" y="204" width="24" height="36" rx="3" />
-            <rect x="348" y="204" width="24" height="36" rx="3" />
-            <rect x="404" y="204" width="24" height="36" rx="3" />
-            <rect x="556" y="188" width="28" height="42" rx="4" />
-            <rect x="616" y="188" width="28" height="42" rx="4" />
-            <rect x="676" y="188" width="28" height="42" rx="4" />
+          <g fill="#FBF9F4" opacity="0.9">
+            <rect x="98" y="122" width="26" height="36" rx="4" />
+            <rect x="166" y="122" width="26" height="36" rx="4" />
+            <rect x="234" y="122" width="26" height="36" rx="4" />
+            <rect x="366" y="150" width="24" height="30" rx="3" />
+            <rect x="428" y="150" width="24" height="30" rx="3" />
+            <rect x="490" y="150" width="24" height="30" rx="3" />
+            <rect x="652" y="138" width="26" height="34" rx="4" />
+            <rect x="722" y="138" width="26" height="34" rx="4" />
+            <rect x="792" y="138" width="26" height="34" rx="4" />
+            <rect x="954" y="154" width="24" height="30" rx="3" />
+            <rect x="1014" y="154" width="24" height="30" rx="3" />
           </g>
 
-          <rect x="148" y="110" width="16" height="16" rx="8" fill="#FFC72C" opacity="0.85" />
-          <rect x="622" y="130" width="16" height="16" rx="8" fill="#FFC72C" opacity="0.85" />
+          <circle cx="179" cy="76" r="8" fill="#FFC72C" opacity="0.88" />
+          <circle cx="735" cy="90" r="8" fill="#FFC72C" opacity="0.88" />
 
           {/* Background courtyard terrace & path */}
-          <rect x="0" y="302" width="800" height="198" fill="#EFE6D2" />
-          <rect x="0" y="302" width="800" height="6" fill="#DFD3B8" />
+          <rect x="0" y="218" width="1280" height="122" fill="#EFE6D2" />
+          <rect x="0" y="218" width="1280" height="5" fill="#DFD3B8" />
 
-          {/* Foreground courtyard path */}
-          <path d="M0 374 Q 400 360 800 374 L 800 500 L 0 500 Z" fill="#FFF8EB" />
-          <path d="M0 374 Q 400 360 800 374" stroke="#E0D3B6" strokeWidth="3" fill="none" />
+          {/* Foreground courtyard promenade */}
+          <path d="M0 264 Q 640 250 1280 264 L 1280 340 L 0 340 Z" fill="#FFF8EB" />
+          <path d="M0 264 Q 640 250 1280 264" stroke="#E0D3B6" strokeWidth="2.5" fill="none" />
         </svg>
       </div>
 
