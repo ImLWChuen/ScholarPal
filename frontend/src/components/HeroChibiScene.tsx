@@ -22,7 +22,8 @@ interface Keyframe {
 
 interface WalkerFrame {
   xPct: number;
-  flipX: 1 | -1;
+  /** Smoothly interpolated horizontal scale (-1..1) for natural turnarounds */
+  flipX: number;
   bobPx: number;
 }
 
@@ -69,20 +70,25 @@ function evalTrack(
       const dist = b.x - a.x;
 
       if (Math.abs(dist) < 0.05) {
-        const face = p < 0.5 ? a.faceWorld : b.faceWorld;
+        // Smoothly interpolate horizontal flip during turnarounds with a subtle pivot bob
+        const startFlip = a.faceWorld === naturalDir ? 1 : -1;
+        const endFlip = b.faceWorld === naturalDir ? 1 : -1;
+        const turnProgress = easeInOutSine(p);
+        const flipX = startFlip === endFlip ? startFlip : startFlip + (endFlip - startFlip) * turnProgress;
+        const turnBob = startFlip === endFlip ? 0 : -Math.sin(Math.PI * p) * 2.0;
         return {
           xPct: a.x,
-          flipX: face === naturalDir ? 1 : -1,
-          bobPx: 0,
+          flipX,
+          bobPx: turnBob,
         };
       }
 
       const xPct = a.x + dist * smoothCruise(p);
       const moveDir: 1 | -1 = dist > 0 ? 1 : -1;
-      const envelope = Math.min(1, Math.sin(Math.PI * p) * 2.2);
-      // Very slow, relaxed stroll bobbing (~2.2px)
+      const envelope = Math.min(1, Math.sin(Math.PI * p) * 2.4);
+      // Silky sinusoidal bob (~3px) so walking feels smooth and gentle
       const steps = Math.max(2, Math.abs(dist) * 0.16 * stepRate);
-      const bobPx = -Math.abs(Math.sin(p * Math.PI * steps)) * 2.2 * envelope;
+      const bobPx = -((1 - Math.cos(p * Math.PI * steps * 2)) * 0.5) * 3.0 * envelope;
 
       return {
         xPct,
@@ -408,7 +414,7 @@ export const HeroChibiScene: React.FC = () => {
       role="region"
       aria-label="Animated campus promenade showing ten students strolling along two paths and discussing scholarship deadlines, living costs, eligibility, and funding"
     >
-      {/* Warm ivory, soft grey, and beige full-width campus promenade */}
+      {/* Warm autumn-inspired illustrated landscape backdrop */}
       <div className="chibi-layer-sky" aria-hidden="true">
         <svg
           className="chibi-backdrop-svg"
@@ -416,46 +422,89 @@ export const HeroChibiScene: React.FC = () => {
           preserveAspectRatio="xMidYMid slice"
         >
           <defs>
-            <linearGradient id="spSkyGrad" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#FFF8EB" stopOpacity="0" />
-              <stop offset="55%" stopColor="#FFF5DF" stopOpacity="0.85" />
-              <stop offset="100%" stopColor="#F5ECD7" stopOpacity="1" />
+            <linearGradient id="spAutumnSky" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#FFF8EB" />
+              <stop offset="35%" stopColor="#FCE4C8" />
+              <stop offset="100%" stopColor="#F9D5AE" />
+            </linearGradient>
+            <linearGradient id="spLakeGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#ECF9F9" />
+              <stop offset="100%" stopColor="#BEE8EA" />
+            </linearGradient>
+            <linearGradient id="spBankGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#F19819" />
+              <stop offset="100%" stopColor="#DC7C0A" />
             </linearGradient>
           </defs>
 
-          <rect width="1280" height="340" fill="url(#spSkyGrad)" />
+          {/* Warm apricot sky blending from hero ivory */}
+          <rect width="1280" height="340" fill="url(#spAutumnSky)" />
 
-          <g fill="#E4E2DC" opacity="0.88">
-            <rect x="64" y="96" width="230" height="128" rx="6" />
-            <polygon points="50,98 179,52 308,98" fill="#D5D2CA" />
-            <rect x="330" y="128" width="220" height="96" rx="4" fill="#EAE8E2" />
-            <rect x="610" y="112" width="250" height="112" rx="6" fill="#E4E2DC" />
-            <polygon points="596,114 735,66 874,114" fill="#D5D2CA" />
-            <rect x="920" y="132" width="180" height="92" rx="4" fill="#EAE8E2" />
-            <rect x="1120" y="102" width="130" height="122" rx="6" fill="#E1DFD9" />
-          </g>
-          <g fill="#FBF9F4" opacity="0.9">
-            <rect x="98" y="122" width="26" height="36" rx="4" />
-            <rect x="166" y="122" width="26" height="36" rx="4" />
-            <rect x="234" y="122" width="26" height="36" rx="4" />
-            <rect x="366" y="150" width="24" height="30" rx="3" />
-            <rect x="428" y="150" width="24" height="30" rx="3" />
-            <rect x="490" y="150" width="24" height="30" rx="3" />
-            <rect x="652" y="138" width="26" height="34" rx="4" />
-            <rect x="722" y="138" width="26" height="34" rx="4" />
-            <rect x="792" y="138" width="26" height="34" rx="4" />
-            <rect x="954" y="154" width="24" height="30" rx="3" />
-            <rect x="1014" y="154" width="24" height="30" rx="3" />
+          {/* Soft cream clouds */}
+          <g fill="#FFF5E6" opacity="0.85">
+            <path d="M55 82 Q 80 56 122 66 Q 152 46 188 68 Q 214 68 220 86 Z" />
+            <path d="M840 94 Q 866 72 902 80 Q 928 62 958 82 Q 982 84 986 98 Z" />
+            <path d="M1130 56 Q 1154 38 1188 46 Q 1212 34 1236 56 Z" />
           </g>
 
-          <circle cx="179" cy="76" r="8" fill="#FFC72C" opacity="0.88" />
-          <circle cx="735" cy="90" r="8" fill="#FFC72C" opacity="0.88" />
+          {/* Distant rolling hills */}
+          <path d="M0 175 Q 190 112 390 164 Q 640 206 890 144 Q 1100 104 1280 156 L 1280 225 L 0 225 Z" fill="#F4C79A" opacity="0.72" />
 
-          <rect x="0" y="218" width="1280" height="122" fill="#EFE6D2" />
-          <rect x="0" y="218" width="1280" height="5" fill="#DFD3B8" />
+          {/* Left trees: bare dark-brown trunk + golden-amber tree */}
+          <g>
+            {/* Bare tree */}
+            <path d="M132 204 L 138 68 L 146 68 L 152 204 Z" fill="#7D3B0A" />
+            <path d="M138 122 L 98 86 L 104 82 L 140 114 Z" fill="#7D3B0A" />
+            <path d="M144 134 L 178 104 L 182 108 L 146 142 Z" fill="#7D3B0A" />
+            {/* Golden-amber canopy tree */}
+            <path d="M220 112 C 254 106 266 138 256 164 C 248 184 218 186 206 172 C 194 156 198 118 220 112 Z" fill="#F39A0F" />
+            <path d="M226 204 L 228 134 L 234 134 L 236 204 Z" fill="#7D3B0A" />
+            <path d="M229 156 L 214 142 L 217 139 L 230 151 Z" fill="#7D3B0A" />
+          </g>
 
-          <path d="M0 264 Q 640 250 1280 264 L 1280 340 L 0 340 Z" fill="#FFF8EB" />
-          <path d="M0 264 Q 640 250 1280 264" stroke="#E0D3B6" strokeWidth="2.5" fill="none" />
+          {/* Right layered amber & deep-orange trees + golden bushes */}
+          <g>
+            <path d="M1110 52 C 1188 42 1226 104 1204 156 C 1186 196 1118 198 1086 166 C 1054 132 1066 60 1110 52 Z" fill="#F56B04" />
+            <path d="M1134 204 L 1138 106 L 1148 106 L 1152 204 Z" fill="#7D3B0A" />
+            <path d="M1032 82 C 1094 74 1124 122 1106 168 C 1090 198 1036 200 1006 174 C 982 150 990 88 1032 82 Z" fill="#F39E12" />
+            <path d="M1046 204 L 1050 124 L 1058 124 L 1062 204 Z" fill="#7D3B0A" />
+            <path d="M1050 152 L 1024 130 L 1028 126 L 1052 146 Z" fill="#7D3B0A" />
+            <path d="M1056 146 L 1080 126 L 1084 130 L 1058 152 Z" fill="#7D3B0A" />
+            {/* Right golden bushes */}
+            <path d="M970 206 Q 992 174 1026 188 Q 1052 162 1092 184 Q 1124 158 1170 182 Q 1210 176 1236 206 Z" fill="#F5A623" />
+          </g>
+
+          {/* Midground brown semi-circular shrubs */}
+          <g fill="#9E520B">
+            <path d="M322 198 A 26 24 0 0 1 374 198 Z" />
+            <path d="M412 198 A 24 22 0 0 1 460 198 Z" />
+            <path d="M446 198 A 18 16 0 0 1 482 198 Z" />
+            <path d="M808 198 A 26 24 0 0 1 860 198 Z" />
+          </g>
+
+          {/* Warm ochre/brown far shoreline */}
+          <path d="M0 192 Q 360 184 580 198 Q 620 202 580 212 Q 340 220 0 216 Z" fill="#A6550B" />
+          <path d="M1280 192 Q 920 184 700 198 Q 660 202 700 212 Q 940 220 1280 216 Z" fill="#A6550B" />
+
+          {/* Calm pale-aqua lake/water band */}
+          <path d="M0 212 Q 340 204 640 208 Q 940 204 1280 212 L 1280 264 Q 900 282 640 284 Q 380 282 0 264 Z" fill="url(#spLakeGrad)" />
+
+          {/* Foreground warm golden-amber promenade bank */}
+          <path d="M0 256 Q 380 284 640 284 Q 900 284 1280 256 L 1280 340 L 0 340 Z" fill="url(#spBankGrad)" />
+
+          {/* Bottom corner autumn leaf accents */}
+          <g>
+            {/* Bottom-left leaves */}
+            <path d="M-10 340 Q 28 286 76 312 Q 112 296 144 340 Z" fill="#8C4208" />
+            <ellipse cx="42" cy="316" rx="34" ry="14" transform="rotate(-32 42 316)" fill="#F36D10" />
+            <ellipse cx="88" cy="326" rx="30" ry="13" transform="rotate(18 88 326)" fill="#BD341D" />
+            <ellipse cx="14" cy="296" rx="22" ry="9" transform="rotate(-64 14 296)" fill="#F39C12" />
+            {/* Bottom-right leaves */}
+            <path d="M1290 340 Q 1246 286 1196 312 Q 1156 296 1120 340 Z" fill="#8C4208" />
+            <ellipse cx="1234" cy="316" rx="34" ry="14" transform="rotate(32 1234 316)" fill="#F36D10" />
+            <ellipse cx="1184" cy="326" rx="30" ry="13" transform="rotate(-18 1184 326)" fill="#BD341D" />
+            <ellipse cx="1262" cy="296" rx="22" ry="9" transform="rotate(64 1262 296)" fill="#F39C12" />
+          </g>
         </svg>
       </div>
 

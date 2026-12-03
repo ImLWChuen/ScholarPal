@@ -462,6 +462,12 @@
   display: block;
   user-select: none;
   pointer-events: none;
+  filter:
+    drop-shadow(1.5px 0 0 #FFFDF8)
+    drop-shadow(-1.5px 0 0 #FFFDF8)
+    drop-shadow(0 1.5px 0 #FFFDF8)
+    drop-shadow(0 -1.5px 0 #FFFDF8)
+    drop-shadow(0 3px 6px rgba(42, 24, 10, 0.16));
 }
 
 /* Top-level Speech Bubble Overlay Layer */
