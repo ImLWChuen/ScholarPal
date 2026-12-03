@@ -5,6 +5,7 @@ Enforces non-negative income, CGPA ranges, recognized academic grades, and valid
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Any
 
@@ -85,16 +86,26 @@ def normalize_and_validate_study_level(val: Any) -> str | None:
     raise ValueError(f"Invalid study level '{raw}'. Must be one of: {', '.join(allowed)}")
 
 
+def to_finite_float(val: Any, label: str = "Value") -> float:
+    """Parse val into a finite float, rejecting booleans and NaN/Inf values."""
+    if isinstance(val, bool):
+        raise ValueError(f"{label} must be a finite number, got '{val}'")
+    try:
+        f_val = float(val)
+    except (TypeError, ValueError) as err:
+        raise ValueError(f"{label} must be a valid number, got '{val}'") from err
+    if not math.isfinite(f_val):
+        raise ValueError(f"{label} must be a finite number, got '{val}'")
+    return f_val
+
+
 def validate_cgpa_range(val: Any) -> float | None:
     """
     Validates that CGPA is between 0.00 and 4.00 inclusive.
     """
     if val is None:
         return None
-    try:
-        f_val = float(val)
-    except (TypeError, ValueError) as err:
-        raise ValueError(f"CGPA must be a valid number, got '{val}'") from err
+    f_val = to_finite_float(val, "CGPA")
 
     if f_val < 0.0 or f_val > 4.0:
         raise ValueError(f"CGPA must be between 0.00 and 4.00 inclusive, got {f_val}")
@@ -108,10 +119,7 @@ def validate_non_negative_income(val: Any) -> float | None:
     """
     if val is None:
         return None
-    try:
-        f_val = float(val)
-    except (TypeError, ValueError) as err:
-        raise ValueError(f"Household income must be a valid number, got '{val}'") from err
+    f_val = to_finite_float(val, "Household income")
 
     if f_val < 0.0:
         raise ValueError(f"Household income cannot be negative, got {f_val}")

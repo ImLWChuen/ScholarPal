@@ -108,23 +108,19 @@ def compute_content_hash(
     return hashlib.sha256(canonical_payload.encode("utf-8")).hexdigest()
 
 
-def extract_application_cycle(
-    text: str,
-    explicit_cycle: str | None = None,
-) -> str | None:
-    """
-    Resolve an explicit intake/application cycle (e.g. '2027' or '2026/2027').
-    Prioritizes open/current cycle declarations over closed/past mentions and
-    returns None when competing non-closed cycles remain ambiguous.
-    """
-    if explicit_cycle is not None:
-        normalized = " ".join(explicit_cycle.split()).strip()
-        if normalized.lower() in _PLACEHOLDER_CYCLES:
-            return None
-        return re.sub(r"\s*/\s*", "/", normalized)
+def _normalize_cycle_label(cycle: str | None) -> str | None:
+    if cycle is None:
+        return None
+    normalized = " ".join(cycle.split()).strip()
+    if normalized.lower() in _PLACEHOLDER_CYCLES:
+        return None
+    return re.sub(r"\s*/\s*", "/", normalized)
 
+
+def _analyze_source_cycles(text: str) -> tuple[str | None, bool]:
     explicitly_open_cycles: set[str] = set()
     non_closed_cycles: set[str] = set()
+    has_cycle_mentions = False
 
     for clause in _CLAUSE_SPLIT_RE.split(text):
         clause_matches: list[tuple[re.Match[str], str]] = []
@@ -135,6 +131,7 @@ def extract_application_cycle(
         if not clause_matches:
             continue
 
+        has_cycle_mentions = True
         distinct_in_clause = {cycle for _, cycle in clause_matches}
         for match, cycle in clause_matches:
             context = (
@@ -150,12 +147,46 @@ def extract_application_cycle(
                     explicitly_open_cycles.add(cycle)
 
     if len(explicitly_open_cycles) == 1:
-        return next(iter(explicitly_open_cycles))
+        return next(iter(explicitly_open_cycles)), True
     if len(explicitly_open_cycles) > 1:
-        return None
+        return None, True
     if len(non_closed_cycles) == 1:
-        return next(iter(non_closed_cycles))
-    return None
+        return next(iter(non_closed_cycles)), True
+    return None, has_cycle_mentions
+
+
+def resolve_application_cycle(
+    source_text: str,
+    model_cycle: str | None = None,
+) -> str | None:
+    """
+    Resolve an intake cycle while preventing untrusted LLM output from overriding
+    explicit source signals (closed-only cycles, ambiguous cycles, or another open cycle).
+    """
+    source_cycle, has_cycle_mentions = _analyze_source_cycles(source_text)
+    normalized_model = _normalize_cycle_label(model_cycle)
+
+    if source_cycle is not None:
+        return source_cycle
+    if has_cycle_mentions:
+        return None
+    return normalized_model
+
+
+def extract_application_cycle(
+    text: str,
+    explicit_cycle: str | None = None,
+) -> str | None:
+    """
+    Resolve an explicit intake/application cycle (e.g. '2027' or '2026/2027').
+    Prioritizes open/current cycle declarations over closed/past mentions and
+    returns None when competing non-closed cycles remain ambiguous.
+    """
+    if explicit_cycle is not None:
+        return _normalize_cycle_label(explicit_cycle)
+
+    source_cycle, _ = _analyze_source_cycles(text)
+    return source_cycle
 
 
 def _derive_programme_key_from_url(url: str) -> str | None:
@@ -214,6 +245,8 @@ class IngestionService(BaseService[RetrievalRepository]):
             retrieval_id = f"ret_{uuid.uuid5(uuid.NAMESPACE_URL, key_seed).hex[:24]}"
             existing = await self.repository.get_by_id(db, retrieval_id)
             if existing is not None:
+                if existing.status == RetrievalStatus.FAILED.value:
+                    await self.repository.mark_scholarships_uncertain(db, source, existing.url)
                 return existing
         else:
             retrieval_id = f"ret_{uuid.uuid4().hex[:12]}"
@@ -231,18 +264,25 @@ class IngestionService(BaseService[RetrievalRepository]):
             retrieved_at=retrieved_at,
         )
         try:
-            entry = await self.repository.create(db, entry)
+            db.add(entry)
+            await db.flush()
+            if entry.status == RetrievalStatus.FAILED.value:
+                await self.repository.mark_scholarships_uncertain(
+                    db, source, entry.url, commit=False
+                )
+            await db.commit()
+            await db.refresh(entry)
         except IntegrityError:
+            await db.rollback()
             if not payload.idempotency_key:
                 raise
-            await db.rollback()
             existing = await self.repository.get_by_id(db, retrieval_id)
             if existing is None:
                 raise
-            entry = existing
+            if existing.status == RetrievalStatus.FAILED.value:
+                await self.repository.mark_scholarships_uncertain(db, source, existing.url)
+            return existing
 
-        if entry.status == RetrievalStatus.FAILED.value:
-            await self.repository.mark_scholarships_uncertain(db, source, entry.url)
         return entry
 
     async def ingest_and_process_retrieval(

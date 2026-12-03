@@ -121,7 +121,9 @@ export const JevVerdictBadge: React.FC<{ verdict: EvidenceLabel }> = ({ verdict 
   }
 };
 
-export const VersionStatusBadge: React.FC<{ status: VersionStatus }> = ({ status }) => {
+export const VersionStatusBadge: React.FC<{ status: VersionStatus | string }> = ({
+  status,
+}) => {
   switch (status) {
     case VersionStatus.APPROVED:
       return <Badge variant="success">Approved & Published</Badge>;
@@ -133,6 +135,8 @@ export const VersionStatusBadge: React.FC<{ status: VersionStatus }> = ({ status
       return <Badge variant="danger">Rejected</Badge>;
     case VersionStatus.DRAFT:
       return <Badge variant="neutral">Draft</Badge>;
+    case "needs_clarification":
+      return <Badge variant="warning">Needs Clarification</Badge>;
     default:
       return <Badge variant="neutral">{status}</Badge>;
   }

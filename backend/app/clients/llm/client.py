@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from typing import Any, TypeVar
 
@@ -44,7 +45,9 @@ def _strip_json_fences(raw_text: str) -> str:
     return match.group(1).strip() if match else stripped
 
 
-def _extract_candidate_text(response_json: dict[str, Any]) -> str:
+def _extract_candidate_text(response_json: Any) -> str:
+    if not isinstance(response_json, Mapping):
+        raise LLMExtractionError("LLM response envelope must be a JSON object.")
     candidates = response_json.get("candidates")
     if not isinstance(candidates, list) or not candidates:
         raise LLMExtractionError("LLM response contained no candidates.")

@@ -4,7 +4,7 @@ import uuid
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,7 +17,7 @@ from app.domain.scholarship_discovery.models import (
     VersionStatus,
 )
 from app.domain.shared_enums import FreshnessStatus, RetrievalStatus
-from app.repositories.base import BaseRepository
+from app.repositories.base import BaseRepository, with_row_lock
 
 
 class ClaimLostError(RuntimeError):
@@ -432,6 +432,8 @@ class RetrievalRepository(BaseRepository[Retrieval]):
         db: AsyncSession,
         source: Source,
         url: str,
+        *,
+        lock_rows: bool = False,
     ) -> list[Scholarship]:
         """Return scholarships impacted by a retrieval attempt for source + url."""
         stmt = select(Scholarship).where(Scholarship.source_id == source.id)
@@ -439,6 +441,8 @@ class RetrievalRepository(BaseRepository[Retrieval]):
         if not any(candidate in entry_urls for candidate in _url_variants(url)):
             stmt = stmt.where(Scholarship.official_portal_url.in_(_url_variants(url)))
         stmt = stmt.order_by(Scholarship.id.asc())
+        if lock_rows:
+            stmt = with_row_lock(stmt, db)
         return list((await db.execute(stmt)).scalars().all())
 
     async def mark_scholarships_uncertain(
@@ -446,20 +450,64 @@ class RetrievalRepository(BaseRepository[Retrieval]):
         db: AsyncSession,
         source: Source,
         url: str,
+        *,
+        commit: bool = True,
     ) -> list[str]:
         """
         Mark affected scholarships as uncertain without modifying open/closed status
         or previously known scholarship details (Rule 4).
         """
-        affected = await self.get_scholarships_for_retrieval(db, source, url)
+        affected = await self.get_scholarships_for_retrieval(db, source, url, lock_rows=True)
         marked_ids: list[str] = []
         for scholarship in affected:
             if scholarship.freshness != FreshnessStatus.UNCERTAIN.value:
                 scholarship.freshness = FreshnessStatus.UNCERTAIN.value
                 marked_ids.append(scholarship.id)
-        if marked_ids:
+        if commit and marked_ids:
             await db.commit()
         return marked_ids
+
+    async def has_newer_failed_retrieval(
+        self,
+        db: AsyncSession,
+        *,
+        scholarship: Scholarship,
+        verified_at: datetime,
+        reference_url: str | None = None,
+        entry_urls: set[str] | None = None,
+    ) -> bool:
+        """
+        Return True when the latest relevant retrieval for `scholarship` is a failure
+        strictly newer than `verified_at`.
+        """
+        if not scholarship.source_id:
+            return False
+        if entry_urls is None:
+            source = await self.get_source_by_id(db, scholarship.source_id)
+            entry_urls = _source_entry_urls(source) if source is not None else set()
+
+        relevant_urls = set(_url_variants(scholarship.official_portal_url)) | entry_urls
+        if reference_url:
+            relevant_urls.update(_url_variants(reference_url))
+        if not relevant_urls:
+            return False
+
+        verified_utc = _to_utc(verified_at)
+        latest_relevant_stmt = (
+            select(Retrieval)
+            .where(
+                Retrieval.source_id == scholarship.source_id,
+                Retrieval.url.in_(relevant_urls),
+            )
+            .order_by(Retrieval.retrieved_at.desc(), Retrieval.id.desc())
+            .limit(1)
+        )
+        latest_relevant = (await db.execute(latest_relevant_stmt)).scalars().first()
+        return bool(
+            latest_relevant is not None
+            and latest_relevant.status == RetrievalStatus.FAILED.value
+            and _to_utc(latest_relevant.retrieved_at) > verified_utc
+        )
 
     async def refresh_verified_scholarships(
         self,
@@ -473,13 +521,31 @@ class RetrievalRepository(BaseRepository[Retrieval]):
         """
         Return matching scholarships to 'fresh' only when a succeeding retrieval's
         content hash matches the scholarship's active approved version (or latest
-        known version if none is approved yet).
+        known version if none is approved yet), provenance matches official portal
+        or reference retrieval URL, and no newer unresolved failure supersedes verified_at.
         """
-        stmt = select(Scholarship).where(
-            Scholarship.source_id == source_id,
-            Scholarship.official_portal_url.in_(_url_variants(url)),
+        url_variants = _url_variants(url)
+        ref_url_subquery = (
+            select(ScholarshipVersion.scholarship_id)
+            .join(Retrieval, ScholarshipVersion.retrieval_id == Retrieval.id)
+            .where(Retrieval.url.in_(url_variants))
         )
+        stmt = (
+            select(Scholarship)
+            .where(
+                Scholarship.source_id == source_id,
+                or_(
+                    Scholarship.official_portal_url.in_(url_variants),
+                    Scholarship.id.in_(ref_url_subquery),
+                ),
+            )
+            .order_by(Scholarship.id.asc())
+        )
+        stmt = with_row_lock(stmt, db)
         candidates = list((await db.execute(stmt)).scalars().all())
+        source = await self.get_source_by_id(db, source_id)
+        entry_urls = _source_entry_urls(source) if source is not None else set()
+        verified_utc = _to_utc(verified_at)
         refreshed_ids: list[str] = []
 
         for scholarship in candidates:
@@ -493,8 +559,30 @@ class RetrievalRepository(BaseRepository[Retrieval]):
             if ref_retrieval is None or ref_retrieval.content_hash != content_hash:
                 continue
 
+            portal_matches = (
+                scholarship.official_portal_url is not None
+                and scholarship.official_portal_url in url_variants
+            )
+            ref_matches = ref_retrieval.url in url_variants
+            if not (portal_matches or ref_matches):
+                continue
+
+            if scholarship.last_verified_at is not None and verified_utc < _to_utc(
+                scholarship.last_verified_at
+            ):
+                continue
+
+            if await self.has_newer_failed_retrieval(
+                db,
+                scholarship=scholarship,
+                verified_at=verified_utc,
+                reference_url=ref_retrieval.url,
+                entry_urls=entry_urls,
+            ):
+                continue
+
             scholarship.freshness = FreshnessStatus.FRESH.value
-            scholarship.last_verified_at = verified_at
+            scholarship.last_verified_at = verified_utc
             refreshed_ids.append(scholarship.id)
 
         if refreshed_ids:
@@ -522,10 +610,15 @@ class RetrievalRepository(BaseRepository[Retrieval]):
             return []
         sources_by_id = {src.id: src for src in sources}
 
-        stmt = select(Scholarship).where(
-            Scholarship.source_id.in_(sources_by_id),
-            Scholarship.freshness != FreshnessStatus.UNCERTAIN.value,
+        stmt = (
+            select(Scholarship)
+            .where(
+                Scholarship.source_id.in_(sources_by_id),
+                Scholarship.freshness != FreshnessStatus.UNCERTAIN.value,
+            )
+            .order_by(Scholarship.id.asc())
         )
+        stmt = with_row_lock(stmt, db)
         scholarships = list((await db.execute(stmt)).scalars().all())
         marked_ids: list[str] = []
 

@@ -10,6 +10,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clients.llm.client import LLMClient
@@ -18,12 +19,13 @@ from app.domain.extraction_review.models import ExtractionReview, RequiredDocume
 from app.domain.extraction_review.schemas import StructuredScholarshipExtraction
 from app.domain.scholarship_discovery.models import Retrieval, ScholarshipVersion
 from app.domain.scholarship_discovery.schemas import RetrievalStatus
+from app.repositories.base import supports_row_locks
 from app.repositories.retrieval_repository import RetrievalRepository, retrieval_repository
 from app.services.base import BaseService
 from app.services.ingestion import (
     RetrievalNotFoundError,
     _derive_programme_key_from_url,
-    extract_application_cycle,
+    resolve_application_cycle,
 )
 
 
@@ -84,6 +86,40 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
             admin_notes=admin_notes,
         )
 
+    async def _resolve_programme_key(
+        self,
+        db: AsyncSession,
+        *,
+        provider: str,
+        retrieval_url: str,
+        title: str,
+        model_programme_key: str | None,
+    ) -> str | None:
+        canonical_key = _derive_programme_key_from_url(retrieval_url)
+        if canonical_key is None:
+            return model_programme_key
+        if not model_programme_key:
+            return canonical_key
+
+        canonical_match = await self.repository.find_scholarship(
+            db,
+            provider=provider,
+            programme_key=canonical_key,
+            official_portal_url=retrieval_url,
+            title=title,
+        )
+        if canonical_match is not None:
+            return canonical_key
+
+        model_match = await self.repository.find_scholarship(
+            db,
+            provider=provider,
+            programme_key=model_programme_key,
+            official_portal_url=retrieval_url,
+            title=title,
+        )
+        return model_programme_key if model_match is not None else canonical_key
+
     async def extract_from_retrieval(
         self,
         db: AsyncSession,
@@ -108,19 +144,26 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
         if not retrieval.cleaned_snapshot or not retrieval.cleaned_snapshot.strip():
             raise ValueError(f"Retrieval '{retrieval_id}' has no cleaned snapshot to extract.")
 
+        source = await self.repository.get_source_by_id(db, retrieval.source_id)
+        snapshot_text = retrieval.cleaned_snapshot
+        source_id = retrieval.source_id
+        retrieval_url = retrieval.url
+        retrieved_at = retrieval.retrieved_at
+        default_provider = source.name if source else source_id
+
+        # Release any read-only implicit transaction before the outbound LLM HTTP request
+        # without disrupting callers that hold uncommitted pending writes.
+        if db.in_transaction() and not (db.new or db.dirty or db.deleted):
+            await db.rollback()
+
         client = llm_client or self.llm_client
         extracted = await client.extract_structured(
-            retrieval.cleaned_snapshot,
+            snapshot_text,
             StructuredScholarshipExtraction,
         )
 
-        source = await self.repository.get_source_by_id(db, retrieval.source_id)
-        provider = extracted.provider or (source.name if source else retrieval.source_id)
-        programme_key = extracted.programme_key or _derive_programme_key_from_url(retrieval.url)
-        cycle = extract_application_cycle(
-            retrieval.cleaned_snapshot,
-            explicit_cycle=extracted.application_cycle,
-        )
+        provider = extracted.provider or default_provider
+        cycle = resolve_application_cycle(snapshot_text, extracted.application_cycle)
 
         version: ScholarshipVersion | None = None
         created_requirements: list[Requirement] = []
@@ -128,15 +171,37 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
         clarification: ExtractionReview | None = None
 
         try:
+            if not supports_row_locks(db):
+                # On sqlite+aiosqlite, SELECT does not emit BEGIN, so nested SAVEPOINTs in
+                # get_or_create_scholarship/create_next_version would auto-commit on exit.
+                # A harmless no-op UPDATE guarantees a single outer SQLite transaction.
+                await db.execute(
+                    update(Retrieval)
+                    .where(Retrieval.id == retrieval_id)
+                    .values(status=RetrievalStatus.SUCCESS.value)
+                )
+
+            retrieval = await self.repository.get_by_id(db, retrieval_id)
+            if retrieval is None:
+                raise RetrievalNotFoundError(f"Retrieval '{retrieval_id}' does not exist.")
+
+            programme_key = await self._resolve_programme_key(
+                db,
+                provider=provider,
+                retrieval_url=retrieval_url,
+                title=extracted.title,
+                model_programme_key=extracted.programme_key,
+            )
+
             scholarship = await self.repository.get_or_create_scholarship(
                 db,
-                source_id=retrieval.source_id,
+                source_id=source_id,
                 title=extracted.title,
                 provider=provider,
                 programme_key=programme_key,
-                official_portal_url=retrieval.url,
+                official_portal_url=retrieval_url,
                 deadline=extracted.deadline,
-                last_verified_at=retrieval.retrieved_at,
+                last_verified_at=retrieved_at,
             )
 
             if cycle is None:
@@ -149,19 +214,19 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
                 )
                 db.add(clarification)
                 await db.flush()
-                await db.commit()
-                await db.refresh(clarification)
-                return ExtractionPipelineResult(
-                    retrieval_id=retrieval.id,
+                result = ExtractionPipelineResult(
+                    retrieval_id=retrieval_id,
                     status="needs_clarification",
                     extracted=extracted,
                     clarification=clarification,
                 )
+                await db.commit()
+                return result
 
             version = await self.repository.create_next_version(
                 db,
                 scholarship_id=scholarship.id,
-                retrieval_id=retrieval.id,
+                retrieval_id=retrieval_id,
                 application_cycle=cycle,
                 title=extracted.title,
                 description=extracted.description,
@@ -212,28 +277,20 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
                 db.add(clarification)
 
             await db.flush()
+            result = ExtractionPipelineResult(
+                retrieval_id=retrieval_id,
+                status="draft_created",
+                extracted=extracted,
+                version=version,
+                requirements=created_requirements,
+                required_documents=created_documents,
+                clarification=clarification,
+            )
             await db.commit()
-
-            await db.refresh(version)
-            for req in created_requirements:
-                await db.refresh(req)
-            for doc in created_documents:
-                await db.refresh(doc)
-            if clarification is not None:
-                await db.refresh(clarification)
+            return result
         except Exception:
             await db.rollback()
             raise
-
-        return ExtractionPipelineResult(
-            retrieval_id=retrieval.id,
-            status="draft_created",
-            extracted=extracted,
-            version=version,
-            requirements=created_requirements,
-            required_documents=created_documents,
-            clarification=clarification,
-        )
 
 
 extraction_review_service = ExtractionReviewService()

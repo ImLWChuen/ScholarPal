@@ -6,6 +6,7 @@ Non-negotiable rule 3: Jev results assist the administrator and never auto-publi
 
 from __future__ import annotations
 
+import math
 import re
 from datetime import UTC, date, datetime
 from enum import Enum
@@ -15,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from app.domain.common_validators import (
     normalize_and_validate_study_level,
+    to_finite_float,
     validate_cgpa_range,
     validate_non_negative_income,
 )
@@ -173,16 +175,41 @@ class ExtractionReviewRead(ExtractionReviewBase):
 def _strip_optional_text(val: Any) -> str | None:
     if val is None:
         return None
-    cleaned = " ".join(str(val).split()).strip()
+    if not isinstance(val, str):
+        raise ValueError(f"Expected string or null, got {type(val).__name__}.")
+    cleaned = " ".join(val.split()).strip()
     if cleaned.lower() in _PLACEHOLDER_STRINGS:
         return None
     return cleaned
 
 
+def _parse_non_negative_exact_int(raw: Any, field_name: str) -> int:
+    if isinstance(raw, bool):
+        raise ValueError(f"{field_name} must be a non-negative integer, got boolean.")
+    if isinstance(raw, int):
+        count = raw
+    elif isinstance(raw, float):
+        if not math.isfinite(raw) or not raw.is_integer():
+            raise ValueError(f"{field_name} must be a whole integer, got '{raw}'.")
+        count = int(raw)
+    elif isinstance(raw, str):
+        stripped = raw.strip()
+        try:
+            count = int(stripped)
+        except ValueError as exc:
+            raise ValueError(f"{field_name} must be an integer, got '{raw}'.") from exc
+    else:
+        raise ValueError(f"{field_name} must be an integer, got {type(raw).__name__}.")
+
+    if count < 0:
+        raise ValueError(f"{field_name} cannot be negative.")
+    return count
+
+
 class ExtractedCoverageDetails(BaseModel):
     """Structured funding and tenure coverage extracted from source text."""
 
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="allow", allow_inf_nan=False)
 
     summary: str | None = None
     tuition: str | None = None
@@ -224,8 +251,6 @@ class ExtractedRequirement(BaseModel):
         if req_type in _NUMERIC_TYPES:
             if op in {RequirementOperator.IN.value, RequirementOperator.CONTAINS.value}:
                 raise ValueError(f"Operator '{op}' is not valid for numeric type '{req_type}'.")
-            if isinstance(self.value, bool):
-                raise ValueError(f"Boolean value is not valid for numeric type '{req_type}'.")
             if req_type == RequirementType.ACADEMIC_CGPA.value:
                 self.value = validate_cgpa_range(self.value)
             elif req_type in {
@@ -234,12 +259,7 @@ class ExtractedRequirement(BaseModel):
             }:
                 self.value = validate_non_negative_income(self.value)
             else:
-                try:
-                    num_val = float(self.value)
-                except (TypeError, ValueError) as exc:
-                    raise ValueError(
-                        f"Requirement '{req_type}' requires a numeric value, got '{self.value}'."
-                    ) from exc
+                num_val = to_finite_float(self.value, f"Requirement '{req_type}'")
                 if req_type == RequirementType.AGE_MAX.value and num_val <= 0:
                     raise ValueError("Maximum age must be greater than 0.")
                 if num_val < 0:
@@ -250,25 +270,31 @@ class ExtractedRequirement(BaseModel):
         if req_type == RequirementType.ACADEMIC_CGPA_OR_SPM.value:
             if not isinstance(self.value, dict):
                 raise ValueError("Requirement 'academic_cgpa_or_spm' requires a dictionary value.")
-            if "cgpa" in self.value and self.value["cgpa"] is not None:
-                self.value["cgpa"] = validate_cgpa_range(self.value["cgpa"])
-            if "spm_a_count" in self.value and self.value["spm_a_count"] is not None:
-                count = int(self.value["spm_a_count"])
-                if count < 0:
-                    raise ValueError("spm_a_count cannot be negative.")
-                self.value["spm_a_count"] = count
-            if not any(k in self.value for k in ("cgpa", "spm_a_count")):
-                raise ValueError(
-                    "academic_cgpa_or_spm must contain at least 'cgpa' or 'spm_a_count'."
+            normalized = dict(self.value)
+            if "cgpa" in normalized and normalized["cgpa"] is not None:
+                normalized["cgpa"] = validate_cgpa_range(normalized["cgpa"])
+            if "spm_a_count" in normalized and normalized["spm_a_count"] is not None:
+                normalized["spm_a_count"] = _parse_non_negative_exact_int(
+                    normalized["spm_a_count"], "spm_a_count"
                 )
+            if normalized.get("cgpa") is None and normalized.get("spm_a_count") is None:
+                raise ValueError(
+                    "academic_cgpa_or_spm must include a non-null 'cgpa' or 'spm_a_count'."
+                )
+            self.value = normalized
             return self
 
         if req_type == RequirementType.STUDY_LEVEL.value:
             items = self.value if isinstance(self.value, list) else [self.value]
             if not items:
                 raise ValueError("study_level value cannot be empty.")
+            normalized_items: list[str] = []
             for item in items:
-                normalize_and_validate_study_level(item)
+                normalized_item = normalize_and_validate_study_level(item)
+                if normalized_item is None:
+                    raise ValueError("study_level items cannot be empty or null.")
+                normalized_items.append(normalized_item)
+            self.value = normalized_items if isinstance(self.value, list) else normalized_items[0]
             return self
 
         return self
@@ -377,16 +403,17 @@ class AdminReviewQueueItem(BaseModel):
     """Queue summary item returned by GET /api/v1/admin/reviews."""
 
     id: str
-    version_id: str
+    version_id: str | None = None
+    clarification_id: str | None = None
     scholarship_id: str
     retrieval_id: str | None = None
-    version_number: int
+    version_number: int | None = None
     title: str
     provider: str
-    application_cycle: str
+    application_cycle: str | None = None
     official_portal_url: str
     deadline: datetime | None = None
-    review_status: VersionStatus
+    review_status: VersionStatus | str
     freshness: FreshnessStatus | str
     retrieved_at: datetime | None = None
     retrieval_status: RetrievalStatus | str | None = None

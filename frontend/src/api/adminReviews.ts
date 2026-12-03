@@ -52,16 +52,17 @@ export interface AdminReviewEvidenceCheckDto {
 
 export interface AdminReviewQueueItemDto {
   id: string;
-  version_id: string;
+  version_id: string | null;
+  clarification_id?: string | null;
   scholarship_id: string;
   retrieval_id: string | null;
-  version_number: number;
+  version_number: number | null;
   title: string;
   provider: string;
-  application_cycle: string;
+  application_cycle: string | null;
   official_portal_url: string;
   deadline: string | null;
-  review_status: VersionStatus;
+  review_status: VersionStatus | string;
   freshness: FreshnessStatus | string;
   retrieved_at: string | null;
   retrieval_status: RetrievalStatus | string | null;
@@ -118,8 +119,10 @@ export interface RetrievalHistoryItemDto {
 }
 
 export async function listAdminReviews(params?: {
-  status?: VersionStatus | "all";
+  status?: VersionStatus | "needs_clarification" | "all";
   provider?: string;
+  skip?: number;
+  limit?: number;
 }): Promise<AdminReviewQueueItemDto[]> {
   const search = new URLSearchParams();
   if (params?.status === "all") {
@@ -129,6 +132,12 @@ export async function listAdminReviews(params?: {
   }
   if (params?.provider) {
     search.set("provider", params.provider);
+  }
+  if (params?.skip !== undefined) {
+    search.set("skip", String(params.skip));
+  }
+  if (params?.limit !== undefined) {
+    search.set("limit", String(params.limit));
   }
   const qs = search.toString();
   return apiClient<AdminReviewQueueItemDto[]>(

@@ -5,7 +5,7 @@ Rule 3: Human administrators explicitly review and approve before public discove
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -30,7 +30,9 @@ router = APIRouter()
 
 @router.get("", response_model=list[AdminReviewQueueItem])
 async def list_admin_reviews(
-    review_status: VersionStatus | None = Query(default=None, alias="status"),
+    review_status: VersionStatus | Literal["needs_clarification"] | None = Query(
+        default=None, alias="status"
+    ),
     provider: str | None = Query(default=None),
     include_reviewed: bool = Query(default=False),
     skip: int = Query(default=0, ge=0),
@@ -39,8 +41,9 @@ async def list_admin_reviews(
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """
-    List reviewable scholarship versions with title, provider, cycle, retrieval date,
-    and review status. Supports filtering by `?status=deferred` to revisit deferred items.
+    List reviewable scholarship versions and versionless missing-cycle clarifications
+    with programme, cycle, retrieval date, and review status metadata.
+    Supports filtering by `?status=deferred` or `?status=needs_clarification`.
     """
     return await review_repository.list_review_queue(
         db,
