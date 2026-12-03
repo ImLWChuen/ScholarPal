@@ -4,8 +4,6 @@ import {
   CheckCircle2,
   GraduationCap,
   HelpCircle,
-  KanbanSquare,
-  Search,
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { HeroChibiScene } from "../components/HeroChibiScene";
@@ -187,45 +185,56 @@ export function LandingPage() {
             </div>
           </section>
 
-          {/* 3. How ScholarPal Helps */}
+          {/* 3. From Scholarship Search to Interview Day */}
           <section className="landing-section landing-benefits" aria-labelledby="benefits-heading">
             <div className="landing-section-head">
-              <p className="landing-eyebrow">How ScholarPal helps</p>
-              <h2 id="benefits-heading">Clear tools from discovery to interview day</h2>
+              <h2 id="benefits-heading">From scholarship search to interview day</h2>
             </div>
 
             <div className="landing-benefits-grid">
               <article className="landing-benefit-card">
-                <div className="landing-benefit-icon" aria-hidden="true">
-                  <Search size={20} />
+                <div className="landing-benefit-preview">
+                  <img
+                    src="/images/feature-discover.svg"
+                    alt="ScholarPal catalogue showing the Undergraduate study-level filter selected and a Khazanah Global Scholarship card with closing date 31 Mar 2026"
+                  />
                 </div>
-                <h3>Discover scholarships</h3>
-                <p>
-                  Search undergraduate and postgraduate awards in Malaysia by provider, study
-                  level, and closing date in Malaysian time.
-                </p>
+                <div className="landing-benefit-body">
+                  <h3>Discover scholarships</h3>
+                  <p>
+                    Find Malaysian scholarships by provider, study level, and closing date.
+                  </p>
+                </div>
               </article>
 
               <article className="landing-benefit-card">
-                <div className="landing-benefit-icon" aria-hidden="true">
-                  <CheckCircle2 size={20} />
+                <div className="landing-benefit-preview">
+                  <img
+                    src="/images/feature-requirements.svg"
+                    alt="Scholarship eligibility breakdown showing Meets requirement and Needs clarification status labels"
+                  />
                 </div>
-                <h3>Understand requirements</h3>
-                <p>
-                  See which criteria you meet, which ones need clarification, and run what-if
-                  checks without changing your saved profile.
-                </p>
+                <div className="landing-benefit-body">
+                  <h3>Understand requirements</h3>
+                  <p>
+                    See which criteria you meet and what you still need to confirm.
+                  </p>
+                </div>
               </article>
 
               <article className="landing-benefit-card">
-                <div className="landing-benefit-icon" aria-hidden="true">
-                  <KanbanSquare size={20} />
+                <div className="landing-benefit-preview">
+                  <img
+                    src="/images/feature-track.svg"
+                    alt="Sample Kijang Scholarship application checklist showing Ready and Pending documents alongside interview details"
+                  />
                 </div>
-                <h3>Track applications</h3>
-                <p>
-                  Prepare document checklists, spot overlapping interview slots early, and
-                  compare scholarship offers side by side.
-                </p>
+                <div className="landing-benefit-body">
+                  <h3>Track applications</h3>
+                  <p>
+                    Keep your documents, deadlines, and interview details together.
+                  </p>
+                </div>
               </article>
             </div>
           </section>

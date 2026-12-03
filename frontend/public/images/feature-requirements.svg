@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 400" fill="none">
+  <rect width="640" height="400" fill="#FFF8EB"/>
+  <rect x="28" y="28" width="584" height="344" rx="18" fill="#FFFDF8" stroke="#DFD8CA" stroke-width="1.5"/>
+
+  <text x="54" y="68" font-family="Montserrat, 'Segoe UI', Arial, sans-serif" font-size="18" font-weight="700" fill="#0C0B08">How you meet the requirements</text>
+  <text x="54" y="92" font-family="Montserrat, 'Segoe UI', Arial, sans-serif" font-size="13.5" font-weight="500" fill="#5C574E">Checked automatically against your saved academic profile</text>
+
+  <!-- Row 1: Meets requirement -->
+  <rect x="52" y="114" width="536" height="70" rx="12" fill="#FFF8EB" stroke="#E8E1D3" stroke-width="1.2"/>
+  <text x="72" y="145" font-family="Montserrat, 'Segoe UI', Arial, sans-serif" font-size="15" font-weight="700" fill="#0C0B08">Malaysian Citizenship</text>
+  <text x="72" y="167" font-family="Montserrat, 'Segoe UI', Arial, sans-serif" font-size="13" font-weight="500" fill="#5C574E">Recorded: Citizen · Required: Malaysian Citizen</text>
+  <rect x="410" y="133" width="160" height="32" rx="16" fill="#E6F4EA"/>
+  <circle cx="428" cy="149" r="7" fill="#137333"/>
+  <path d="M425 149 L427.5 151.5 L432 146.5" stroke="#FFFDF8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="500" y="154" text-anchor="middle" font-family="Montserrat, 'Segoe UI', Arial, sans-serif" font-size="12.5" font-weight="700" fill="#137333">Meets requirement</text>
+
+  <!-- Row 2: Meets requirement -->
+  <rect x="52" y="198" width="536" height="70" rx="12" fill="#FFF8EB" stroke="#E8E1D3" stroke-width="1.2"/>
+  <text x="72" y="229" font-family="Montserrat, 'Segoe UI', Arial, sans-serif" font-size="15" font-weight="700" fill="#0C0B08">Minimum CGPA 3.50</text>
+  <text x="72" y="251" font-family="Montserrat, 'Segoe UI', Arial, sans-serif" font-size="13" font-weight="500" fill="#5C574E">Recorded: 3.78 CGPA · Threshold: 3.50</text>
+  <rect x="410" y="217" width="160" height="32" rx="16" fill="#E6F4EA"/>
+  <circle cx="428" cy="233" r="7" fill="#137333"/>
+  <path d="M425 233 L427.5 235.5 L432 230.5" stroke="#FFFDF8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="500" y="238" text-anchor="middle" font-family="Montserrat, 'Segoe UI', Arial, sans-serif" font-size="12.5" font-weight="700" fill="#137333">Meets requirement</text>
+
+  <!-- Row 3: Needs clarification -->
+  <rect x="52" y="282" width="536" height="70" rx="12" fill="#FFFDF8" stroke="#F2B800" stroke-width="1.5"/>
+  <text x="72" y="313" font-family="Montserrat, 'Segoe UI', Arial, sans-serif" font-size="15" font-weight="700" fill="#0C0B08">Household Income Cap</text>
+  <text x="72" y="335" font-family="Montserrat, 'Segoe UI', Arial, sans-serif" font-size="13" font-weight="500" fill="#5C574E">Confirm gross monthly household income ≤ RM10,000</text>
+  <rect x="404" y="301" width="166" height="32" rx="16" fill="#FFF3C4"/>
+  <circle cx="422" cy="317" r="7" fill="#9A6700"/>
+  <text x="422" y="321" text-anchor="middle" font-family="Montserrat, 'Segoe UI', Arial, sans-serif" font-size="10" font-weight="800" fill="#FFFDF8">?</text>
+  <text x="500" y="322" text-anchor="middle" font-family="Montserrat, 'Segoe UI', Arial, sans-serif" font-size="12.5" font-weight="700" fill="#7A5200">Needs clarification</text>
+</svg>
