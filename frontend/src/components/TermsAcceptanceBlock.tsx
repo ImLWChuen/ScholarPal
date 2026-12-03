@@ -52,6 +52,7 @@ export const TermsAcceptanceBlock: React.FC<TermsAcceptanceBlockProps> = ({
   const [activeDialog, setActiveDialog] = useState<LegalDocKind>(null);
 
   const hasPrivacyCheckbox = privacyChecked !== undefined && onPrivacyChange !== undefined;
+  const isCombinedChecked = hasPrivacyCheckbox ? checked && Boolean(privacyChecked) : checked;
 
   useEffect(() => {
     if (!activeDialog) return;
@@ -86,6 +87,7 @@ export const TermsAcceptanceBlock: React.FC<TermsAcceptanceBlockProps> = ({
   };
 
   const handleTermsChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const next = e.target.checked;
     if (!hasOpenedTerms) {
       e.preventDefault();
       setTermsOpenHint("Please review the Terms of Service first, then check to agree.");
@@ -93,23 +95,14 @@ export const TermsAcceptanceBlock: React.FC<TermsAcceptanceBlockProps> = ({
       return;
     }
     setTermsOpenHint(null);
-    onChange(e.target.checked);
-  };
-
-  const handlePrivacyChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (!onPrivacyChange) return;
-    if (!hasOpenedPrivacy) {
-      e.preventDefault();
-      setPrivacyOpenHint("Please review the Privacy Policy first, then check to confirm.");
-      openDocumentDialog("privacy");
-      return;
-    }
     setPrivacyOpenHint(null);
-    onPrivacyChange(e.target.checked);
+    onChange(next);
+    if (onPrivacyChange) {
+      onPrivacyChange(next);
+    }
   };
 
-  const displayedTermsError = error || termsOpenHint;
-  const displayedPrivacyError = privacyError || privacyOpenHint;
+  const displayedTermsError = error || privacyError || termsOpenHint || privacyOpenHint;
 
   return (
     <div className="terms-acceptance-block">
@@ -118,7 +111,7 @@ export const TermsAcceptanceBlock: React.FC<TermsAcceptanceBlockProps> = ({
           id={checkboxId}
           type="checkbox"
           className="terms-checkbox-input"
-          checked={checked}
+          checked={isCombinedChecked}
           onChange={handleTermsChange}
           disabled={disabled}
           aria-invalid={Boolean(displayedTermsError)}
@@ -136,46 +129,7 @@ export const TermsAcceptanceBlock: React.FC<TermsAcceptanceBlockProps> = ({
           >
             Terms of Service
           </a>
-          .
-        </span>
-      </label>
-
-      {displayedTermsError && (
-        <span id={`${checkboxId}-error`} className="signin-field-error" role="alert">
-          {displayedTermsError}
-        </span>
-      )}
-
-      {hasPrivacyCheckbox ? (
-        <label htmlFor={`${checkboxId}-privacy`} className="terms-checkbox-row">
-          <input
-            id={`${checkboxId}-privacy`}
-            type="checkbox"
-            className="terms-checkbox-input"
-            checked={privacyChecked}
-            onChange={handlePrivacyChange}
-            disabled={disabled}
-            aria-invalid={Boolean(displayedPrivacyError)}
-            aria-describedby={displayedPrivacyError ? `${checkboxId}-privacy-error` : undefined}
-          />
-          <span className="terms-checkbox-text">
-            Read how we use your information{" "}
-            <a
-              href="/privacy"
-              className="signin-register-link"
-              onClick={(e) => {
-                e.preventDefault();
-                openDocumentDialog("privacy");
-              }}
-            >
-              Privacy Policy
-            </a>
-            .
-          </span>
-        </label>
-      ) : (
-        <p className="terms-privacy-sentence">
-          Read how we use your information{" "}
+          . Read how we use your information{" "}
           <a
             href="/privacy"
             className="signin-register-link"
@@ -187,12 +141,12 @@ export const TermsAcceptanceBlock: React.FC<TermsAcceptanceBlockProps> = ({
             Privacy Policy
           </a>
           .
-        </p>
-      )}
+        </span>
+      </label>
 
-      {displayedPrivacyError && (
-        <span id={`${checkboxId}-privacy-error`} className="signin-field-error" role="alert">
-          {displayedPrivacyError}
+      {displayedTermsError && (
+        <span id={`${checkboxId}-error`} className="signin-field-error" role="alert">
+          {displayedTermsError}
         </span>
       )}
 
