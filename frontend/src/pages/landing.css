@@ -92,20 +92,39 @@
   outline-offset: 2px;
 }
 
-/* Hero */
+/* Hero: Centered editorial copy (clean ivory) + warm gold gradient starting below CTA */
 .landing-hero {
-  padding: 3rem 2.25rem 3.5rem;
-  display: grid;
-  grid-template-columns: minmax(0, 4.4fr) minmax(0, 5.6fr);
+  position: relative;
+  overflow: hidden;
+  padding: 3.1rem 0 0;
+  display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: clamp(1.75rem, 3.5vw, 3.5rem);
+  gap: 1.5rem;
+  background: linear-gradient(180deg, #FFF8EB 0%, #FFF8EB 52%, #FFF1D0 76%, #FCE7B2 100%);
+}
+
+.landing-hero-decals {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+}
+
+.landing-hero-copy {
+  position: relative;
+  z-index: 2;
+  text-align: center;
+  max-width: 720px;
+  padding: 0 2.25rem;
+  margin: 0 auto;
 }
 
 .landing-hero-copy h1 {
   margin: 0;
-  font-size: clamp(2.4rem, 4.3vw, 3.65rem);
+  font-size: clamp(2.6rem, 4.9vw, 4.1rem);
   font-weight: 700;
-  line-height: 1.08;
+  line-height: 1.07;
   letter-spacing: -0.03em;
   color: var(--sp-ink);
 }
@@ -130,9 +149,9 @@
 }
 
 .landing-hero-lead {
-  margin: 1.25rem 0 1.65rem;
-  max-width: 42ch;
-  font-size: 1.02rem;
+  margin: 1.15rem auto 1.6rem;
+  max-width: 50ch;
+  font-size: 1.04rem;
   line-height: 1.6;
   color: #3D382E;
 }
@@ -140,7 +159,14 @@
 .landing-hero-actions {
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 0.85rem;
+}
+
+.landing-hero-media {
+  position: relative;
+  z-index: 1;
+  width: 100%;
 }
 
 .landing-primary-btn {
@@ -181,26 +207,24 @@
   background-color: var(--sp-soft-grey);
 }
 
-/* Choreographed 2D Chibi Campus Courtyard Scene */
+/* Full-width bottom animated promenade over unified hero gradient */
 .chibi-scene-card {
   position: relative;
-  border-radius: 24px;
-  overflow: hidden;
-  border: 1px solid var(--sp-outline);
-  background: linear-gradient(180deg, #FFFDF8 0%, #FFF7E2 62%, #F3EAD4 100%);
-  aspect-ratio: 4 / 3;
-  min-height: 290px;
+  width: 100%;
+  height: clamp(315px, 30vw, 380px);
+  overflow: visible;
+  background: transparent;
   isolation: isolate;
 }
 
 .chibi-layer-sky {
   position: absolute;
-  inset: 0 0 36% 0;
+  inset: 0;
   z-index: 1;
   pointer-events: none;
 }
 
-.chibi-campus-bg {
+.chibi-backdrop-svg {
   width: 100%;
   height: 100%;
   display: block;
@@ -354,39 +378,77 @@
 
 .hero-walker-outer {
   position: absolute;
-  transform: translateX(-50%);
-  will-change: left;
-}
-
-.hero-walker-outer.is-speaking {
-  z-index: 8;
+  left: 0;
+  will-change: transform;
 }
 
 .hero-walker-outer--fg-coat {
-  bottom: 10%;
-  height: 58%;
+  bottom: 6%;
+  height: 67%;
   aspect-ratio: 135 / 371;
-  z-index: 6;
+  z-index: 7;
 }
 
 .hero-walker-outer--fg-backpack {
-  bottom: 11.5%;
-  height: 56%;
+  bottom: 7.5%;
+  height: 65%;
   aspect-ratio: 157 / 361;
-  z-index: 5;
+  z-index: 8;
+}
+
+.hero-walker-outer--fg-jacket {
+  bottom: 7%;
+  height: 66%;
+  aspect-ratio: 111 / 376;
+  z-index: 6;
+}
+
+.hero-walker-outer--fg-hoodie {
+  bottom: 6.5%;
+  height: 66%;
+  aspect-ratio: 157 / 362;
+  z-index: 9;
+}
+
+.hero-walker-outer--fg-headphones {
+  bottom: 7%;
+  height: 66%;
+  aspect-ratio: 141 / 361;
+  z-index: 10;
 }
 
 .hero-walker-outer--bg-scarf {
-  bottom: 21%;
-  height: 49%;
+  bottom: 20.5%;
+  height: 55%;
   aspect-ratio: 136 / 371;
-  z-index: 4;
+  z-index: 5;
 }
 
 .hero-walker-outer--bg-walker {
-  bottom: 20.5%;
-  height: 50%;
+  bottom: 19.5%;
+  height: 56%;
   aspect-ratio: 227 / 383;
+  z-index: 2;
+}
+
+.hero-walker-outer--bg-sweater {
+  bottom: 20%;
+  height: 53%;
+  aspect-ratio: 103 / 334;
+  z-index: 4;
+}
+
+.hero-walker-outer--bg-yellow-scarf {
+  bottom: 20.5%;
+  height: 55%;
+  aspect-ratio: 145 / 363;
+  z-index: 1;
+}
+
+.hero-walker-outer--bg-white-pack {
+  bottom: 20.5%;
+  height: 55%;
+  aspect-ratio: 150 / 359;
   z-index: 3;
 }
 
@@ -406,6 +468,7 @@
   width: 100%;
   height: 100%;
   transform-origin: center bottom;
+  will-change: transform;
 }
 
 .hero-walker-img {
@@ -416,12 +479,17 @@
   pointer-events: none;
 }
 
-/* Speaker-Attached Speech Bubble (inside outer wrapper, outside inner bob/flip) */
+/* Top-level Speech Bubble Overlay Layer */
+.hero-bubbles-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  pointer-events: none;
+}
+
 .hero-speech-bubble {
   position: absolute;
-  left: 50%;
-  bottom: calc(100% + 10px);
-  z-index: 7;
+  left: 0;
   width: max-content;
   max-width: 225px;
   background-color: #FFFDF8;
@@ -436,6 +504,7 @@
   text-align: center;
   box-shadow: 0 10px 24px -10px rgba(12, 11, 8, 0.22);
   transform-origin: bottom center;
+  will-change: transform, opacity;
   pointer-events: none;
 }
 
@@ -819,7 +888,6 @@
   }
 
   .landing-header,
-  .landing-hero,
   .landing-section,
   .landing-closing,
   .landing-footer {
@@ -828,12 +896,16 @@
   }
 
   .landing-hero {
-    padding-top: 2rem;
-    padding-bottom: 2.25rem;
+    padding: 2.1rem 0 0;
   }
 
   .landing-hero-copy {
+    padding: 0 1.25rem;
     text-align: center;
+  }
+
+  .chibi-scene-card {
+    min-height: 225px;
   }
 
   .landing-hero-lead {
@@ -882,17 +954,8 @@
     max-width: 175px;
   }
 
-  .hero-walker-outer--fg-coat {
-    height: 60%;
-  }
-
-  .hero-walker-outer--fg-backpack {
-    height: 58%;
-  }
-
-  .hero-walker-outer--bg-scarf,
-  .hero-walker-outer--bg-walker {
-    height: 51%;
+  .hero-walker-outer--mobile-trim {
+    display: none;
   }
 }
 
