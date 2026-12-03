@@ -1,7 +1,6 @@
 import {
   AlertCircle,
   ArrowRight,
-  ArrowUpRight,
   CheckCircle2,
   GraduationCap,
   HelpCircle,
@@ -153,32 +152,34 @@ export function LandingPage() {
 
           {/* 2. Student Problem */}
           <section className="landing-section landing-problem" aria-labelledby="problem-heading">
-            <div className="landing-collage" aria-hidden="true">
-              <div className="landing-collage-tile">
-                <img src="/images/login-library-books.jpg" alt="" />
+            <div className="landing-collage">
+              <div className="landing-collage-tile landing-collage-lead">
+                <img
+                  src="/images/register-library-group.jpg"
+                  alt="Three students sitting together looking down at an open book"
+                />
               </div>
-              <div className="landing-collage-tile">
-                <img src="/images/register-library-group.jpg" alt="" />
+              <div className="landing-collage-tile landing-collage-side">
+                <img
+                  src="/images/login-library-books.jpg"
+                  alt="Students studying beside stacks of books in a library"
+                />
               </div>
-              <div className="landing-collage-tile">
-                <img src="/images/login-students-studying.jpg" alt="" />
+              <div className="landing-collage-note">
+                <p>Do I qualify?</p>
+                <p>When does it close?</p>
               </div>
-              <Link to="/scholarships" className="landing-collage-note">
-                <span>Compare requirements and deadlines in one place</span>
-                <ArrowUpRight size={18} aria-hidden="true" />
-              </Link>
             </div>
 
-            <div className="landing-section-copy">
-              <p className="landing-eyebrow">The challenge</p>
-              <h2 id="problem-heading">Scholarship details are scattered.</h2>
+            <div className="landing-section-copy landing-problem-copy">
+              <h2 id="problem-heading">One scholarship. Several places to check.</h2>
               <p>
-                Malaysian scholarship providers publish rules, allowances, and closing dates
-                across separate PDFs and portals. Students end up juggling browser tabs,
-                guessing whether they meet minimum grades, or missing document deadlines.
+                The minimum CGPA might be in a PDF, the allowance on a provider’s website,
+                and the deadline in an application portal. ScholarPal brings those details
+                together so you can decide what’s worth applying for.
               </p>
               <Link className="landing-text-link" to="/scholarships">
-                <span>Browse the scholarship catalogue</span>
+                <span>Browse scholarships</span>
                 <ArrowRight size={16} aria-hidden="true" />
               </Link>
             </div>
