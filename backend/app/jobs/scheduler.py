@@ -127,6 +127,11 @@ def _day_matches(
     return dom_match and dow_match
 
 
+def _to_utc(dt: datetime) -> datetime:
+    """Normalize naive or aware datetimes to UTC."""
+    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+
+
 def latest_scheduled_slot(
     schedule: str, now: datetime, *, max_lookback_days: int = 366
 ) -> datetime | None:
@@ -134,7 +139,7 @@ def latest_scheduled_slot(
     minutes, hours, doms, months, dows, dom_wildcard, dow_wildcard = _parse_cron_expression(
         schedule
     )
-    now_utc = now.replace(tzinfo=UTC) if now.tzinfo is None else now.astimezone(UTC)
+    now_utc = _to_utc(now)
     cursor = now_utc.replace(second=0, microsecond=0)
     earliest = cursor - timedelta(days=max_lookback_days)
 
@@ -168,20 +173,12 @@ def is_source_due(source: Source, now: datetime | None = None) -> bool:
         return False
 
     current_time = now or datetime.now(UTC)
-    now_utc = (
-        current_time.replace(tzinfo=UTC)
-        if current_time.tzinfo is None
-        else current_time.astimezone(UTC)
-    )
+    now_utc = _to_utc(current_time)
 
     if source.last_retrieved_at is None:
         return True
 
-    last_utc = (
-        source.last_retrieved_at.replace(tzinfo=UTC)
-        if source.last_retrieved_at.tzinfo is None
-        else source.last_retrieved_at.astimezone(UTC)
-    )
+    last_utc = _to_utc(source.last_retrieved_at)
     if last_utc >= now_utc:
         return False
 
@@ -195,6 +192,35 @@ def is_source_due(source: Source, now: datetime | None = None) -> bool:
         return False
 
     return last_utc < latest_slot
+
+
+def stale_verification_cutoff(
+    schedule: str,
+    now: datetime,
+    *,
+    missed_slots: int = 2,
+) -> datetime | None:
+    """
+    Return the cutoff slot before which a scholarship has missed at least
+    `missed_slots` scheduled runs (e.g. for missed_slots=2, missing both the
+    latest slot and the preceding slot marks verification stale).
+    """
+    if missed_slots < 1:
+        return None
+
+    cursor = _to_utc(now)
+    cutoff: datetime | None = None
+    try:
+        for _ in range(missed_slots):
+            slot = latest_scheduled_slot(schedule, cursor)
+            if slot is None:
+                return None
+            cutoff = slot
+            cursor = slot - timedelta(minutes=1)
+    except ValueError as exc:
+        logger.warning(f"Invalid cron schedule '{schedule}' during freshness audit: {exc}")
+        return None
+    return cutoff
 
 
 def discover_registered_spiders(crawler_dir: Path | None = None) -> set[str] | None:
@@ -340,17 +366,36 @@ async def _run_single_source_crawl(
 async def audit_freshness_job(
     *,
     session_factory: async_sessionmaker[AsyncSession] = AsyncSessionLocal,
+    now: datetime | None = None,
+    missed_slots: int = 2,
 ) -> list[str]:
     """
-    Periodic job: Scans active scholarships. If retrieval fails, marks freshness as 'uncertain'
-    while keeping the existing record intact.
+    Periodic job: Scans active scholarships. Marks freshness 'uncertain' when the
+    latest relevant retrieval failed or verification missed `missed_slots` runs,
+    while preserving existing scholarship details and open/closed status.
     """
     logger.info("Executing freshness audit job...")
+    audit_time = _to_utc(now or datetime.now(UTC))
     async with session_factory() as db:
-        marked_ids = await retrieval_repository.audit_active_scholarships_freshness(db)
+        active_sources = await retrieval_repository.get_active_sources(db)
+        stale_cutoffs: dict[str, datetime] = {}
+        for source in active_sources:
+            cutoff = stale_verification_cutoff(
+                source.schedule,
+                audit_time,
+                missed_slots=missed_slots,
+            )
+            if cutoff is not None:
+                stale_cutoffs[source.id] = cutoff
+
+        marked_ids = await retrieval_repository.audit_active_scholarships_freshness(
+            db,
+            active_sources=active_sources,
+            stale_cutoffs=stale_cutoffs,
+        )
     if marked_ids:
         logger.warning(
-            f"Marked {len(marked_ids)} scholarship(s) as uncertain after failed retrieval: "
+            f"Marked {len(marked_ids)} scholarship(s) as uncertain during freshness audit: "
             f"{', '.join(marked_ids)}"
         )
     return marked_ids

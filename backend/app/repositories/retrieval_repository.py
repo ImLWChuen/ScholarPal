@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import delete, func, select, update
@@ -27,6 +28,10 @@ def _normalized_title_key(title: str | None) -> str:
     if not title:
         return ""
     return " ".join(title.split()).casefold()
+
+
+def _to_utc(dt: datetime) -> datetime:
+    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
 
 
 def _url_variants(url: str) -> tuple[str, ...]:
@@ -137,11 +142,7 @@ class RetrievalRepository(BaseRepository[Retrieval]):
             return existing, False
 
         prev_claimed_at = existing.claimed_at
-        claimed_utc = (
-            prev_claimed_at.replace(tzinfo=UTC)
-            if prev_claimed_at.tzinfo is None
-            else prev_claimed_at.astimezone(UTC)
-        )
+        claimed_utc = _to_utc(prev_claimed_at)
         is_stale = stale_after_seconds <= 0 or (now - claimed_utc) >= timedelta(
             seconds=stale_after_seconds
         )
@@ -500,12 +501,23 @@ class RetrievalRepository(BaseRepository[Retrieval]):
             await db.commit()
         return refreshed_ids
 
-    async def audit_active_scholarships_freshness(self, db: AsyncSession) -> list[str]:
+    async def audit_active_scholarships_freshness(
+        self,
+        db: AsyncSession,
+        *,
+        active_sources: Sequence[Source] | None = None,
+        stale_cutoffs: Mapping[str, datetime] | None = None,
+    ) -> list[str]:
         """
         Scan scholarships tied to active sources and mark any still labeled 'fresh'
-        as 'uncertain' when their most recent relevant retrieval failed.
+        as 'uncertain' when their most recent relevant retrieval failed or when their
+        last verification predates the missed-schedule cutoff.
         """
-        sources = await self.get_active_sources(db)
+        sources = (
+            list(active_sources)
+            if active_sources is not None
+            else await self.get_active_sources(db)
+        )
         if not sources:
             return []
         sources_by_id = {src.id: src for src in sources}
@@ -521,6 +533,14 @@ class RetrievalRepository(BaseRepository[Retrieval]):
             source = sources_by_id.get(scholarship.source_id or "")
             if source is None:
                 continue
+
+            cutoff = (stale_cutoffs or {}).get(source.id)
+            if cutoff is not None and scholarship.last_verified_at is not None:
+                if _to_utc(scholarship.last_verified_at) < cutoff:
+                    scholarship.freshness = FreshnessStatus.UNCERTAIN.value
+                    marked_ids.append(scholarship.id)
+                    continue
+
             relevant_urls = set(
                 _url_variants(scholarship.official_portal_url)
             ) | _source_entry_urls(source)

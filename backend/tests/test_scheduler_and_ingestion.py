@@ -25,6 +25,7 @@ from app.jobs.scheduler import (
     audit_freshness_job,
     discover_registered_spiders,
     is_source_due,
+    stale_verification_cutoff,
     trigger_crawler_sync_job,
 )
 from app.services.ingestion import ingestion_service
@@ -665,3 +666,77 @@ async def test_audit_freshness_job_marks_failed_scholarships_uncertain(async_db)
         assert sch_a.freshness == FreshnessStatus.UNCERTAIN.value
         assert sch_a.status == ScholarshipStatus.OPEN.value
         assert sch_b.freshness == FreshnessStatus.FRESH.value
+
+
+@pytest.mark.asyncio
+async def test_audit_freshness_job_marks_overdue_scholarships_uncertain(async_db):
+    assert (
+        stale_verification_cutoff(
+            "invalid cron",
+            datetime(2026, 12, 3, 3, 0, tzinfo=UTC),
+        )
+        is None
+    )
+
+    listing_url = "https://www.yayasankhazanah.com.my/scholarship-programmes"
+    async with async_db() as db:
+        db.add(
+            Source(
+                id="src-yayasan-khazanah",
+                name="Yayasan Khazanah",
+                base_url="https://www.yayasankhazanah.com.my",
+                config={"spider_name": "yayasan_khazanah", "listing_url": listing_url},
+                schedule="0 2 * * *",
+                is_active=True,
+                last_retrieved_at=datetime(2026, 12, 2, 2, 5, tzinfo=UTC),
+            )
+        )
+        db.add_all(
+            [
+                Scholarship(
+                    id="sch-overdue",
+                    source_id="src-yayasan-khazanah",
+                    title="Overdue Programme",
+                    provider="Yayasan Khazanah",
+                    programme_key="overdue-programme",
+                    official_portal_url=f"{listing_url}/overdue",
+                    status=ScholarshipStatus.OPEN.value,
+                    freshness=FreshnessStatus.FRESH.value,
+                    last_verified_at=datetime(2026, 12, 1, 2, 0, tzinfo=UTC),
+                ),
+                Scholarship(
+                    id="sch-recent",
+                    source_id="src-yayasan-khazanah",
+                    title="Recent Programme",
+                    provider="Yayasan Khazanah",
+                    programme_key="recent-programme",
+                    official_portal_url=f"{listing_url}/recent",
+                    status=ScholarshipStatus.OPEN.value,
+                    freshness=FreshnessStatus.FRESH.value,
+                    last_verified_at=datetime(2026, 12, 2, 2, 5, tzinfo=UTC),
+                ),
+            ]
+        )
+        await db.commit()
+
+    # After 1 scheduled slot (Dec 2 10:00), neither has missed 2 runs yet
+    early_marked = await audit_freshness_job(
+        session_factory=async_db,
+        now=datetime(2026, 12, 2, 10, 0, tzinfo=UTC),
+    )
+    assert early_marked == []
+
+    # After Dec 3 02:00 passes without verification (Dec 3 03:00), Dec 1 record is overdue
+    overdue_marked = await audit_freshness_job(
+        session_factory=async_db,
+        now=datetime(2026, 12, 3, 3, 0, tzinfo=UTC),
+    )
+    assert overdue_marked == ["sch-overdue"]
+
+    async with async_db() as db:
+        sch_overdue = await db.get(Scholarship, "sch-overdue")
+        sch_recent = await db.get(Scholarship, "sch-recent")
+        assert sch_overdue is not None and sch_recent is not None
+        assert sch_overdue.freshness == FreshnessStatus.UNCERTAIN.value
+        assert sch_overdue.status == ScholarshipStatus.OPEN.value
+        assert sch_recent.freshness == FreshnessStatus.FRESH.value
