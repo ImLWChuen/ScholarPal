@@ -122,26 +122,23 @@ function makePatrolKeys(
   xMin: number,
   xMax: number,
   startLeft: boolean,
-  phaseOffset: number,
+  _phaseOffset: number,
 ): Keyframe[] {
   const a = startLeft ? xMin : xMax;
   const b = startLeft ? xMax : xMin;
   const dir1: 1 | -1 = startLeft ? 1 : -1;
   const dir2: 1 | -1 = startLeft ? -1 : 1;
-  const off = phaseOffset * 0.75;
-  const t1 = 12 + off;
-  const t2 = 18 + off;
-  const t3 = 34.5 + off;
-  const t4 = 41 + off;
+  // Continuous round-trip with only a brief 0.45s turnaround at each end (zero long pauses)
   return [
-    { t: 0, x: a, faceWorld: dir1 },
-    { t: t1, x: b, faceWorld: dir1 },
-    { t: t2, x: b, faceWorld: dir1 },
-    { t: t2 + 0.45, x: b, faceWorld: dir2 },
-    { t: t3, x: a, faceWorld: dir2 },
-    { t: t4, x: a, faceWorld: dir2 },
-    { t: t4 + 0.45, x: a, faceWorld: dir1 },
-    { t: 54, x: a, faceWorld: dir1 },
+    { t: 0.0, x: a, faceWorld: dir1 },
+    { t: 13.05, x: b, faceWorld: dir1 },
+    { t: 13.5, x: b, faceWorld: dir2 },
+    { t: 26.55, x: a, faceWorld: dir2 },
+    { t: 27.0, x: a, faceWorld: dir1 },
+    { t: 40.05, x: b, faceWorld: dir1 },
+    { t: 40.5, x: b, faceWorld: dir2 },
+    { t: 53.55, x: a, faceWorld: dir2 },
+    { t: 54.0, x: a, faceWorld: dir1 },
   ];
 }
 
