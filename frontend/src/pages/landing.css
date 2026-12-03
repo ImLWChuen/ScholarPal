@@ -595,12 +595,12 @@
 }
 
 .landing-text-link:hover {
-  color: #FDC408;
+  color: var(--sp-gold-hover);
   text-decoration: underline;
 }
 
 .landing-text-link:focus-visible {
-  color: #FDC408;
+  color: var(--sp-gold-hover);
   outline: 1.5px solid var(--sp-ink);
   outline-offset: 3px;
   border-radius: 4px;
