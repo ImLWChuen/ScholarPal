@@ -1,4 +1,4 @@
-export const HERO_LOOP_DURATION_S = 24.0;
+export const HERO_LOOP_DURATION_S = 42.0;
 
 export const HERO_EXCHANGES = [
   {
@@ -17,9 +17,23 @@ export const HERO_EXCHANGES = [
   },
   {
     id: "documents",
-    speakerA: "backpack" as const,
+    speakerA: "navyHoodie" as const,
     question: "Which documents do I need?",
-    speakerB: "scarf" as const,
+    speakerB: "headphones" as const,
     reply: "Have you checked the requirements?",
+  },
+  {
+    id: "cgpa",
+    speakerA: "yellowScarf" as const,
+    question: "What CGPA do I need?",
+    speakerB: "whitePack" as const,
+    reply: "Minimum 3.5 for this award.",
+  },
+  {
+    id: "abroad",
+    speakerA: "jacket" as const,
+    question: "Is tuition fully covered?",
+    speakerB: "sweater" as const,
+    reply: "Yes, plus a monthly stipend.",
   },
 ] as const;

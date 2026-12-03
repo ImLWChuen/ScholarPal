@@ -2,18 +2,26 @@ import React, { useEffect, useRef, useState } from "react";
 import { Pause, Play } from "lucide-react";
 import { HERO_EXCHANGES, HERO_LOOP_DURATION_S } from "./heroSceneConfig";
 
-type StudentId = "coat" | "backpack" | "scarf" | "walker" | "jacket" | "sweater";
+type StudentId =
+  | "coat"
+  | "backpack"
+  | "scarf"
+  | "walker"
+  | "jacket"
+  | "sweater"
+  | "yellowScarf"
+  | "navyHoodie"
+  | "headphones"
+  | "whitePack";
 
 interface Keyframe {
   t: number;
   x: number;
-  /** Which direction the character faces in world space: 1 = right, -1 = left */
   faceWorld: 1 | -1;
 }
 
 interface WalkerFrame {
   xPct: number;
-  /** 1 = natural artwork direction, -1 = mirrored horizontally */
   flipX: 1 | -1;
   bobPx: number;
 }
@@ -27,13 +35,8 @@ interface BubbleFrame {
 }
 
 interface SceneFrame {
-  coat: WalkerFrame;
-  backpack: WalkerFrame;
-  scarf: WalkerFrame;
-  walker: WalkerFrame;
-  jacket: WalkerFrame;
-  sweater: WalkerFrame;
-  bubble: BubbleFrame | null;
+  poses: Record<StudentId, WalkerFrame>;
+  bubbles: BubbleFrame[];
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -45,21 +48,17 @@ function easeInOutSine(t: number): number {
   return -(Math.cos(Math.PI * x) - 1) / 2;
 }
 
-/**
- * Steady cruising walk with gentle ease at start/end of a segment so motion is
- * immediately obvious rather than lingering at zero velocity.
- */
 function smoothCruise(p: number): number {
   const x = clamp(p, 0, 1);
   const ss = x * x * (3 - 2 * x);
-  return 0.7 * x + 0.3 * ss;
+  return 0.65 * x + 0.35 * ss;
 }
 
 function evalTrack(
   t: number,
   keys: Keyframe[],
   naturalDir: 1 | -1,
-  stepRate = 2.6,
+  stepRate = 1.15,
 ): WalkerFrame {
   for (let i = 0; i < keys.length - 1; i++) {
     const a = keys[i];
@@ -80,9 +79,10 @@ function evalTrack(
 
       const xPct = a.x + dist * smoothCruise(p);
       const moveDir: 1 | -1 = dist > 0 ? 1 : -1;
-      const envelope = Math.min(1, Math.sin(Math.PI * p) * 2.6);
-      const steps = Math.max(2, Math.abs(dist) * 0.24 * stepRate);
-      const bobPx = -Math.abs(Math.sin(p * Math.PI * steps)) * 3.8 * envelope;
+      const envelope = Math.min(1, Math.sin(Math.PI * p) * 2.4);
+      // Slower, gentler step bobbing (~2.6px at unhurried pace)
+      const steps = Math.max(2, Math.abs(dist) * 0.14 * stepRate);
+      const bobPx = -Math.abs(Math.sin(p * Math.PI * steps)) * 2.6 * envelope;
 
       return {
         xPct,
@@ -99,75 +99,129 @@ function evalTrack(
   };
 }
 
-// Foreground A: Coat (natural right-facing: +1)
-const COAT_KEYS: Keyframe[] = [
-  { t: 0.0, x: 22, faceWorld: 1 },
-  { t: 3.1, x: 42, faceWorld: 1 },
-  { t: 6.9, x: 42, faceWorld: 1 },
-  { t: 12.2, x: 13, faceWorld: -1 },
-  { t: 12.7, x: 13, faceWorld: 1 },
-  { t: 19.2, x: 72, faceWorld: 1 },
-  { t: 19.7, x: 72, faceWorld: -1 },
-  { t: 24.0, x: 22, faceWorld: -1 },
-];
-
-// Foreground B: Backpack (natural left-facing: -1)
-const BACKPACK_KEYS: Keyframe[] = [
-  { t: 0.0, x: 76, faceWorld: -1 },
-  { t: 3.2, x: 57, faceWorld: -1 },
-  { t: 7.0, x: 57, faceWorld: -1 },
-  { t: 11.8, x: 86, faceWorld: 1 },
-  { t: 12.2, x: 86, faceWorld: -1 },
-  { t: 17.1, x: 63, faceWorld: -1 },
-  { t: 21.0, x: 63, faceWorld: -1 },
-  { t: 23.4, x: 76, faceWorld: 1 },
-  { t: 24.0, x: 76, faceWorld: -1 },
-];
-
-// Foreground C2: Jacket (natural right-facing: +1) - walks across foreground
-const JACKET_KEYS: Keyframe[] = [
-  { t: 0.0, x: 8, faceWorld: 1 },
-  { t: 5.8, x: 34, faceWorld: 1 },
-  { t: 12.5, x: 88, faceWorld: 1 },
-  { t: 13.0, x: 88, faceWorld: -1 },
-  { t: 20.5, x: 28, faceWorld: -1 },
-  { t: 24.0, x: 8, faceWorld: -1 },
-];
-
-// Background C: Scarf (natural left-facing: -1)
-const SCARF_KEYS: Keyframe[] = [
-  { t: 0.0, x: 64, faceWorld: 1 },
-  { t: 3.4, x: 86, faceWorld: 1 },
-  { t: 3.8, x: 86, faceWorld: -1 },
-  { t: 10.1, x: 53, faceWorld: -1 },
-  { t: 13.8, x: 53, faceWorld: -1 },
-  { t: 14.1, x: 53, faceWorld: 1 },
-  { t: 17.2, x: 74, faceWorld: 1 },
-  { t: 20.9, x: 74, faceWorld: -1 },
-  { t: 24.0, x: 64, faceWorld: -1 },
-];
-
-// Background D: Walker (natural left-facing: -1)
-const WALKER_KEYS: Keyframe[] = [
-  { t: 0.0, x: 34, faceWorld: -1 },
-  { t: 3.2, x: 14, faceWorld: -1 },
-  { t: 3.6, x: 14, faceWorld: 1 },
-  { t: 10.1, x: 39, faceWorld: 1 },
-  { t: 13.8, x: 39, faceWorld: 1 },
-  { t: 19.0, x: 82, faceWorld: 1 },
-  { t: 19.4, x: 82, faceWorld: -1 },
-  { t: 24.0, x: 34, faceWorld: -1 },
-];
-
-// Background E: Sweater (natural right-facing: +1) - walks steadily in background
-const SWEATER_KEYS: Keyframe[] = [
-  { t: 0.0, x: 89, faceWorld: -1 },
-  { t: 7.5, x: 46, faceWorld: -1 },
-  { t: 13.2, x: 12, faceWorld: -1 },
-  { t: 13.7, x: 12, faceWorld: 1 },
-  { t: 21.0, x: 66, faceWorld: 1 },
-  { t: 24.0, x: 89, faceWorld: 1 },
-];
+// 42s calm stroll loop across 10 characters
+const TRACKS: Record<StudentId, { natural: 1 | -1; keys: Keyframe[] }> = {
+  // Foreground 5
+  coat: {
+    natural: 1,
+    keys: [
+      { t: 0, x: 18, faceWorld: 1 },
+      { t: 6.5, x: 38, faceWorld: 1 },
+      { t: 12.0, x: 38, faceWorld: 1 },
+      { t: 22.0, x: 10, faceWorld: -1 },
+      { t: 22.8, x: 10, faceWorld: 1 },
+      { t: 34.0, x: 54, faceWorld: 1 },
+      { t: 34.8, x: 54, faceWorld: -1 },
+      { t: 42.0, x: 18, faceWorld: -1 },
+    ],
+  },
+  backpack: {
+    natural: -1,
+    keys: [
+      { t: 0, x: 56, faceWorld: -1 },
+      { t: 6.5, x: 46, faceWorld: -1 },
+      { t: 12.0, x: 46, faceWorld: -1 },
+      { t: 21.0, x: 74, faceWorld: 1 },
+      { t: 21.8, x: 74, faceWorld: -1 },
+      { t: 33.0, x: 44, faceWorld: -1 },
+      { t: 33.8, x: 44, faceWorld: 1 },
+      { t: 42.0, x: 56, faceWorld: 1 },
+    ],
+  },
+  jacket: {
+    natural: 1,
+    keys: [
+      { t: 0, x: 6, faceWorld: 1 },
+      { t: 14.0, x: 58, faceWorld: 1 },
+      { t: 24.0, x: 92, faceWorld: 1 },
+      { t: 24.8, x: 92, faceWorld: -1 },
+      { t: 36.0, x: 30, faceWorld: -1 },
+      { t: 42.0, x: 6, faceWorld: -1 },
+    ],
+  },
+  navyHoodie: {
+    natural: 1,
+    keys: [
+      { t: 0, x: 74, faceWorld: -1 },
+      { t: 13.0, x: 56, faceWorld: 1 },
+      { t: 19.0, x: 66, faceWorld: 1 },
+      { t: 25.0, x: 66, faceWorld: 1 },
+      { t: 35.0, x: 88, faceWorld: 1 },
+      { t: 35.8, x: 88, faceWorld: -1 },
+      { t: 42.0, x: 74, faceWorld: -1 },
+    ],
+  },
+  headphones: {
+    natural: -1,
+    keys: [
+      { t: 0, x: 92, faceWorld: -1 },
+      { t: 18.0, x: 74, faceWorld: -1 },
+      { t: 25.0, x: 74, faceWorld: -1 },
+      { t: 34.0, x: 94, faceWorld: 1 },
+      { t: 42.0, x: 92, faceWorld: -1 },
+    ],
+  },
+  // Background 5
+  scarf: {
+    natural: -1,
+    keys: [
+      { t: 0, x: 68, faceWorld: 1 },
+      { t: 6.0, x: 86, faceWorld: 1 },
+      { t: 6.8, x: 86, faceWorld: -1 },
+      { t: 14.0, x: 62, faceWorld: -1 },
+      { t: 20.5, x: 62, faceWorld: -1 },
+      { t: 31.0, x: 24, faceWorld: -1 },
+      { t: 31.8, x: 24, faceWorld: 1 },
+      { t: 42.0, x: 68, faceWorld: 1 },
+    ],
+  },
+  walker: {
+    natural: -1,
+    keys: [
+      { t: 0, x: 34, faceWorld: -1 },
+      { t: 7.0, x: 16, faceWorld: -1 },
+      { t: 7.8, x: 16, faceWorld: 1 },
+      { t: 14.5, x: 50, faceWorld: 1 },
+      { t: 20.5, x: 50, faceWorld: 1 },
+      { t: 32.0, x: 76, faceWorld: 1 },
+      { t: 32.8, x: 76, faceWorld: -1 },
+      { t: 42.0, x: 34, faceWorld: -1 },
+    ],
+  },
+  sweater: {
+    natural: 1,
+    keys: [
+      { t: 0, x: 84, faceWorld: -1 },
+      { t: 16.0, x: 40, faceWorld: -1 },
+      { t: 26.0, x: 16, faceWorld: -1 },
+      { t: 26.8, x: 16, faceWorld: 1 },
+      { t: 35.0, x: 56, faceWorld: 1 },
+      { t: 42.0, x: 84, faceWorld: 1 },
+    ],
+  },
+  yellowScarf: {
+    natural: -1,
+    keys: [
+      { t: 0, x: 14, faceWorld: 1 },
+      { t: 12.0, x: 34, faceWorld: 1 },
+      { t: 22.0, x: 26, faceWorld: 1 },
+      { t: 29.0, x: 26, faceWorld: 1 },
+      { t: 37.0, x: 8, faceWorld: -1 },
+      { t: 42.0, x: 14, faceWorld: 1 },
+    ],
+  },
+  whitePack: {
+    natural: -1,
+    keys: [
+      { t: 0, x: 48, faceWorld: -1 },
+      { t: 11.0, x: 72, faceWorld: 1 },
+      { t: 21.5, x: 36, faceWorld: -1 },
+      { t: 29.0, x: 36, faceWorld: -1 },
+      { t: 38.0, x: 58, faceWorld: 1 },
+      { t: 42.0, x: 48, faceWorld: -1 },
+    ],
+  },
+};
 
 interface BubbleWindow {
   start: number;
@@ -176,70 +230,79 @@ interface BubbleWindow {
   text: string;
 }
 
+// Staggered dual-stream bubbles (left/foreground & right/background) so 1-2 bubbles populate the wide promenade cleanly
 const BUBBLE_WINDOWS: BubbleWindow[] = [
-  { start: 0.4, end: 3.4, speaker: HERO_EXCHANGES[0].speakerA, text: HERO_EXCHANGES[0].question },
-  { start: 3.65, end: 6.65, speaker: HERO_EXCHANGES[0].speakerB, text: HERO_EXCHANGES[0].reply },
-  { start: 7.3, end: 10.3, speaker: HERO_EXCHANGES[1].speakerA, text: HERO_EXCHANGES[1].question },
-  { start: 10.6, end: 13.6, speaker: HERO_EXCHANGES[1].speakerB, text: HERO_EXCHANGES[1].reply },
-  { start: 14.4, end: 17.4, speaker: HERO_EXCHANGES[2].speakerA, text: HERO_EXCHANGES[2].question },
-  { start: 17.7, end: 20.7, speaker: HERO_EXCHANGES[2].speakerB, text: HERO_EXCHANGES[2].reply },
+  // Stream A (left-to-center exchanges)
+  { start: 0.6, end: 4.4, speaker: HERO_EXCHANGES[0].speakerA, text: HERO_EXCHANGES[0].question },
+  { start: 4.8, end: 8.6, speaker: HERO_EXCHANGES[0].speakerB, text: HERO_EXCHANGES[0].reply },
+  { start: 12.5, end: 16.3, speaker: HERO_EXCHANGES[1].speakerA, text: HERO_EXCHANGES[1].question },
+  { start: 16.7, end: 20.5, speaker: HERO_EXCHANGES[1].speakerB, text: HERO_EXCHANGES[1].reply },
+  { start: 23.0, end: 26.8, speaker: HERO_EXCHANGES[3].speakerA, text: HERO_EXCHANGES[3].question },
+  { start: 27.2, end: 31.0, speaker: HERO_EXCHANGES[3].speakerB, text: HERO_EXCHANGES[3].reply },
+  // Stream B (right-side overlapping exchanges)
+  { start: 2.0, end: 5.8, speaker: HERO_EXCHANGES[4].speakerA, text: HERO_EXCHANGES[4].question },
+  { start: 6.2, end: 10.0, speaker: HERO_EXCHANGES[4].speakerB, text: HERO_EXCHANGES[4].reply },
+  { start: 18.0, end: 21.8, speaker: HERO_EXCHANGES[2].speakerA, text: HERO_EXCHANGES[2].question },
+  { start: 22.2, end: 26.0, speaker: HERO_EXCHANGES[2].speakerB, text: HERO_EXCHANGES[2].reply },
+  { start: 32.5, end: 36.3, speaker: HERO_EXCHANGES[0].speakerA, text: HERO_EXCHANGES[0].question },
+  { start: 36.7, end: 40.5, speaker: HERO_EXCHANGES[0].speakerB, text: HERO_EXCHANGES[0].reply },
 ];
 
-function sampleBubble(t: number): BubbleFrame | null {
+function sampleBubbles(t: number): BubbleFrame[] {
+  const active: BubbleFrame[] = [];
   for (const w of BUBBLE_WINDOWS) {
     if (t >= w.start && t < w.end) {
       const elapsed = t - w.start;
       const remaining = w.end - t;
-      const popIn = 0.2;
-      const fadeOut = 0.25;
+      const popIn = 0.24;
+      const fadeOut = 0.28;
 
       if (elapsed < popIn) {
-        const p = elapsed / popIn;
-        const e = easeInOutSine(p);
-        return {
+        const e = easeInOutSine(elapsed / popIn);
+        active.push({
           speaker: w.speaker,
           text: w.text,
           opacity: e,
           scale: 0.9 + 0.1 * e,
           risePx: (1 - e) * 6,
-        };
-      }
-      if (remaining < fadeOut) {
+        });
+      } else if (remaining < fadeOut) {
         const p = remaining / fadeOut;
-        return {
+        active.push({
           speaker: w.speaker,
           text: w.text,
           opacity: p,
           scale: 0.96 + 0.04 * p,
           risePx: (1 - p) * -3,
-        };
+        });
+      } else {
+        active.push({
+          speaker: w.speaker,
+          text: w.text,
+          opacity: 1,
+          scale: 1,
+          risePx: 0,
+        });
       }
-      return {
-        speaker: w.speaker,
-        text: w.text,
-        opacity: 1,
-        scale: 1,
-        risePx: 0,
-      };
     }
   }
-  return null;
+  return active;
 }
 
 function sampleScene(t: number): SceneFrame {
+  const poses = {} as Record<StudentId, WalkerFrame>;
+  (Object.keys(TRACKS) as StudentId[]).forEach((id) => {
+    const tr = TRACKS[id];
+    poses[id] = evalTrack(t, tr.keys, tr.natural, 1.15);
+  });
   return {
-    coat: evalTrack(t, COAT_KEYS, 1, 2.6),
-    backpack: evalTrack(t, BACKPACK_KEYS, -1, 2.6),
-    jacket: evalTrack(t, JACKET_KEYS, 1, 2.4),
-    scarf: evalTrack(t, SCARF_KEYS, -1, 2.3),
-    walker: evalTrack(t, WALKER_KEYS, -1, 2.3),
-    sweater: evalTrack(t, SWEATER_KEYS, 1, 2.2),
-    bubble: sampleBubble(t),
+    poses,
+    bubbles: sampleBubbles(t),
   };
 }
 
 function getEdgeSafeBubbleStyle(speakerXPct: number, env: BubbleFrame): React.CSSProperties {
-  const clampedCenter = clamp(speakerXPct, 25, 75);
+  const clampedCenter = clamp(speakerXPct, 18, 82);
   const shiftPct = clampedCenter - speakerXPct;
   const tailLeftPct = clamp(50 - shiftPct * 2.2, 18, 82);
 
@@ -249,6 +312,21 @@ function getEdgeSafeBubbleStyle(speakerXPct: number, env: BubbleFrame): React.CS
     "--tail-left": `${tailLeftPct.toFixed(1)}%`,
   } as React.CSSProperties;
 }
+
+const STUDENT_LAYERS: Array<{ id: StudentId; src: string; layerClass: string }> = [
+  // Background 5
+  { id: "yellowScarf", src: "/sprites/student-yellow-scarf.svg", layerClass: "hero-walker-outer--bg-yellow-scarf" },
+  { id: "whitePack", src: "/sprites/student-white-pack.svg", layerClass: "hero-walker-outer--bg-white-pack" },
+  { id: "sweater", src: "/sprites/student-sweater.svg", layerClass: "hero-walker-outer--bg-sweater" },
+  { id: "walker", src: "/sprites/student-walker.svg", layerClass: "hero-walker-outer--bg-walker" },
+  { id: "scarf", src: "/sprites/student-scarf.svg", layerClass: "hero-walker-outer--bg-scarf" },
+  // Foreground 5
+  { id: "navyHoodie", src: "/sprites/student-navy-hoodie.svg", layerClass: "hero-walker-outer--fg-hoodie" },
+  { id: "headphones", src: "/sprites/student-headphones.svg", layerClass: "hero-walker-outer--fg-headphones" },
+  { id: "jacket", src: "/sprites/student-jacket.svg", layerClass: "hero-walker-outer--fg-jacket" },
+  { id: "backpack", src: "/sprites/student-backpack.svg", layerClass: "hero-walker-outer--fg-backpack" },
+  { id: "coat", src: "/sprites/student-coat.svg", layerClass: "hero-walker-outer--fg-coat" },
+];
 
 export const HeroChibiScene: React.FC = () => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -300,28 +378,12 @@ export const HeroChibiScene: React.FC = () => {
     return () => window.cancelAnimationFrame(rafId);
   }, [isAnimating]);
 
-  const students: Array<{
-    id: StudentId;
-    src: string;
-    layerClass: string;
-    pose: WalkerFrame;
-  }> = [
-    // Background path (3 students)
-    { id: "sweater", src: "/sprites/student-sweater.svg", layerClass: "hero-walker-outer--bg-sweater", pose: frame.sweater },
-    { id: "walker", src: "/sprites/student-walker.svg", layerClass: "hero-walker-outer--bg-walker", pose: frame.walker },
-    { id: "scarf", src: "/sprites/student-scarf.svg", layerClass: "hero-walker-outer--bg-scarf", pose: frame.scarf },
-    // Foreground path (3 larger students)
-    { id: "jacket", src: "/sprites/student-jacket.svg", layerClass: "hero-walker-outer--fg-jacket", pose: frame.jacket },
-    { id: "backpack", src: "/sprites/student-backpack.svg", layerClass: "hero-walker-outer--fg-backpack", pose: frame.backpack },
-    { id: "coat", src: "/sprites/student-coat.svg", layerClass: "hero-walker-outer--fg-coat", pose: frame.coat },
-  ];
-
   return (
     <div
       ref={containerRef}
       className={`chibi-scene-card${!isAnimating ? " is-paused" : ""}`}
       role="region"
-      aria-label="Animated campus courtyard scene showing six students walking along two paths and discussing scholarship deadlines, living costs, and required documents"
+      aria-label="Animated campus promenade showing ten students strolling along two paths and discussing scholarship deadlines, living costs, eligibility, and funding"
     >
       {/* Warm ivory, soft grey, and beige full-width campus promenade */}
       <div className="chibi-layer-sky" aria-hidden="true">
@@ -340,7 +402,6 @@ export const HeroChibiScene: React.FC = () => {
 
           <rect width="1280" height="340" fill="url(#spSkyGrad)" />
 
-          {/* Distant campus buildings in soft grey across the wide horizon */}
           <g fill="#E4E2DC" opacity="0.88">
             <rect x="64" y="96" width="230" height="128" rx="6" />
             <polygon points="50,98 179,52 308,98" fill="#D5D2CA" />
@@ -367,31 +428,30 @@ export const HeroChibiScene: React.FC = () => {
           <circle cx="179" cy="76" r="8" fill="#FFC72C" opacity="0.88" />
           <circle cx="735" cy="90" r="8" fill="#FFC72C" opacity="0.88" />
 
-          {/* Background courtyard terrace & path */}
           <rect x="0" y="218" width="1280" height="122" fill="#EFE6D2" />
           <rect x="0" y="218" width="1280" height="5" fill="#DFD3B8" />
 
-          {/* Foreground courtyard promenade */}
           <path d="M0 264 Q 640 250 1280 264 L 1280 340 L 0 340 Z" fill="#FFF8EB" />
           <path d="M0 264 Q 640 250 1280 264" stroke="#E0D3B6" strokeWidth="2.5" fill="none" />
         </svg>
       </div>
 
-      {/* Six students across two paths */}
+      {/* Ten students across two paths */}
       <div className="chibi-actors-layer">
-        {students.map((s) => {
-          const isSpeaking = frame.bubble?.speaker === s.id;
+        {STUDENT_LAYERS.map((s) => {
+          const pose = frame.poses[s.id];
+          const bubble = frame.bubbles.find((b) => b.speaker === s.id);
           return (
             <div
               key={s.id}
-              className={`hero-walker-outer ${s.layerClass}${isSpeaking ? " is-speaking" : ""}`}
-              style={{ left: `${s.pose.xPct.toFixed(2)}%` }}
+              className={`hero-walker-outer ${s.layerClass}${bubble ? " is-speaking" : ""}`}
+              style={{ left: `${pose.xPct.toFixed(2)}%` }}
             >
               <span className="hero-walker-shadow" aria-hidden="true" />
               <div
                 className="hero-walker-inner"
                 style={{
-                  transform: `translateY(${s.pose.bobPx.toFixed(2)}px) scaleX(${s.pose.flipX})`,
+                  transform: `translateY(${pose.bobPx.toFixed(2)}px) scaleX(${pose.flipX})`,
                 }}
               >
                 <img
@@ -402,13 +462,13 @@ export const HeroChibiScene: React.FC = () => {
                   draggable={false}
                 />
               </div>
-              {isSpeaking && frame.bubble && (
+              {bubble && (
                 <div
                   className="hero-speech-bubble"
-                  style={getEdgeSafeBubbleStyle(s.pose.xPct, frame.bubble)}
+                  style={getEdgeSafeBubbleStyle(pose.xPct, bubble)}
                   aria-live="polite"
                 >
-                  <span>{frame.bubble.text}</span>
+                  <span>{bubble.text}</span>
                   <span className="hero-bubble-tail" aria-hidden="true" />
                 </div>
               )}
@@ -417,7 +477,7 @@ export const HeroChibiScene: React.FC = () => {
         })}
       </div>
 
-      {/* Pause / Play control (always visible so visitors can pause/resume anytime) */}
+      {/* Pause / Play control */}
       <button
         type="button"
         className="chibi-playback-btn"
