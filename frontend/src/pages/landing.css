@@ -368,78 +368,74 @@
   will-change: left;
 }
 
-.hero-walker-outer.is-speaking {
-  z-index: 15;
-}
-
 .hero-walker-outer--fg-coat {
   bottom: 6%;
-  height: 69%;
+  height: 67%;
   aspect-ratio: 135 / 371;
-  z-index: 10;
+  z-index: 7;
 }
 
 .hero-walker-outer--fg-backpack {
   bottom: 7.5%;
-  height: 67%;
+  height: 65%;
   aspect-ratio: 157 / 361;
-  z-index: 9;
+  z-index: 8;
 }
 
 .hero-walker-outer--fg-jacket {
   bottom: 7%;
-  height: 67%;
+  height: 66%;
   aspect-ratio: 111 / 376;
-  z-index: 8;
+  z-index: 6;
 }
 
 .hero-walker-outer--fg-hoodie {
   bottom: 6.5%;
-  height: 67%;
+  height: 66%;
   aspect-ratio: 157 / 362;
-  z-index: 7;
+  z-index: 9;
 }
 
 .hero-walker-outer--fg-headphones {
   bottom: 7%;
-  height: 67%;
+  height: 66%;
   aspect-ratio: 141 / 361;
-  z-index: 6;
+  z-index: 10;
 }
 
 .hero-walker-outer--bg-scarf {
-  bottom: 18%;
-  height: 58%;
+  bottom: 20.5%;
+  height: 55%;
   aspect-ratio: 136 / 371;
   z-index: 5;
 }
 
 .hero-walker-outer--bg-walker {
-  bottom: 17%;
-  height: 59%;
+  bottom: 19.5%;
+  height: 56%;
   aspect-ratio: 227 / 383;
-  z-index: 4;
-}
-
-.hero-walker-outer--bg-sweater {
-  bottom: 18.5%;
-  height: 55%;
-  aspect-ratio: 103 / 334;
-  z-index: 3;
-}
-
-.hero-walker-outer--bg-yellow-scarf {
-  bottom: 18%;
-  height: 57%;
-  aspect-ratio: 145 / 363;
   z-index: 2;
 }
 
-.hero-walker-outer--bg-white-pack {
-  bottom: 17.5%;
-  height: 57%;
-  aspect-ratio: 150 / 359;
+.hero-walker-outer--bg-sweater {
+  bottom: 20%;
+  height: 53%;
+  aspect-ratio: 103 / 334;
+  z-index: 4;
+}
+
+.hero-walker-outer--bg-yellow-scarf {
+  bottom: 20.5%;
+  height: 55%;
+  aspect-ratio: 145 / 363;
   z-index: 1;
+}
+
+.hero-walker-outer--bg-white-pack {
+  bottom: 20.5%;
+  height: 55%;
+  aspect-ratio: 150 / 359;
+  z-index: 3;
 }
 
 .hero-walker-shadow {
@@ -468,12 +464,16 @@
   pointer-events: none;
 }
 
-/* Speaker-Attached Speech Bubble (inside outer wrapper, outside inner bob/flip) */
+/* Top-level Speech Bubble Overlay Layer */
+.hero-bubbles-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  pointer-events: none;
+}
+
 .hero-speech-bubble {
   position: absolute;
-  left: 50%;
-  bottom: calc(100% + 6px);
-  z-index: 9;
   width: max-content;
   max-width: 225px;
   background-color: #FFFDF8;
