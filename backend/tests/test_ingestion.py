@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from alembic import command
 from app.core.db import Base
 from app.domain.extraction_review.models import ExtractionReview
+from app.domain.profile_preparation.models import User
 from app.domain.scholarship_discovery.models import (
     Retrieval,
     RetrievalProcessingClaim,
@@ -23,6 +24,7 @@ from app.domain.scholarship_discovery.models import (
     VersionStatus,
 )
 from app.domain.scholarship_discovery.schemas import RetrievalIngestRequest, RetrievalStatus
+from app.domain.shared_enums import FreshnessStatus, ScholarshipStatus, UserRole
 from app.repositories.retrieval_repository import ClaimLostError, retrieval_repository
 from app.services.ingestion import (
     ExtractedProgrammeCandidate,
@@ -32,7 +34,7 @@ from app.services.ingestion import (
 )
 
 
-async def _seed_khazanah_source(async_db) -> None:
+async def _seed_khazanah_source(async_db, *, include_admin: bool = False) -> None:
     async with async_db() as db:
         db.add(
             Source(
@@ -47,6 +49,17 @@ async def _seed_khazanah_source(async_db) -> None:
                 is_active=True,
             )
         )
+        if include_admin:
+            db.add(
+                User(
+                    id="usr-admin-1",
+                    email="admin1@scholarpal.my",
+                    full_name="Admin One",
+                    role=UserRole.ADMINISTRATOR.value,
+                    is_active=True,
+                    is_verified=True,
+                )
+            )
         await db.commit()
 
 
@@ -74,7 +87,7 @@ async def test_completion_check_repeat_revision_and_new_cycle(async_db):
     2. Revised deadline for same intake -> same scholarship & cycle, version_number=2.
     3. New intake -> same scholarship, new application_cycle with version_number=1.
     """
-    await _seed_khazanah_source(async_db)
+    await _seed_khazanah_source(async_db, include_admin=True)
     detail_url = (
         "https://www.yayasankhazanah.com.my/scholarship-programmes/"
         "khazanah-global-scholarship-programme"
@@ -693,3 +706,198 @@ async def test_shared_page_requires_section_cycle_and_serializes_concurrent_vers
         assert sorted([v1, v2]) == [1, 2]
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_phase5_completion_check_timeout_preserves_approved_and_changed_page_creates_draft(
+    async_db,
+):
+    """
+    Phase 5 completion check:
+    1. Start with an approved scholarship.
+    2. Simulate a timeout -> preserves approved record/status and marks freshness uncertain.
+    3. Supply a changed deadline -> creates a draft while approved deadline remains student-facing.
+    """
+    await _seed_khazanah_source(async_db, include_admin=True)
+    detail_url = (
+        "https://www.yayasankhazanah.com.my/scholarship-programmes/"
+        "khazanah-global-scholarship-programme"
+    )
+    approved_deadline = datetime(2026, 3, 31, 23, 59, tzinfo=UTC)
+    changed_deadline = datetime(2026, 4, 30, 23, 59, tzinfo=UTC)
+
+    async with async_db() as db:
+        ret_initial = await ingestion_service.record_retrieval(
+            db,
+            RetrievalIngestRequest(
+                source_id="src-yayasan-khazanah",
+                url=detail_url,
+                status=RetrievalStatus.SUCCESS,
+                http_status_code=200,
+                cleaned_snapshot="# Khazanah Global\n\n2026 intake. Deadline: 31 March 2026.",
+                retrieved_at=datetime(2026, 12, 1, 2, 0, tzinfo=UTC),
+            ),
+        )
+        res_initial = await ingestion_service.process_retrieval(
+            db,
+            ret_initial.id,
+            programmes=[
+                ExtractedProgrammeCandidate(
+                    title="Khazanah Global Scholarship Programme",
+                    provider="Yayasan Khazanah",
+                    official_portal_url=detail_url,
+                    programme_key="khazanah-global-scholarship-programme",
+                    application_cycle="2026",
+                    deadline=approved_deadline,
+                )
+            ],
+        )
+        v1 = res_initial.created_versions[0]
+        v1.status = VersionStatus.APPROVED.value
+        v1.approved_by = "usr-admin-1"
+        v1.approved_at = datetime(2026, 12, 1, 3, 0, tzinfo=UTC)
+        await db.commit()
+        scholarship_id = v1.scholarship_id
+
+        # Simulate timeout retrieval failure (Rule 4)
+        await ingestion_service.record_retrieval(
+            db,
+            RetrievalIngestRequest(
+                source_id="src-yayasan-khazanah",
+                url=detail_url,
+                status=RetrievalStatus.FAILED,
+                error="TimeoutError: Request timed out after 15s",
+                retrieved_at=datetime(2026, 12, 2, 2, 0, tzinfo=UTC),
+            ),
+        )
+        sch_after_timeout = await db.get(Scholarship, scholarship_id)
+        assert sch_after_timeout is not None
+        assert sch_after_timeout.freshness == FreshnessStatus.UNCERTAIN.value
+        assert sch_after_timeout.status == ScholarshipStatus.OPEN.value
+        assert sch_after_timeout.deadline == approved_deadline.replace(tzinfo=None)
+
+        # Supply page with a changed deadline
+        ret_changed = await ingestion_service.record_retrieval(
+            db,
+            RetrievalIngestRequest(
+                source_id="src-yayasan-khazanah",
+                url=detail_url,
+                status=RetrievalStatus.SUCCESS,
+                http_status_code=200,
+                cleaned_snapshot="# Khazanah Global\n\n2026 intake. Deadline: 30 April 2026.",
+                retrieved_at=datetime(2026, 12, 3, 2, 0, tzinfo=UTC),
+            ),
+        )
+        res_changed = await ingestion_service.process_retrieval(
+            db,
+            ret_changed.id,
+            programmes=[
+                ExtractedProgrammeCandidate(
+                    title="Khazanah Global Scholarship Programme",
+                    provider="Yayasan Khazanah",
+                    official_portal_url=detail_url,
+                    programme_key="khazanah-global-scholarship-programme",
+                    application_cycle="2026",
+                    deadline=changed_deadline,
+                )
+            ],
+        )
+        assert res_changed.claim_status == "processed"
+        assert len(res_changed.created_versions) == 1
+        draft_v2 = res_changed.created_versions[0]
+        assert draft_v2.version_number == 2
+        assert draft_v2.status == VersionStatus.DRAFT.value
+        assert draft_v2.deadline == changed_deadline.replace(tzinfo=None)
+
+        # Approved version and student-facing deadline stay preserved; unapproved diff stays
+        # uncertain.
+        latest_approved = await retrieval_repository.get_latest_approved_version(db, scholarship_id)
+        assert latest_approved is not None
+        assert latest_approved.id == v1.id
+        assert latest_approved.deadline == approved_deadline.replace(tzinfo=None)
+
+        await db.refresh(sch_after_timeout)
+        assert sch_after_timeout.deadline == approved_deadline.replace(tzinfo=None)
+        assert sch_after_timeout.freshness == FreshnessStatus.UNCERTAIN.value
+
+
+@pytest.mark.asyncio
+async def test_phase5_matching_recovery_restores_freshness_and_whitespace_skips_draft(async_db):
+    await _seed_khazanah_source(async_db, include_admin=True)
+    detail_url = (
+        "https://www.yayasankhazanah.com.my/scholarship-programmes/"
+        "khazanah-watan-scholarship-programme"
+    )
+    t1 = datetime(2026, 12, 1, 2, 0, tzinfo=UTC)
+    t2 = datetime(2026, 12, 2, 2, 0, tzinfo=UTC)
+    t3 = datetime(2026, 12, 3, 2, 0, tzinfo=UTC)
+
+    async with async_db() as db:
+        ret1 = await ingestion_service.record_retrieval(
+            db,
+            RetrievalIngestRequest(
+                source_id="src-yayasan-khazanah",
+                url=detail_url,
+                status=RetrievalStatus.SUCCESS,
+                http_status_code=200,
+                cleaned_snapshot="# Khazanah Watan\n\n2027 intake.\nMinimum CGPA 3.50.",
+                retrieved_at=t1,
+            ),
+        )
+        res1 = await ingestion_service.process_retrieval(
+            db,
+            ret1.id,
+            programmes=[
+                ExtractedProgrammeCandidate(
+                    title="Khazanah Watan Scholarship Programme",
+                    provider="Yayasan Khazanah",
+                    official_portal_url=detail_url,
+                    programme_key="khazanah-watan-scholarship-programme",
+                    application_cycle="2027",
+                )
+            ],
+        )
+        approved_v1 = res1.created_versions[0]
+        approved_v1.status = VersionStatus.APPROVED.value
+        approved_v1.approved_by = "usr-admin-1"
+        approved_v1.approved_at = t1
+        await db.commit()
+        scholarship_id = approved_v1.scholarship_id
+
+        # Simulate lost page structure (empty/menu-only snapshot treated as failed)
+        await ingestion_service.record_retrieval(
+            db,
+            RetrievalIngestRequest(
+                source_id="src-yayasan-khazanah",
+                url=detail_url,
+                status=RetrievalStatus.SUCCESS,
+                http_status_code=200,
+                cleaned_snapshot="   \n\t ",
+                retrieved_at=t2,
+            ),
+        )
+        sch = await db.get(Scholarship, scholarship_id)
+        assert sch is not None
+        assert sch.freshness == FreshnessStatus.UNCERTAIN.value
+
+        # Later crawl succeeds with whitespace-only differences matching approved content
+        ret3 = await ingestion_service.record_retrieval(
+            db,
+            RetrievalIngestRequest(
+                source_id="src-yayasan-khazanah",
+                url=detail_url,
+                status=RetrievalStatus.SUCCESS,
+                http_status_code=200,
+                cleaned_snapshot=(
+                    "# Khazanah Watan  \r\n\r\n\r\n2027 intake.\r\nMinimum CGPA 3.50.  "
+                ),
+                retrieved_at=t3,
+            ),
+        )
+        res3 = await ingestion_service.process_retrieval(db, ret3.id)
+        assert res3.claim_status == "duplicate_skipped"
+        assert res3.created_versions == []
+
+        await db.refresh(sch)
+        assert sch.freshness == FreshnessStatus.FRESH.value
+        assert sch.last_verified_at == t3.replace(tzinfo=None)

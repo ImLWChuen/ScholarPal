@@ -337,12 +337,23 @@ async def _run_single_source_crawl(
             _in_flight_sources.discard(source_id)
 
 
-async def audit_freshness_job() -> None:
+async def audit_freshness_job(
+    *,
+    session_factory: async_sessionmaker[AsyncSession] = AsyncSessionLocal,
+) -> list[str]:
     """
     Periodic job: Scans active scholarships. If retrieval fails, marks freshness as 'uncertain'
     while keeping the existing record intact.
     """
     logger.info("Executing freshness audit job...")
+    async with session_factory() as db:
+        marked_ids = await retrieval_repository.audit_active_scholarships_freshness(db)
+    if marked_ids:
+        logger.warning(
+            f"Marked {len(marked_ids)} scholarship(s) as uncertain after failed retrieval: "
+            f"{', '.join(marked_ids)}"
+        )
+    return marked_ids
 
 
 async def trigger_crawler_sync_job(
