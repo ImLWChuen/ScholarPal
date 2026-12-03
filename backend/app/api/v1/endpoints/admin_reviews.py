@@ -1,0 +1,106 @@
+"""
+Administrator review and publication endpoints (Phase 7).
+Rule 3: Human administrators explicitly review and approve before public discovery.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import get_db, require_admin
+from app.domain.extraction_review.schemas import (
+    AdminReviewDecisionRequest,
+    AdminReviewDecisionResponse,
+    AdminReviewDetail,
+    AdminReviewQueueItem,
+)
+from app.domain.profile_preparation.models import User
+from app.domain.shared_enums import VersionStatus
+from app.repositories.review_repository import (
+    ReviewNotFoundError,
+    StaleReviewDecisionError,
+    review_repository,
+)
+
+router = APIRouter()
+
+
+@router.get("", response_model=list[AdminReviewQueueItem])
+async def list_admin_reviews(
+    review_status: VersionStatus | None = Query(default=None, alias="status"),
+    provider: str | None = Query(default=None),
+    include_reviewed: bool = Query(default=False),
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=100, ge=1, le=200),
+    _admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """
+    List reviewable scholarship versions with title, provider, cycle, retrieval date,
+    and review status. Supports filtering by `?status=deferred` to revisit deferred items.
+    """
+    return await review_repository.list_review_queue(
+        db,
+        status=review_status,
+        provider=provider,
+        include_reviewed=include_reviewed,
+        skip=skip,
+        limit=limit,
+    )
+
+
+@router.get("/{version_id}", response_model=AdminReviewDetail)
+async def get_admin_review_detail(
+    version_id: str,
+    _admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """
+    Inspect the exact draft version, extracted requirements and required documents,
+    official portal URL, captured source snapshot, and teammate Jev evidence results.
+    """
+    try:
+        return await review_repository.get_review_detail(db, version_id)
+    except ReviewNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+
+
+@router.post("/{version_id}/decision", response_model=AdminReviewDecisionResponse)
+async def decide_admin_review(
+    version_id: str,
+    payload: AdminReviewDecisionRequest,
+    request: Request,
+    current_admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """
+    Record an auditable administrator decision (`approve`, `reject`, or `defer`).
+    Rejects stale or conflicting transitions with 409 Conflict.
+    """
+    client_ip = request.client.host if request.client else None
+    try:
+        return await review_repository.apply_decision(
+            db,
+            version_id=version_id,
+            admin_id=current_admin.id,
+            decision=payload.decision,
+            notes=payload.notes,
+            expected_status=payload.expected_status,
+            ip_address=client_ip,
+        )
+    except ReviewNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    except StaleReviewDecisionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc

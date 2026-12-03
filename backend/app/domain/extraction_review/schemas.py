@@ -6,13 +6,60 @@ Non-negotiable rule 3: Jev results assist the administrator and never auto-publi
 
 from __future__ import annotations
 
-from datetime import datetime
+import re
+from datetime import UTC, date, datetime
 from enum import Enum
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.domain.shared_enums import EvidenceLabel
+from app.domain.common_validators import (
+    normalize_and_validate_study_level,
+    validate_cgpa_range,
+    validate_non_negative_income,
+)
+from app.domain.eligibility_impact.schemas import RequirementRead
+from app.domain.shared_enums import EvidenceLabel, FreshnessStatus, RetrievalStatus, VersionStatus
+
+_PLACEHOLDER_STRINGS = {"", "tbd", "unknown", "n/a", "na", "none", "unspecified", "null"}
+_NUMERIC_TYPES = {
+    "academic_cgpa",
+    "academic_spm",
+    "household_income",
+    "household_income_max",
+    "age_max",
+    "work_experience_years",
+}
+_SUBJECTIVE_TYPES = {"leadership_assessment", "subjective_requirement"}
+
+
+class RequirementOperator(str, Enum):
+    """Allowed deterministic requirement comparison operators."""
+
+    EQ = "eq"
+    GTE = "gte"
+    LTE = "lte"
+    IN = "in"
+    CONTAINS = "contains"
+
+
+class RequirementType(str, Enum):
+    """Supported requirement dimensions aligned with deterministic eligibility rules."""
+
+    ACADEMIC_CGPA = "academic_cgpa"
+    ACADEMIC_SPM = "academic_spm"
+    ACADEMIC_CGPA_OR_SPM = "academic_cgpa_or_spm"
+    HOUSEHOLD_INCOME = "household_income"
+    HOUSEHOLD_INCOME_MAX = "household_income_max"
+    NATIONALITY = "nationality"
+    STUDY_LEVEL = "study_level"
+    STATE_OF_ORIGIN = "state_of_origin"
+    FIELD_OF_STUDY = "field_of_study"
+    STEM_FIELD = "stem_field"
+    AGE_MAX = "age_max"
+    WORK_EXPERIENCE_YEARS = "work_experience_years"
+    LEADERSHIP_ASSESSMENT = "leadership_assessment"
+    SUBJECTIVE_REQUIREMENT = "subjective_requirement"
 
 
 class ReviewStatus(str, Enum):
@@ -118,3 +165,277 @@ class ExtractionReviewUpdate(BaseModel):
 
 class ExtractionReviewRead(ExtractionReviewBase):
     id: str
+
+
+# ---------------------------------------------------------------------------
+# Structured LLM Extraction Schemas (Phase 6)
+# ---------------------------------------------------------------------------
+def _strip_optional_text(val: Any) -> str | None:
+    if val is None:
+        return None
+    cleaned = " ".join(str(val).split()).strip()
+    if cleaned.lower() in _PLACEHOLDER_STRINGS:
+        return None
+    return cleaned
+
+
+class ExtractedCoverageDetails(BaseModel):
+    """Structured funding and tenure coverage extracted from source text."""
+
+    model_config = ConfigDict(extra="allow")
+
+    summary: str | None = None
+    tuition: str | None = None
+    monthly_allowance: float | None = Field(default=None, ge=0)
+    monthly_stipend: float | None = Field(default=None, ge=0)
+    currency: str | None = "MYR"
+    bond_years: int | None = Field(default=None, ge=0)
+    notes: str | None = None
+
+
+class ExtractedRequirement(BaseModel):
+    """Deterministic or subjective eligibility condition extracted for review."""
+
+    type: RequirementType
+    operator: RequirementOperator
+    value: Any
+    is_mandatory: bool = True
+    is_subjective: bool = False
+    source_excerpt: str | None = None
+
+    @model_validator(mode="after")
+    def validate_type_operator_and_value(self) -> ExtractedRequirement:
+        if self.value is None:
+            raise ValueError("Extracted requirement value cannot be null.")
+        if isinstance(self.value, str) and not self.value.strip():
+            raise ValueError("Extracted requirement string value cannot be empty.")
+
+        req_type = self.type.value
+        op = self.operator.value
+
+        if op == RequirementOperator.IN.value:
+            if not isinstance(self.value, list) or len(self.value) == 0:
+                raise ValueError("Operator 'in' requires a non-empty list of values.")
+
+        if req_type in _SUBJECTIVE_TYPES:
+            self.is_subjective = True
+            return self
+
+        if req_type in _NUMERIC_TYPES:
+            if op in {RequirementOperator.IN.value, RequirementOperator.CONTAINS.value}:
+                raise ValueError(f"Operator '{op}' is not valid for numeric type '{req_type}'.")
+            if isinstance(self.value, bool):
+                raise ValueError(f"Boolean value is not valid for numeric type '{req_type}'.")
+            if req_type == RequirementType.ACADEMIC_CGPA.value:
+                self.value = validate_cgpa_range(self.value)
+            elif req_type in {
+                RequirementType.HOUSEHOLD_INCOME.value,
+                RequirementType.HOUSEHOLD_INCOME_MAX.value,
+            }:
+                self.value = validate_non_negative_income(self.value)
+            else:
+                try:
+                    num_val = float(self.value)
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(
+                        f"Requirement '{req_type}' requires a numeric value, got '{self.value}'."
+                    ) from exc
+                if req_type == RequirementType.AGE_MAX.value and num_val <= 0:
+                    raise ValueError("Maximum age must be greater than 0.")
+                if num_val < 0:
+                    raise ValueError(f"Requirement '{req_type}' cannot be negative.")
+                self.value = int(num_val) if num_val.is_integer() else num_val
+            return self
+
+        if req_type == RequirementType.ACADEMIC_CGPA_OR_SPM.value:
+            if not isinstance(self.value, dict):
+                raise ValueError("Requirement 'academic_cgpa_or_spm' requires a dictionary value.")
+            if "cgpa" in self.value and self.value["cgpa"] is not None:
+                self.value["cgpa"] = validate_cgpa_range(self.value["cgpa"])
+            if "spm_a_count" in self.value and self.value["spm_a_count"] is not None:
+                count = int(self.value["spm_a_count"])
+                if count < 0:
+                    raise ValueError("spm_a_count cannot be negative.")
+                self.value["spm_a_count"] = count
+            if not any(k in self.value for k in ("cgpa", "spm_a_count")):
+                raise ValueError(
+                    "academic_cgpa_or_spm must contain at least 'cgpa' or 'spm_a_count'."
+                )
+            return self
+
+        if req_type == RequirementType.STUDY_LEVEL.value:
+            items = self.value if isinstance(self.value, list) else [self.value]
+            if not items:
+                raise ValueError("study_level value cannot be empty.")
+            for item in items:
+                normalize_and_validate_study_level(item)
+            return self
+
+        return self
+
+
+class ExtractedAmbiguousCondition(BaseModel):
+    """Source requirement wording preserved for admin review when no clear threshold exists."""
+
+    source_excerpt: str = Field(..., min_length=1)
+    reason: str = Field(..., min_length=1)
+    suggested_type: str | None = None
+
+
+class ExtractedRequiredDocument(BaseModel):
+    """Required application document extracted from cleaned source text."""
+
+    name: str = Field(..., min_length=1, max_length=255)
+    description: str | None = None
+    is_mandatory: bool = True
+    format_instructions: str | None = None
+    source_excerpt: str | None = None
+
+
+class StructuredScholarshipExtraction(BaseModel):
+    """Validated structured scholarship extraction emitted by LLMClient."""
+
+    title: str = Field(..., min_length=1, max_length=255)
+    provider: str = Field(..., min_length=1, max_length=255)
+    programme_key: str | None = None
+    application_cycle: str | None = None
+    deadline: datetime | None = None
+    description: str | None = None
+    coverage: ExtractedCoverageDetails | None = None
+    requirements: list[ExtractedRequirement] = Field(default_factory=list)
+    ambiguous_conditions: list[ExtractedAmbiguousCondition] = Field(default_factory=list)
+    required_documents: list[ExtractedRequiredDocument] = Field(default_factory=list)
+
+    @field_validator("title", "provider", mode="before")
+    @classmethod
+    def require_non_blank_text(cls, val: Any) -> str:
+        cleaned = _strip_optional_text(val)
+        if not cleaned:
+            raise ValueError("Field must be a non-empty string.")
+        return cleaned
+
+    @field_validator("application_cycle", mode="before")
+    @classmethod
+    def normalize_cycle(cls, val: Any) -> str | None:
+        cleaned = _strip_optional_text(val)
+        if cleaned is None:
+            return None
+        return re.sub(r"\s*/\s*", "/", cleaned)
+
+    @field_validator("deadline", mode="before")
+    @classmethod
+    def parse_optional_deadline(cls, val: Any) -> datetime | None:
+        if val is None or isinstance(val, datetime):
+            if isinstance(val, datetime):
+                return val.replace(tzinfo=UTC) if val.tzinfo is None else val.astimezone(UTC)
+            return None
+        if isinstance(val, date):
+            return datetime(val.year, val.month, val.day, 23, 59, 59, tzinfo=UTC)
+        cleaned = _strip_optional_text(val)
+        if cleaned is None:
+            return None
+        try:
+            # Accept date-only YYYY-MM-DD as end of day UTC, or full ISO-8601 timestamp
+            if len(cleaned) == 10 and cleaned[4] == "-" and cleaned[7] == "-":
+                parsed_date = date.fromisoformat(cleaned)
+                return datetime(
+                    parsed_date.year, parsed_date.month, parsed_date.day, 23, 59, 59, tzinfo=UTC
+                )
+            parsed = datetime.fromisoformat(cleaned.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise ValueError(f"Invalid deadline format '{val}'. Expected ISO date.") from exc
+        return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+
+
+# ---------------------------------------------------------------------------
+# Administrator Review & Publication Schemas (Phase 7)
+# ---------------------------------------------------------------------------
+class AdminReviewDecision(str, Enum):
+    """Allowed administrator review actions on a candidate scholarship version."""
+
+    APPROVE = "approve"
+    REJECT = "reject"
+    DEFER = "defer"
+
+
+class AdminReviewAuditEntry(BaseModel):
+    """Immutable audit trail entry associated with a reviewed scholarship version."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    actor_id: str | None = None
+    action: str
+    entity_type: str
+    entity_id: str
+    changes: dict[str, Any] | None = None
+    ip_address: str | None = None
+    timestamp: datetime
+
+
+class AdminReviewQueueItem(BaseModel):
+    """Queue summary item returned by GET /api/v1/admin/reviews."""
+
+    id: str
+    version_id: str
+    scholarship_id: str
+    retrieval_id: str | None = None
+    version_number: int
+    title: str
+    provider: str
+    application_cycle: str
+    official_portal_url: str
+    deadline: datetime | None = None
+    review_status: VersionStatus
+    freshness: FreshnessStatus | str
+    retrieved_at: datetime | None = None
+    retrieval_status: RetrievalStatus | str | None = None
+    evidence_check_count: int = 0
+    latest_jev_verdict: EvidenceLabel | None = None
+    approved_by: str | None = None
+    approved_at: datetime | None = None
+    created_at: datetime
+
+
+class AdminReviewDetail(AdminReviewQueueItem):
+    """Detailed version, source snapshot, child criteria, and evidence payload."""
+
+    description: str | None = None
+    coverage_details: dict[str, Any] | None = None
+    raw_extracted_data: dict[str, Any] | None = None
+    retrieval_error: str | None = None
+    content_hash: str | None = None
+    cleaned_snapshot: str | None = None
+    requirements: list[RequirementRead] = Field(default_factory=list)
+    required_documents: list[RequiredDocumentRead] = Field(default_factory=list)
+    evidence_checks: list[EvidenceCheckRead] = Field(default_factory=list)
+    clarification_notes: list[str] = Field(default_factory=list)
+    audit_history: list[AdminReviewAuditEntry] = Field(default_factory=list)
+
+
+class AdminReviewDecisionRequest(BaseModel):
+    """Request payload for POST /api/v1/admin/reviews/{version_id}/decision."""
+
+    decision: AdminReviewDecision
+    notes: str | None = Field(default=None, max_length=2000)
+    expected_status: VersionStatus | None = None
+
+    @field_validator("notes", mode="before")
+    @classmethod
+    def clean_notes(cls, val: Any) -> str | None:
+        return _strip_optional_text(val)
+
+
+class AdminReviewDecisionResponse(BaseModel):
+    """Result returned after recording an auditable administrator review decision."""
+
+    version_id: str
+    scholarship_id: str
+    previous_status: VersionStatus
+    review_status: VersionStatus
+    decision: AdminReviewDecision
+    approved_by: str | None = None
+    approved_at: datetime | None = None
+    audit_log_id: str
+    decided_at: datetime
+    notes: str | None = None

@@ -1,0 +1,167 @@
+import { apiClient } from "./client";
+import { EvidenceLabel, FreshnessStatus, RetrievalStatus, VersionStatus } from "../types";
+
+export type AdminReviewDecision = "approve" | "reject" | "defer";
+
+export interface AdminReviewAuditEntryDto {
+  id: string;
+  actor_id: string | null;
+  action: string;
+  entity_type: string;
+  entity_id: string;
+  changes: Record<string, unknown> | null;
+  ip_address: string | null;
+  timestamp: string;
+}
+
+export interface AdminReviewRequirementDto {
+  id: string;
+  scholarship_version_id: string;
+  type: string;
+  operator: string;
+  value: unknown;
+  is_mandatory: boolean;
+  source_excerpt: string | null;
+  is_subjective: boolean;
+  created_at: string;
+}
+
+export interface AdminReviewDocumentDto {
+  id: string;
+  scholarship_version_id: string;
+  name: string;
+  description: string | null;
+  is_mandatory: boolean;
+  format_instructions: string | null;
+  created_at: string;
+}
+
+export interface AdminReviewEvidenceCheckDto {
+  id: string;
+  scholarship_version_id: string;
+  requirement_id: string | null;
+  retrieval_id: string | null;
+  jev_label: EvidenceLabel;
+  probabilities: Record<string, number>;
+  confidence: number;
+  evidence_excerpt: string | null;
+  admin_verdict: string | null;
+  admin_notes: string | null;
+  created_at: string;
+}
+
+export interface AdminReviewQueueItemDto {
+  id: string;
+  version_id: string;
+  scholarship_id: string;
+  retrieval_id: string | null;
+  version_number: number;
+  title: string;
+  provider: string;
+  application_cycle: string;
+  official_portal_url: string;
+  deadline: string | null;
+  review_status: VersionStatus;
+  freshness: FreshnessStatus | string;
+  retrieved_at: string | null;
+  retrieval_status: RetrievalStatus | string | null;
+  evidence_check_count: number;
+  latest_jev_verdict: EvidenceLabel | null;
+  approved_by: string | null;
+  approved_at: string | null;
+  created_at: string;
+}
+
+export interface AdminReviewDetailDto extends AdminReviewQueueItemDto {
+  description: string | null;
+  coverage_details: Record<string, unknown> | null;
+  raw_extracted_data: Record<string, unknown> | null;
+  retrieval_error: string | null;
+  content_hash: string | null;
+  cleaned_snapshot: string | null;
+  requirements: AdminReviewRequirementDto[];
+  required_documents: AdminReviewDocumentDto[];
+  evidence_checks: AdminReviewEvidenceCheckDto[];
+  clarification_notes: string[];
+  audit_history: AdminReviewAuditEntryDto[];
+}
+
+export interface AdminReviewDecisionRequestDto {
+  decision: AdminReviewDecision;
+  notes?: string | null;
+  expected_status?: VersionStatus | null;
+}
+
+export interface AdminReviewDecisionResponseDto {
+  version_id: string;
+  scholarship_id: string;
+  previous_status: VersionStatus;
+  review_status: VersionStatus;
+  decision: AdminReviewDecision;
+  approved_by: string | null;
+  approved_at: string | null;
+  audit_log_id: string;
+  decided_at: string;
+  notes: string | null;
+}
+
+export interface RetrievalHistoryItemDto {
+  id: string;
+  source_id: string;
+  url: string;
+  status: RetrievalStatus | string;
+  http_status_code: number | null;
+  error: string | null;
+  content_hash: string | null;
+  cleaned_snapshot: string | null;
+  retrieved_at: string;
+}
+
+export async function listAdminReviews(params?: {
+  status?: VersionStatus | "all";
+  provider?: string;
+}): Promise<AdminReviewQueueItemDto[]> {
+  const search = new URLSearchParams();
+  if (params?.status === "all") {
+    search.set("include_reviewed", "true");
+  } else if (params?.status) {
+    search.set("status", params.status);
+  }
+  if (params?.provider) {
+    search.set("provider", params.provider);
+  }
+  const qs = search.toString();
+  return apiClient<AdminReviewQueueItemDto[]>(
+    `/api/v1/admin/reviews${qs ? `?${qs}` : ""}`
+  );
+}
+
+export async function getAdminReviewDetail(
+  versionId: string
+): Promise<AdminReviewDetailDto> {
+  return apiClient<AdminReviewDetailDto>(
+    `/api/v1/admin/reviews/${encodeURIComponent(versionId)}`
+  );
+}
+
+export async function submitAdminReviewDecision(
+  versionId: string,
+  payload: AdminReviewDecisionRequestDto
+): Promise<AdminReviewDecisionResponseDto> {
+  return apiClient<AdminReviewDecisionResponseDto>(
+    `/api/v1/admin/reviews/${encodeURIComponent(versionId)}/decision`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export async function listRetrievalHistory(params?: {
+  limit?: number;
+}): Promise<RetrievalHistoryItemDto[]> {
+  const limit = params?.limit ?? 20;
+  return apiClient<RetrievalHistoryItemDto[]>(
+    `/api/v1/ingestion/retrievals?limit=${limit}`
+  );
+}

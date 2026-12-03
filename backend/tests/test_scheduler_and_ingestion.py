@@ -18,12 +18,14 @@ from app.domain.scholarship_discovery.models import (
     ScholarshipVersion,
     Source,
 )
-from app.domain.shared_enums import UserRole
+from app.domain.shared_enums import FreshnessStatus, ScholarshipStatus, UserRole
 from app.jobs.scheduler import (
     CrawlLaunchResult,
     _in_flight_sources,
+    audit_freshness_job,
     discover_registered_spiders,
     is_source_due,
+    stale_verification_cutoff,
     trigger_crawler_sync_job,
 )
 from app.services.ingestion import ingestion_service
@@ -576,3 +578,165 @@ async def test_scheduler_multi_source_handles_partial_exception(async_db):
     assert launched == ["src-ok-sibling"]
     assert "src-fail-exc" not in _in_flight_sources
     assert "src-ok-sibling" not in _in_flight_sources
+
+
+@pytest.mark.asyncio
+async def test_audit_freshness_job_marks_failed_scholarships_uncertain(async_db):
+    listing_url = "https://www.yayasankhazanah.com.my/scholarship-programmes"
+    url_a = f"{listing_url}/programme-a"
+    url_b = f"{listing_url}/programme-b"
+
+    async with async_db() as db:
+        db.add(
+            Source(
+                id="src-yayasan-khazanah",
+                name="Yayasan Khazanah",
+                base_url="https://www.yayasankhazanah.com.my",
+                config={
+                    "spider_name": "yayasan_khazanah",
+                    "listing_url": listing_url,
+                },
+                schedule="0 2 * * *",
+                is_active=True,
+                last_retrieved_at=None,
+            )
+        )
+        db.add_all(
+            [
+                Scholarship(
+                    id="sch-a",
+                    source_id="src-yayasan-khazanah",
+                    title="Programme A",
+                    provider="Yayasan Khazanah",
+                    programme_key="programme-a",
+                    official_portal_url=url_a,
+                    status=ScholarshipStatus.OPEN.value,
+                    freshness=FreshnessStatus.FRESH.value,
+                ),
+                Scholarship(
+                    id="sch-b",
+                    source_id="src-yayasan-khazanah",
+                    title="Programme B",
+                    provider="Yayasan Khazanah",
+                    programme_key="programme-b",
+                    official_portal_url=url_b,
+                    status=ScholarshipStatus.OPEN.value,
+                    freshness=FreshnessStatus.FRESH.value,
+                ),
+            ]
+        )
+        # Programme A latest retrieval failed; Programme B succeeded after an older fail.
+        db.add_all(
+            [
+                Retrieval(
+                    id="ret-list-fail",
+                    source_id="src-yayasan-khazanah",
+                    url=listing_url,
+                    status="failed",
+                    error="HTTP 503",
+                    retrieved_at=datetime(2026, 12, 1, 2, 0, tzinfo=UTC),
+                ),
+                Retrieval(
+                    id="ret-b-ok",
+                    source_id="src-yayasan-khazanah",
+                    url=url_b,
+                    status="success",
+                    http_status_code=200,
+                    retrieved_at=datetime(2026, 12, 2, 2, 0, tzinfo=UTC),
+                ),
+                Retrieval(
+                    id="ret-a-fail",
+                    source_id="src-yayasan-khazanah",
+                    url=url_a,
+                    status="failed",
+                    error="TimeoutError",
+                    retrieved_at=datetime(2026, 12, 3, 2, 0, tzinfo=UTC),
+                ),
+            ]
+        )
+        await db.commit()
+
+    marked = await audit_freshness_job(session_factory=async_db)
+    assert marked == ["sch-a"]
+
+    async with async_db() as db:
+        sch_a = await db.get(Scholarship, "sch-a")
+        sch_b = await db.get(Scholarship, "sch-b")
+        assert sch_a is not None and sch_b is not None
+        assert sch_a.freshness == FreshnessStatus.UNCERTAIN.value
+        assert sch_a.status == ScholarshipStatus.OPEN.value
+        assert sch_b.freshness == FreshnessStatus.FRESH.value
+
+
+@pytest.mark.asyncio
+async def test_audit_freshness_job_marks_overdue_scholarships_uncertain(async_db):
+    assert (
+        stale_verification_cutoff(
+            "invalid cron",
+            datetime(2026, 12, 3, 3, 0, tzinfo=UTC),
+        )
+        is None
+    )
+
+    listing_url = "https://www.yayasankhazanah.com.my/scholarship-programmes"
+    async with async_db() as db:
+        db.add(
+            Source(
+                id="src-yayasan-khazanah",
+                name="Yayasan Khazanah",
+                base_url="https://www.yayasankhazanah.com.my",
+                config={"spider_name": "yayasan_khazanah", "listing_url": listing_url},
+                schedule="0 2 * * *",
+                is_active=True,
+                last_retrieved_at=datetime(2026, 12, 2, 2, 5, tzinfo=UTC),
+            )
+        )
+        db.add_all(
+            [
+                Scholarship(
+                    id="sch-overdue",
+                    source_id="src-yayasan-khazanah",
+                    title="Overdue Programme",
+                    provider="Yayasan Khazanah",
+                    programme_key="overdue-programme",
+                    official_portal_url=f"{listing_url}/overdue",
+                    status=ScholarshipStatus.OPEN.value,
+                    freshness=FreshnessStatus.FRESH.value,
+                    last_verified_at=datetime(2026, 12, 1, 2, 0, tzinfo=UTC),
+                ),
+                Scholarship(
+                    id="sch-recent",
+                    source_id="src-yayasan-khazanah",
+                    title="Recent Programme",
+                    provider="Yayasan Khazanah",
+                    programme_key="recent-programme",
+                    official_portal_url=f"{listing_url}/recent",
+                    status=ScholarshipStatus.OPEN.value,
+                    freshness=FreshnessStatus.FRESH.value,
+                    last_verified_at=datetime(2026, 12, 2, 2, 5, tzinfo=UTC),
+                ),
+            ]
+        )
+        await db.commit()
+
+    # After 1 scheduled slot (Dec 2 10:00), neither has missed 2 runs yet
+    early_marked = await audit_freshness_job(
+        session_factory=async_db,
+        now=datetime(2026, 12, 2, 10, 0, tzinfo=UTC),
+    )
+    assert early_marked == []
+
+    # After Dec 3 02:00 passes without verification (Dec 3 03:00), Dec 1 record is overdue
+    overdue_marked = await audit_freshness_job(
+        session_factory=async_db,
+        now=datetime(2026, 12, 3, 3, 0, tzinfo=UTC),
+    )
+    assert overdue_marked == ["sch-overdue"]
+
+    async with async_db() as db:
+        sch_overdue = await db.get(Scholarship, "sch-overdue")
+        sch_recent = await db.get(Scholarship, "sch-recent")
+        assert sch_overdue is not None and sch_recent is not None
+        assert sch_overdue.freshness == FreshnessStatus.UNCERTAIN.value
+        assert sch_overdue.status == ScholarshipStatus.OPEN.value
+        assert sch_recent.freshness == FreshnessStatus.FRESH.value

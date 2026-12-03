@@ -1,0 +1,239 @@
+"""
+Structured information extraction service for Phase 6.
+Converts cleaned Retrieval snapshots into validated draft ScholarshipVersion,
+Requirement, and RequiredDocument records inside a single atomic transaction.
+"""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass, field
+from typing import Any
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.clients.llm.client import LLMClient
+from app.domain.eligibility_impact.models import Requirement
+from app.domain.extraction_review.models import ExtractionReview, RequiredDocument
+from app.domain.extraction_review.schemas import StructuredScholarshipExtraction
+from app.domain.scholarship_discovery.models import Retrieval, ScholarshipVersion
+from app.domain.scholarship_discovery.schemas import RetrievalStatus
+from app.repositories.retrieval_repository import RetrievalRepository, retrieval_repository
+from app.services.base import BaseService
+from app.services.ingestion import (
+    RetrievalNotFoundError,
+    _derive_programme_key_from_url,
+    extract_application_cycle,
+)
+
+
+@dataclass
+class ExtractionPipelineResult:
+    """Outcome summary from structured extraction on a cleaned retrieval snapshot."""
+
+    retrieval_id: str
+    status: str  # "draft_created" | "needs_clarification"
+    extracted: StructuredScholarshipExtraction
+    version: ScholarshipVersion | None = None
+    requirements: list[Requirement] = field(default_factory=list)
+    required_documents: list[RequiredDocument] = field(default_factory=list)
+    clarification: ExtractionReview | None = None
+
+
+class ExtractionReviewService(BaseService[RetrievalRepository]):
+    """Application service for LLM-based structured scholarship extraction and persistence."""
+
+    def __init__(
+        self,
+        repository: RetrievalRepository = retrieval_repository,
+        llm_client: LLMClient | None = None,
+    ) -> None:
+        super().__init__(repository=repository)
+        self.llm_client = llm_client or LLMClient()
+
+    def _build_clarification_record(
+        self,
+        *,
+        scholarship_id: str,
+        retrieval: Retrieval,
+        extracted: StructuredScholarshipExtraction,
+        reason: str,
+        admin_notes: str,
+        version_id: str | None = None,
+    ) -> ExtractionReview:
+        payload: dict[str, Any] = {
+            "retrieval_id": retrieval.id,
+            "source_id": retrieval.source_id,
+            "scholarship_version_id": version_id,
+            "title": extracted.title,
+            "provider": extracted.provider,
+            "application_cycle": extracted.application_cycle,
+            "ambiguous_conditions": [
+                cond.model_dump(mode="json") for cond in extracted.ambiguous_conditions
+            ],
+            "cleaned_snapshot": retrieval.cleaned_snapshot,
+            "clarification_reason": reason,
+            "raw_extracted_data": extracted.model_dump(mode="json"),
+        }
+        return ExtractionReview(
+            id=f"rev_{uuid.uuid4().hex[:12]}",
+            scholarship_id=scholarship_id,
+            source_url=retrieval.url,
+            extracted_data=payload,
+            review_status="needs_clarification",
+            admin_notes=admin_notes,
+        )
+
+    async def extract_from_retrieval(
+        self,
+        db: AsyncSession,
+        retrieval_id: str,
+        *,
+        llm_client: LLMClient | None = None,
+    ) -> ExtractionPipelineResult:
+        """
+        Run structured LLM extraction against a successful retrieval snapshot and
+        atomically persist the resulting draft version, requirements, and documents.
+
+        If the LLM fails or emits invalid schema output, no version or child records
+        are saved and the cleaned snapshot remains intact on Retrieval.
+        """
+        retrieval = await self.repository.get_by_id(db, retrieval_id)
+        if retrieval is None:
+            raise RetrievalNotFoundError(f"Retrieval '{retrieval_id}' does not exist.")
+        if retrieval.status != RetrievalStatus.SUCCESS.value:
+            raise ValueError(
+                f"Cannot extract retrieval '{retrieval_id}' with status '{retrieval.status}'."
+            )
+        if not retrieval.cleaned_snapshot or not retrieval.cleaned_snapshot.strip():
+            raise ValueError(f"Retrieval '{retrieval_id}' has no cleaned snapshot to extract.")
+
+        client = llm_client or self.llm_client
+        extracted = await client.extract_structured(
+            retrieval.cleaned_snapshot,
+            StructuredScholarshipExtraction,
+        )
+
+        source = await self.repository.get_source_by_id(db, retrieval.source_id)
+        provider = extracted.provider or (source.name if source else retrieval.source_id)
+        programme_key = extracted.programme_key or _derive_programme_key_from_url(retrieval.url)
+        cycle = extract_application_cycle(
+            retrieval.cleaned_snapshot,
+            explicit_cycle=extracted.application_cycle,
+        )
+
+        version: ScholarshipVersion | None = None
+        created_requirements: list[Requirement] = []
+        created_documents: list[RequiredDocument] = []
+        clarification: ExtractionReview | None = None
+
+        try:
+            scholarship = await self.repository.get_or_create_scholarship(
+                db,
+                source_id=retrieval.source_id,
+                title=extracted.title,
+                provider=provider,
+                programme_key=programme_key,
+                official_portal_url=retrieval.url,
+                deadline=extracted.deadline,
+                last_verified_at=retrieval.retrieved_at,
+            )
+
+            if cycle is None:
+                clarification = self._build_clarification_record(
+                    scholarship_id=scholarship.id,
+                    retrieval=retrieval,
+                    extracted=extracted,
+                    reason="application_cycle_missing",
+                    admin_notes="Extracted data did not clearly identify an application cycle.",
+                )
+                db.add(clarification)
+                await db.flush()
+                await db.commit()
+                await db.refresh(clarification)
+                return ExtractionPipelineResult(
+                    retrieval_id=retrieval.id,
+                    status="needs_clarification",
+                    extracted=extracted,
+                    clarification=clarification,
+                )
+
+            version = await self.repository.create_next_version(
+                db,
+                scholarship_id=scholarship.id,
+                retrieval_id=retrieval.id,
+                application_cycle=cycle,
+                title=extracted.title,
+                description=extracted.description,
+                coverage_details=(
+                    extracted.coverage.model_dump(mode="json") if extracted.coverage else None
+                ),
+                deadline=extracted.deadline,
+                raw_extracted_data=extracted.model_dump(mode="json"),
+            )
+
+            for req_item in extracted.requirements:
+                req = Requirement(
+                    id=f"req_{uuid.uuid4().hex[:12]}",
+                    scholarship_version_id=version.id,
+                    type=req_item.type.value,
+                    operator=req_item.operator.value,
+                    value=req_item.value,
+                    is_mandatory=req_item.is_mandatory,
+                    source_excerpt=req_item.source_excerpt,
+                    is_subjective=req_item.is_subjective,
+                )
+                db.add(req)
+                created_requirements.append(req)
+
+            for doc_item in extracted.required_documents:
+                doc = RequiredDocument(
+                    id=f"doc_{uuid.uuid4().hex[:12]}",
+                    scholarship_version_id=version.id,
+                    name=doc_item.name,
+                    description=doc_item.description,
+                    is_mandatory=doc_item.is_mandatory,
+                    format_instructions=doc_item.format_instructions,
+                )
+                db.add(doc)
+                created_documents.append(doc)
+
+            if extracted.ambiguous_conditions:
+                clarification = self._build_clarification_record(
+                    scholarship_id=scholarship.id,
+                    retrieval=retrieval,
+                    extracted=extracted,
+                    reason="ambiguous_requirement_thresholds",
+                    admin_notes=(
+                        "Ambiguous or subjective conditions preserved for administrator review."
+                    ),
+                    version_id=version.id,
+                )
+                db.add(clarification)
+
+            await db.flush()
+            await db.commit()
+
+            await db.refresh(version)
+            for req in created_requirements:
+                await db.refresh(req)
+            for doc in created_documents:
+                await db.refresh(doc)
+            if clarification is not None:
+                await db.refresh(clarification)
+        except Exception:
+            await db.rollback()
+            raise
+
+        return ExtractionPipelineResult(
+            retrieval_id=retrieval.id,
+            status="draft_created",
+            extracted=extracted,
+            version=version,
+            requirements=created_requirements,
+            required_documents=created_documents,
+            clarification=clarification,
+        )
+
+
+extraction_review_service = ExtractionReviewService()

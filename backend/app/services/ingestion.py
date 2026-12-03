@@ -231,15 +231,19 @@ class IngestionService(BaseService[RetrievalRepository]):
             retrieved_at=retrieved_at,
         )
         try:
-            return await self.repository.create(db, entry)
+            entry = await self.repository.create(db, entry)
         except IntegrityError:
             if not payload.idempotency_key:
                 raise
             await db.rollback()
             existing = await self.repository.get_by_id(db, retrieval_id)
-            if existing is not None:
-                return existing
-            raise
+            if existing is None:
+                raise
+            entry = existing
+
+        if entry.status == RetrievalStatus.FAILED.value:
+            await self.repository.mark_scholarships_uncertain(db, source, entry.url)
+        return entry
 
     async def ingest_and_process_retrieval(
         self,
@@ -322,6 +326,14 @@ class IngestionService(BaseService[RetrievalRepository]):
             stale_after_seconds=stale_after_seconds,
         )
         if not acquired or claim is None:
+            if claim is not None and claim.processed_at is not None:
+                await self.repository.refresh_verified_scholarships(
+                    db,
+                    source_id=retrieval.source_id,
+                    url=retrieval.url,
+                    content_hash=content_hash,
+                    verified_at=retrieval.retrieved_at,
+                )
             return ProcessRetrievalResult(
                 retrieval_id=retrieval.id,
                 claim_status="duplicate_skipped",
