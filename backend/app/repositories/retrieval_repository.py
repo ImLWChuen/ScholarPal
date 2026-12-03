@@ -1,0 +1,659 @@
+from __future__ import annotations
+
+import uuid
+from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.domain.scholarship_discovery.models import (
+    Retrieval,
+    RetrievalProcessingClaim,
+    Scholarship,
+    ScholarshipVersion,
+    Source,
+    VersionStatus,
+)
+from app.domain.shared_enums import FreshnessStatus, RetrievalStatus
+from app.repositories.base import BaseRepository, with_row_lock
+
+
+class ClaimLostError(RuntimeError):
+    """Raised when an active processing claim lease is lost or reclaimed before completion."""
+
+
+def _normalized_title_key(title: str | None) -> str:
+    if not title:
+        return ""
+    return " ".join(title.split()).casefold()
+
+
+def _to_utc(dt: datetime) -> datetime:
+    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+
+
+def _url_variants(url: str) -> tuple[str, ...]:
+    stripped = url.rstrip("/")
+    if not stripped:
+        return (url,)
+    return tuple(dict.fromkeys((url, stripped, f"{stripped}/")))
+
+
+def _source_entry_urls(source: Source) -> set[str]:
+    urls: set[str] = set()
+    for raw in (source.base_url, (source.config or {}).get("listing_url")):
+        if isinstance(raw, str) and raw.strip():
+            urls.update(_url_variants(raw.strip()))
+    return urls
+
+
+class RetrievalRepository(BaseRepository[Retrieval]):
+    """Repository for Source lookup, Retrieval history, processing claims, and versions."""
+
+    def __init__(self) -> None:
+        super().__init__(model=Retrieval)
+
+    async def get_source_by_id(self, db: AsyncSession, source_id: str) -> Source | None:
+        result = await db.execute(select(Source).where(Source.id == source_id))
+        return result.scalars().first()
+
+    async def get_active_sources(self, db: AsyncSession) -> list[Source]:
+        result = await db.execute(
+            select(Source).where(Source.is_active.is_(True)).order_by(Source.id.asc())
+        )
+        return list(result.scalars().all())
+
+    async def update_source_last_retrieved_at(
+        self, db: AsyncSession, source: Source, retrieved_at: datetime
+    ) -> Source:
+        source.last_retrieved_at = retrieved_at
+        await db.commit()
+        await db.refresh(source)
+        return source
+
+    async def list_history(
+        self,
+        db: AsyncSession,
+        *,
+        source_id: str | None = None,
+        status: str | None = None,
+        skip: int = 0,
+        limit: int = 100,
+    ) -> list[Retrieval]:
+        stmt = select(Retrieval)
+        if source_id is not None:
+            stmt = stmt.where(Retrieval.source_id == source_id)
+        if status is not None:
+            stmt = stmt.where(Retrieval.status == status)
+        stmt = (
+            stmt.order_by(Retrieval.retrieved_at.desc(), Retrieval.id.desc())
+            .offset(skip)
+            .limit(limit)
+        )
+        result = await db.execute(stmt)
+        return list(result.scalars().all())
+
+    async def try_acquire_claim(
+        self,
+        db: AsyncSession,
+        *,
+        source_id: str,
+        url: str,
+        content_hash: str,
+        stale_after_seconds: int = 300,
+    ) -> tuple[RetrievalProcessingClaim | None, bool]:
+        """
+        Atomically claim (source_id, url, content_hash) for processing.
+
+        Returns (claim, True) if acquired or reclaimed from an interrupted run;
+        returns (existing_claim, False) if already processed or actively held.
+        """
+        now = datetime.now(UTC)
+        new_claim = RetrievalProcessingClaim(
+            id=f"clm_{uuid.uuid4().hex[:12]}",
+            source_id=source_id,
+            url=url,
+            content_hash=content_hash,
+            claimed_at=now,
+            processed_at=None,
+        )
+        try:
+            async with db.begin_nested():
+                db.add(new_claim)
+                await db.flush()
+            await db.commit()
+            await db.refresh(new_claim)
+            return new_claim, True
+        except IntegrityError:
+            pass
+
+        existing_stmt = select(RetrievalProcessingClaim).where(
+            RetrievalProcessingClaim.source_id == source_id,
+            RetrievalProcessingClaim.url == url,
+            RetrievalProcessingClaim.content_hash == content_hash,
+        )
+        existing = (await db.execute(existing_stmt)).scalars().first()
+        if existing is None:
+            return None, False
+
+        if existing.processed_at is not None:
+            return existing, False
+
+        prev_claimed_at = existing.claimed_at
+        claimed_utc = _to_utc(prev_claimed_at)
+        is_stale = stale_after_seconds <= 0 or (now - claimed_utc) >= timedelta(
+            seconds=stale_after_seconds
+        )
+        if not is_stale:
+            return existing, False
+
+        reclaim_stmt = (
+            update(RetrievalProcessingClaim)
+            .where(
+                RetrievalProcessingClaim.id == existing.id,
+                RetrievalProcessingClaim.processed_at.is_(None),
+                RetrievalProcessingClaim.claimed_at == prev_claimed_at,
+            )
+            .values(claimed_at=now)
+        )
+        res = await db.execute(reclaim_stmt)
+        if res.rowcount == 1:
+            await db.commit()
+            await db.refresh(existing)
+            return existing, True
+        await db.rollback()
+        return existing, False
+
+    async def mark_claim_processed(
+        self,
+        db: AsyncSession,
+        claim_id: str,
+        *,
+        expected_claimed_at: datetime,
+        processed_at: datetime | None = None,
+    ) -> None:
+        now_processed = processed_at or datetime.now(UTC)
+        res = await db.execute(
+            update(RetrievalProcessingClaim)
+            .where(
+                RetrievalProcessingClaim.id == claim_id,
+                RetrievalProcessingClaim.processed_at.is_(None),
+                RetrievalProcessingClaim.claimed_at == expected_claimed_at,
+            )
+            .values(processed_at=now_processed)
+        )
+        if res.rowcount != 1:
+            raise ClaimLostError(
+                f"Processing claim '{claim_id}' was reclaimed or released before commit."
+            )
+
+    async def release_unfinished_claim(
+        self,
+        db: AsyncSession,
+        claim_id: str,
+        *,
+        expected_claimed_at: datetime,
+    ) -> None:
+        """Delete an unfinished claim only if our claim generation still owns it."""
+        await db.execute(
+            delete(RetrievalProcessingClaim).where(
+                RetrievalProcessingClaim.id == claim_id,
+                RetrievalProcessingClaim.processed_at.is_(None),
+                RetrievalProcessingClaim.claimed_at == expected_claimed_at,
+            )
+        )
+        await db.commit()
+
+    async def find_scholarship(
+        self,
+        db: AsyncSession,
+        *,
+        provider: str,
+        programme_key: str | None = None,
+        official_portal_url: str | None = None,
+        title: str | None = None,
+    ) -> Scholarship | None:
+        """
+        Match a Scholarship using stable provider + programme_key first,
+        then portal URL (only adopting a legacy unkeyed row when title also matches).
+        """
+        if programme_key:
+            stmt = select(Scholarship).where(
+                Scholarship.provider == provider,
+                Scholarship.programme_key == programme_key,
+            )
+            matched = (await db.execute(stmt)).scalars().first()
+            if matched is not None:
+                return matched
+
+            if official_portal_url and title:
+                legacy_stmt = select(Scholarship).where(
+                    Scholarship.provider == provider,
+                    Scholarship.official_portal_url == official_portal_url,
+                    Scholarship.programme_key.is_(None),
+                )
+                legacy_matches = list((await db.execute(legacy_stmt)).scalars().all())
+                candidate_title_key = _normalized_title_key(title)
+                if (
+                    len(legacy_matches) == 1
+                    and _normalized_title_key(legacy_matches[0].title) == candidate_title_key
+                ):
+                    legacy_matches[0].programme_key = programme_key
+                    return legacy_matches[0]
+            return None
+
+        if official_portal_url:
+            if title:
+                exact_stmt = select(Scholarship).where(
+                    Scholarship.provider == provider,
+                    Scholarship.official_portal_url == official_portal_url,
+                    Scholarship.title == title,
+                )
+                exact = (await db.execute(exact_stmt)).scalars().first()
+                if exact is not None:
+                    return exact
+
+            url_stmt = select(Scholarship).where(
+                Scholarship.provider == provider,
+                Scholarship.official_portal_url == official_portal_url,
+                Scholarship.programme_key.is_(None),
+            )
+            url_matches = list((await db.execute(url_stmt)).scalars().all())
+            if len(url_matches) == 1 and title is None:
+                return url_matches[0]
+
+        return None
+
+    async def get_or_create_scholarship(
+        self,
+        db: AsyncSession,
+        *,
+        source_id: str,
+        title: str,
+        provider: str,
+        programme_key: str | None,
+        official_portal_url: str,
+        deadline: datetime | None,
+        last_verified_at: datetime | None,
+    ) -> Scholarship:
+        """Atomically resolve or create a Scholarship record for (provider, programme_key)."""
+        existing = await self.find_scholarship(
+            db,
+            provider=provider,
+            programme_key=programme_key,
+            official_portal_url=official_portal_url,
+            title=title,
+        )
+        if existing is not None:
+            return existing
+
+        scholarship = Scholarship(
+            id=f"sch_{uuid.uuid4().hex[:12]}",
+            source_id=source_id,
+            title=title,
+            provider=provider,
+            programme_key=programme_key,
+            official_portal_url=official_portal_url,
+            deadline=deadline,
+            status="open",
+            freshness="fresh",
+            last_verified_at=last_verified_at,
+        )
+        try:
+            async with db.begin_nested():
+                db.add(scholarship)
+                await db.flush()
+            return scholarship
+        except IntegrityError:
+            matched = await self.find_scholarship(
+                db,
+                provider=provider,
+                programme_key=programme_key,
+                official_portal_url=official_portal_url,
+                title=title,
+            )
+            if matched is not None:
+                return matched
+            raise
+
+    async def get_next_version_number(
+        self,
+        db: AsyncSession,
+        *,
+        scholarship_id: str,
+        application_cycle: str,
+    ) -> int:
+        stmt = select(func.coalesce(func.max(ScholarshipVersion.version_number), 0)).where(
+            ScholarshipVersion.scholarship_id == scholarship_id,
+            ScholarshipVersion.application_cycle == application_cycle,
+        )
+        current_max = (await db.execute(stmt)).scalar_one()
+        return int(current_max) + 1
+
+    async def create_next_version(
+        self,
+        db: AsyncSession,
+        *,
+        scholarship_id: str,
+        retrieval_id: str,
+        application_cycle: str,
+        title: str,
+        description: str | None,
+        coverage_details: dict | None,
+        deadline: datetime | None,
+        raw_extracted_data: dict | None,
+        max_attempts: int = 5,
+    ) -> ScholarshipVersion:
+        """Allocate and persist the next cycle version number safely under concurrency."""
+        bind = db.get_bind()
+        if bind is not None and bind.dialect.name == "sqlite":
+            # Acquire SQLite's write lock before reading max(version_number) to avoid
+            # snapshot-upgrade deadlocks between concurrent writers.
+            await db.execute(
+                update(Scholarship)
+                .where(Scholarship.id == scholarship_id)
+                .values(freshness=Scholarship.freshness)
+            )
+        elif bind is not None:
+            await db.execute(
+                select(Scholarship.id).where(Scholarship.id == scholarship_id).with_for_update()
+            )
+
+        last_error: IntegrityError | None = None
+        for _ in range(max_attempts):
+            try:
+                async with db.begin_nested():
+                    next_version = await self.get_next_version_number(
+                        db,
+                        scholarship_id=scholarship_id,
+                        application_cycle=application_cycle,
+                    )
+                    version = ScholarshipVersion(
+                        id=f"ver_{uuid.uuid4().hex[:12]}",
+                        scholarship_id=scholarship_id,
+                        retrieval_id=retrieval_id,
+                        application_cycle=application_cycle,
+                        version_number=next_version,
+                        title=title,
+                        description=description,
+                        coverage_details=coverage_details,
+                        deadline=deadline,
+                        status=VersionStatus.DRAFT.value,
+                        raw_extracted_data=raw_extracted_data,
+                    )
+                    db.add(version)
+                    await db.flush()
+                    return version
+            except IntegrityError as exc:
+                last_error = exc
+        assert last_error is not None
+        raise last_error
+
+    async def get_latest_approved_version(
+        self,
+        db: AsyncSession,
+        scholarship_id: str,
+    ) -> ScholarshipVersion | None:
+        """Return the latest approved version representing student-facing values."""
+        stmt = (
+            select(ScholarshipVersion)
+            .where(
+                ScholarshipVersion.scholarship_id == scholarship_id,
+                ScholarshipVersion.status == VersionStatus.APPROVED.value,
+            )
+            .order_by(
+                ScholarshipVersion.approved_at.desc(),
+                ScholarshipVersion.created_at.desc(),
+                ScholarshipVersion.version_number.desc(),
+            )
+            .limit(1)
+        )
+        return (await db.execute(stmt)).scalars().first()
+
+    async def _get_latest_version(
+        self,
+        db: AsyncSession,
+        scholarship_id: str,
+    ) -> ScholarshipVersion | None:
+        stmt = (
+            select(ScholarshipVersion)
+            .where(ScholarshipVersion.scholarship_id == scholarship_id)
+            .order_by(
+                ScholarshipVersion.created_at.desc(), ScholarshipVersion.version_number.desc()
+            )
+            .limit(1)
+        )
+        return (await db.execute(stmt)).scalars().first()
+
+    async def get_scholarships_for_retrieval(
+        self,
+        db: AsyncSession,
+        source: Source,
+        url: str,
+        *,
+        lock_rows: bool = False,
+    ) -> list[Scholarship]:
+        """Return scholarships impacted by a retrieval attempt for source + url."""
+        stmt = select(Scholarship).where(Scholarship.source_id == source.id)
+        entry_urls = _source_entry_urls(source)
+        if not any(candidate in entry_urls for candidate in _url_variants(url)):
+            stmt = stmt.where(Scholarship.official_portal_url.in_(_url_variants(url)))
+        stmt = stmt.order_by(Scholarship.id.asc())
+        if lock_rows:
+            stmt = with_row_lock(stmt, db)
+        return list((await db.execute(stmt)).scalars().all())
+
+    async def mark_scholarships_uncertain(
+        self,
+        db: AsyncSession,
+        source: Source,
+        url: str,
+        *,
+        commit: bool = True,
+    ) -> list[str]:
+        """
+        Mark affected scholarships as uncertain without modifying open/closed status
+        or previously known scholarship details (Rule 4).
+        """
+        affected = await self.get_scholarships_for_retrieval(db, source, url, lock_rows=True)
+        marked_ids: list[str] = []
+        for scholarship in affected:
+            if scholarship.freshness != FreshnessStatus.UNCERTAIN.value:
+                scholarship.freshness = FreshnessStatus.UNCERTAIN.value
+                marked_ids.append(scholarship.id)
+        if commit and marked_ids:
+            await db.commit()
+        return marked_ids
+
+    async def has_newer_failed_retrieval(
+        self,
+        db: AsyncSession,
+        *,
+        scholarship: Scholarship,
+        verified_at: datetime,
+        reference_url: str | None = None,
+        entry_urls: set[str] | None = None,
+    ) -> bool:
+        """
+        Return True when the latest relevant retrieval for `scholarship` is a failure
+        strictly newer than `verified_at`.
+        """
+        if not scholarship.source_id:
+            return False
+        if entry_urls is None:
+            source = await self.get_source_by_id(db, scholarship.source_id)
+            entry_urls = _source_entry_urls(source) if source is not None else set()
+
+        relevant_urls = set(_url_variants(scholarship.official_portal_url)) | entry_urls
+        if reference_url:
+            relevant_urls.update(_url_variants(reference_url))
+        if not relevant_urls:
+            return False
+
+        verified_utc = _to_utc(verified_at)
+        latest_relevant_stmt = (
+            select(Retrieval)
+            .where(
+                Retrieval.source_id == scholarship.source_id,
+                Retrieval.url.in_(relevant_urls),
+            )
+            .order_by(Retrieval.retrieved_at.desc(), Retrieval.id.desc())
+            .limit(1)
+        )
+        latest_relevant = (await db.execute(latest_relevant_stmt)).scalars().first()
+        return bool(
+            latest_relevant is not None
+            and latest_relevant.status == RetrievalStatus.FAILED.value
+            and _to_utc(latest_relevant.retrieved_at) > verified_utc
+        )
+
+    async def refresh_verified_scholarships(
+        self,
+        db: AsyncSession,
+        *,
+        source_id: str,
+        url: str,
+        content_hash: str,
+        verified_at: datetime,
+    ) -> list[str]:
+        """
+        Return matching scholarships to 'fresh' only when a succeeding retrieval's
+        content hash matches the scholarship's active approved version (or latest
+        known version if none is approved yet), provenance matches official portal
+        or reference retrieval URL, and no newer unresolved failure supersedes verified_at.
+        """
+        url_variants = _url_variants(url)
+        ref_url_subquery = (
+            select(ScholarshipVersion.scholarship_id)
+            .join(Retrieval, ScholarshipVersion.retrieval_id == Retrieval.id)
+            .where(Retrieval.url.in_(url_variants))
+        )
+        stmt = (
+            select(Scholarship)
+            .where(
+                Scholarship.source_id == source_id,
+                or_(
+                    Scholarship.official_portal_url.in_(url_variants),
+                    Scholarship.id.in_(ref_url_subquery),
+                ),
+            )
+            .order_by(Scholarship.id.asc())
+        )
+        stmt = with_row_lock(stmt, db)
+        candidates = list((await db.execute(stmt)).scalars().all())
+        source = await self.get_source_by_id(db, source_id)
+        entry_urls = _source_entry_urls(source) if source is not None else set()
+        verified_utc = _to_utc(verified_at)
+        refreshed_ids: list[str] = []
+
+        for scholarship in candidates:
+            reference_version = await self.get_latest_approved_version(db, scholarship.id)
+            if reference_version is None:
+                reference_version = await self._get_latest_version(db, scholarship.id)
+            if reference_version is None or not reference_version.retrieval_id:
+                continue
+
+            ref_retrieval = await self.get_by_id(db, reference_version.retrieval_id)
+            if ref_retrieval is None or ref_retrieval.content_hash != content_hash:
+                continue
+
+            portal_matches = (
+                scholarship.official_portal_url is not None
+                and scholarship.official_portal_url in url_variants
+            )
+            ref_matches = ref_retrieval.url in url_variants
+            if not (portal_matches or ref_matches):
+                continue
+
+            if scholarship.last_verified_at is not None and verified_utc < _to_utc(
+                scholarship.last_verified_at
+            ):
+                continue
+
+            if await self.has_newer_failed_retrieval(
+                db,
+                scholarship=scholarship,
+                verified_at=verified_utc,
+                reference_url=ref_retrieval.url,
+                entry_urls=entry_urls,
+            ):
+                continue
+
+            scholarship.freshness = FreshnessStatus.FRESH.value
+            scholarship.last_verified_at = verified_utc
+            refreshed_ids.append(scholarship.id)
+
+        if refreshed_ids:
+            await db.commit()
+        return refreshed_ids
+
+    async def audit_active_scholarships_freshness(
+        self,
+        db: AsyncSession,
+        *,
+        active_sources: Sequence[Source] | None = None,
+        stale_cutoffs: Mapping[str, datetime] | None = None,
+    ) -> list[str]:
+        """
+        Scan scholarships tied to active sources and mark any still labeled 'fresh'
+        as 'uncertain' when their most recent relevant retrieval failed or when their
+        last verification predates the missed-schedule cutoff.
+        """
+        sources = (
+            list(active_sources)
+            if active_sources is not None
+            else await self.get_active_sources(db)
+        )
+        if not sources:
+            return []
+        sources_by_id = {src.id: src for src in sources}
+
+        stmt = (
+            select(Scholarship)
+            .where(
+                Scholarship.source_id.in_(sources_by_id),
+                Scholarship.freshness != FreshnessStatus.UNCERTAIN.value,
+            )
+            .order_by(Scholarship.id.asc())
+        )
+        stmt = with_row_lock(stmt, db)
+        scholarships = list((await db.execute(stmt)).scalars().all())
+        marked_ids: list[str] = []
+
+        for scholarship in scholarships:
+            source = sources_by_id.get(scholarship.source_id or "")
+            if source is None:
+                continue
+
+            cutoff = (stale_cutoffs or {}).get(source.id)
+            if cutoff is not None and scholarship.last_verified_at is not None:
+                if _to_utc(scholarship.last_verified_at) < cutoff:
+                    scholarship.freshness = FreshnessStatus.UNCERTAIN.value
+                    marked_ids.append(scholarship.id)
+                    continue
+
+            relevant_urls = set(
+                _url_variants(scholarship.official_portal_url)
+            ) | _source_entry_urls(source)
+            latest_stmt = (
+                select(Retrieval)
+                .where(
+                    Retrieval.source_id == source.id,
+                    Retrieval.url.in_(relevant_urls),
+                )
+                .order_by(Retrieval.retrieved_at.desc(), Retrieval.id.desc())
+                .limit(1)
+            )
+            latest = (await db.execute(latest_stmt)).scalars().first()
+            if latest is not None and latest.status == RetrievalStatus.FAILED.value:
+                scholarship.freshness = FreshnessStatus.UNCERTAIN.value
+                marked_ids.append(scholarship.id)
+
+        if marked_ids:
+            await db.commit()
+        return marked_ids
+
+
+retrieval_repository = RetrievalRepository()

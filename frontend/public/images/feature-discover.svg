@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 400" fill="none">
+  <rect width="640" height="400" fill="#FFF8EB"/>
+  <!-- Filter bar -->
+  <rect x="28" y="28" width="584" height="58" rx="14" fill="#FFFDF8" stroke="#DFD8CA" stroke-width="1.5"/>
+  <text x="48" y="62" font-family="Montserrat, 'Segoe UI', Arial, sans-serif" font-size="14" font-weight="600" fill="#5C574E">Study level:</text>
+  <rect x="148" y="40" width="154" height="34" rx="17" fill="#FDC408"/>
+  <text x="225" y="62" text-anchor="middle" font-family="Montserrat, 'Segoe UI', Arial, sans-serif" font-size="14" font-weight="700" fill="#0C0B08">Undergraduate</text>
+  <rect x="314" y="40" width="128" height="34" rx="17" fill="#E7E6E4"/>
+  <text x="378" y="62" text-anchor="middle" font-family="Montserrat, 'Segoe UI', Arial, sans-serif" font-size="14" font-weight="500" fill="#4E493F">Postgraduate</text>
+  <rect x="454" y="40" width="112" height="34" rx="17" fill="#E7E6E4"/>
+  <text x="510" y="62" text-anchor="middle" font-family="Montserrat, 'Segoe UI', Arial, sans-serif" font-size="14" font-weight="500" fill="#4E493F">All providers</text>
+
+  <!-- Scholarship Result Card -->
+  <rect x="28" y="106" width="584" height="262" rx="18" fill="#FFFDF8" stroke="#DFD8CA" stroke-width="1.5"/>
+  <text x="54" y="144" font-family="Montserrat, 'Segoe UI', Arial, sans-serif" font-size="13" font-weight="700" letter-spacing="0.5" fill="#6B5620">YAYASAN KHAZANAH</text>
+  <rect x="466" y="122" width="120" height="30" rx="15" fill="#E6F4EA"/>
+  <text x="526" y="142" text-anchor="middle" font-family="Montserrat, 'Segoe UI', Arial, sans-serif" font-size="13" font-weight="600" fill="#137333">Open · 2026</text>
+
+  <text x="54" y="186" font-family="Montserrat, 'Segoe UI', Arial, sans-serif" font-size="22" font-weight="700" fill="#0C0B08">Khazanah Global Scholarship</text>
+  <text x="54" y="218" font-family="Montserrat, 'Segoe UI', Arial, sans-serif" font-size="15" font-weight="500" fill="#4E493F">Full tuition, living allowance &amp; return airfare</text>
+
+  <line x1="54" y1="246" x2="586" y2="246" stroke="#EFEAE0" stroke-width="1.5"/>
+
+  <text x="54" y="280" font-family="Montserrat, 'Segoe UI', Arial, sans-serif" font-size="13" font-weight="600" fill="#6E685C">Study Level</text>
+  <text x="54" y="304" font-family="Montserrat, 'Segoe UI', Arial, sans-serif" font-size="15" font-weight="700" fill="#0C0B08">Undergraduate</text>
+
+  <text x="240" y="280" font-family="Montserrat, 'Segoe UI', Arial, sans-serif" font-size="13" font-weight="600" fill="#6E685C">Official Closing Date</text>
+  <rect x="240" y="288" width="166" height="32" rx="8" fill="#FFF3C4" stroke="#F2B800" stroke-width="1"/>
+  <text x="323" y="309" text-anchor="middle" font-family="Montserrat, 'Segoe UI', Arial, sans-serif" font-size="14" font-weight="700" fill="#0C0B08">31 Mar 2026 · MYT</text>
+
+  <rect x="458" y="282" width="128" height="40" rx="10" fill="#FDC408"/>
+  <text x="522" y="307" text-anchor="middle" font-family="Montserrat, 'Segoe UI', Arial, sans-serif" font-size="14" font-weight="700" fill="#0C0B08">View details</text>
+</svg>

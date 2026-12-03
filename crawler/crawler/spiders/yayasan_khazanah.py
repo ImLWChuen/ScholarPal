@@ -29,6 +29,7 @@ class YayasanKhazanahSpider(BaseScholarshipSpider):
 
     name = "yayasan_khazanah"
     provider_name = "Yayasan Khazanah"
+    default_source_id = "src-yayasan-khazanah"
     allowed_domains: ClassVar[list[str]] = [
         "www.yayasankhazanah.com.my",
         "yayasankhazanah.com.my",
@@ -80,7 +81,11 @@ class YayasanKhazanahSpider(BaseScholarshipSpider):
     def parse(self, response):
         """Discover programme detail URLs on the listing page and follow them."""
         for detail_url in self._extract_programme_urls(response):
-            yield response.follow(detail_url, callback=self.parse_programme)
+            yield response.follow(
+                detail_url,
+                callback=self.parse_programme,
+                errback=self.handle_request_error,
+            )
 
     def parse_programme(self, response):
         """Parse a Yayasan Khazanah programme detail page into RawScholarshipItem."""

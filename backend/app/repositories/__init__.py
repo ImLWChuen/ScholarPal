@@ -29,6 +29,10 @@ from app.repositories.profile_repository import (
     ProfileRepository,
     profile_repository,
 )
+from app.repositories.retrieval_repository import (
+    RetrievalRepository,
+    retrieval_repository,
+)
 from app.repositories.task_repository import (
     TaskRepository,
     task_repository,
@@ -43,6 +47,7 @@ __all__ = [
     "NotificationRepository",
     "OfferRepository",
     "ProfileRepository",
+    "RetrievalRepository",
     "ScopedRepository",
     "TaskRepository",
     "application_repository",
@@ -52,5 +57,6 @@ __all__ = [
     "notification_repository",
     "offer_repository",
     "profile_repository",
+    "retrieval_repository",
     "task_repository",
 ]

@@ -1,0 +1,611 @@
+"""Tests for Phase 6 structured scholarship extraction, validation, and atomic persistence."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from unittest.mock import patch
+
+import httpx
+import pytest
+from pydantic import ValidationError
+from sqlalchemy import select
+
+from app.clients.llm.client import LLMClient, LLMConfigurationError, LLMExtractionError
+from app.domain.eligibility_impact.models import Requirement
+from app.domain.extraction_review.models import ExtractionReview, RequiredDocument
+from app.domain.extraction_review.schemas import (
+    ExtractedRequirement,
+    StructuredScholarshipExtraction,
+)
+from app.domain.scholarship_discovery.models import (
+    Retrieval,
+    Scholarship,
+    ScholarshipVersion,
+    Source,
+    VersionStatus,
+)
+from app.domain.scholarship_discovery.schemas import RetrievalIngestRequest, RetrievalStatus
+from app.services.extraction_review import ExtractionReviewService, extraction_review_service
+from app.services.ingestion import ingestion_service
+
+
+async def _seed_source_and_retrieval(
+    async_db,
+    *,
+    retrieval_suffix: str,
+    snapshot: str,
+) -> Retrieval:
+    url = (
+        "https://www.yayasankhazanah.com.my/scholarship-programmes/"
+        f"khazanah-global-scholarship-{retrieval_suffix}"
+    )
+    async with async_db() as db:
+        source = await db.get(Source, "src-yayasan-khazanah")
+        if source is None:
+            db.add(
+                Source(
+                    id="src-yayasan-khazanah",
+                    name="Yayasan Khazanah",
+                    base_url="https://www.yayasankhazanah.com.my",
+                    config={"spider_name": "yayasan_khazanah"},
+                    schedule="0 2 * * *",
+                    is_active=True,
+                )
+            )
+            await db.commit()
+
+        return await ingestion_service.record_retrieval(
+            db,
+            RetrievalIngestRequest(
+                source_id="src-yayasan-khazanah",
+                url=url,
+                status=RetrievalStatus.SUCCESS,
+                http_status_code=200,
+                cleaned_snapshot=snapshot,
+                retrieved_at=datetime(2026, 12, 3, 2, 0, tzinfo=UTC),
+            ),
+        )
+
+
+def test_extraction_schema_validation_enforces_types_operators_dates_and_nulls():
+    valid = StructuredScholarshipExtraction(
+        title="Khazanah Global Scholarship Programme",
+        provider="Yayasan Khazanah",
+        application_cycle="2026 / 2027",
+        deadline="2026-04-30",
+        coverage={"tuition": "Full tuition", "monthly_allowance": 3000.0},
+        requirements=[
+            {
+                "type": "academic_cgpa",
+                "operator": "gte",
+                "value": 3.5,
+                "source_excerpt": "Minimum CGPA of 3.50.",
+            },
+            {
+                "type": "study_level",
+                "operator": "in",
+                "value": ["Pre-University", "Undergraduate"],
+                "source_excerpt": "Pre-university or undergraduate studies.",
+            },
+            {
+                "type": "leadership_assessment",
+                "operator": "eq",
+                "value": True,
+                "source_excerpt": "Strong leadership potential.",
+            },
+        ],
+        ambiguous_conditions=[
+            {
+                "source_excerpt": "Second Class Upper Division or equivalent",
+                "reason": "Degree classification without numeric CGPA threshold.",
+            }
+        ],
+        required_documents=[
+            {
+                "name": "Official Academic Transcript",
+                "format_instructions": "PDF under 5MB",
+            }
+        ],
+    )
+    assert valid.application_cycle == "2026/2027"
+    assert valid.deadline == datetime(2026, 4, 30, 23, 59, 59, tzinfo=UTC)
+    assert valid.requirements[0].value == 3.5
+    assert valid.requirements[2].is_subjective is True
+
+    # Rule 5: optional missing / placeholder fields stay None
+    missing_deadline = StructuredScholarshipExtraction(
+        title="Khazanah Watan Scholarship",
+        provider="Yayasan Khazanah",
+        application_cycle="TBD",
+        deadline=None,
+    )
+    assert missing_deadline.application_cycle is None
+    assert missing_deadline.deadline is None
+
+    # Disallowed operator rejected
+    with pytest.raises(ValidationError):
+        ExtractedRequirement(type="academic_cgpa", operator="approx", value=3.5)
+
+    # Out-of-range CGPA rejected
+    with pytest.raises(ValidationError):
+        ExtractedRequirement(type="academic_cgpa", operator="gte", value=4.5)
+
+    # Negative household income rejected
+    with pytest.raises(ValidationError):
+        ExtractedRequirement(type="household_income_max", operator="lte", value=-500)
+
+    # Boolean disguised as numeric CGPA rejected
+    with pytest.raises(ValidationError):
+        ExtractedRequirement(type="academic_cgpa", operator="gte", value=True)
+
+    # Unrecognized study level rejected
+    with pytest.raises(ValidationError):
+        ExtractedRequirement(type="study_level", operator="in", value=["UnknownLevel"])
+
+    # Invalid date format rejected
+    with pytest.raises(ValidationError):
+        StructuredScholarshipExtraction(
+            title="Test",
+            provider="Yayasan Khazanah",
+            deadline="next friday",
+        )
+
+
+@pytest.mark.asyncio
+async def test_llm_client_extract_structured_calls_api_and_rejects_invalid_output():
+    # Missing API key raises LLMConfigurationError
+    unconfigured = LLMClient(api_key="", model="gemini-1.5-pro")
+    with pytest.raises(LLMConfigurationError):
+        await unconfigured.extract_structured("Minimum CGPA 3.50", StructuredScholarshipExtraction)
+
+    captured_requests: list[dict[str, object]] = []
+    valid_payload = {
+        "title": "Khazanah Global Scholarship",
+        "provider": "Yayasan Khazanah",
+        "application_cycle": "2027",
+        "deadline": None,
+        "coverage": {"summary": "Full coverage"},
+        "requirements": [
+            {
+                "type": "academic_cgpa",
+                "operator": "gte",
+                "value": 3.5,
+                "source_excerpt": "Minimum CGPA of 3.50.",
+            }
+        ],
+        "ambiguous_conditions": [],
+        "required_documents": [{"name": "MyKad Copy", "is_mandatory": True}],
+    }
+
+    async def valid_handler(request: httpx.Request) -> httpx.Response:
+        captured_requests.append(
+            {
+                "url": str(request.url),
+                "api_key": request.headers.get("x-goog-api-key"),
+                "body": json.loads(request.content.decode("utf-8")),
+            }
+        )
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {"content": {"parts": [{"text": f"```json\n{json.dumps(valid_payload)}\n```"}]}}
+                ]
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(valid_handler)) as http_client:
+        client = LLMClient(
+            api_key="test-gemini-key",
+            model="gemini-1.5-pro",
+            base_url="https://llm.test/v1beta",
+            http_client=http_client,
+        )
+        parsed = await client.extract_structured(
+            "Khazanah Global 2027 intake. Minimum CGPA 3.50.",
+            StructuredScholarshipExtraction,
+        )
+
+    assert parsed.title == "Khazanah Global Scholarship"
+    assert parsed.deadline is None
+    assert parsed.requirements[0].value == 3.5
+    assert captured_requests[0]["url"] == (
+        "https://llm.test/v1beta/models/gemini-1.5-pro:generateContent"
+    )
+    assert captured_requests[0]["api_key"] == "test-gemini-key"
+    req_body = captured_requests[0]["body"]
+    assert isinstance(req_body, dict)
+    assert req_body["generationConfig"]["responseMimeType"] == "application/json"
+
+    # Malformed / schema-invalid LLM JSON raises LLMExtractionError
+    async def invalid_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "text": json.dumps(
+                                        {
+                                            "title": "Bad",
+                                            "provider": "Yayasan Khazanah",
+                                            "requirements": [
+                                                {
+                                                    "type": "academic_cgpa",
+                                                    "operator": "gte",
+                                                    "value": 4.9,
+                                                }
+                                            ],
+                                        }
+                                    )
+                                }
+                            ]
+                        }
+                    }
+                ]
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(invalid_handler)) as bad_client:
+        client = LLMClient(api_key="test-gemini-key", http_client=bad_client)
+        with pytest.raises(LLMExtractionError):
+            await client.extract_structured("Minimum CGPA 4.9", StructuredScholarshipExtraction)
+
+
+@pytest.mark.asyncio
+async def test_phase6_completion_check_valid_missing_deadline_and_invalid_responses(async_db):
+    """
+    Phase 6 completion check:
+    1. Valid page creates draft version + child requirements + documents + preserves ambiguous text.
+    2. Page missing deadline keeps deadline as null.
+    3. Invalid model response leaves zero partially saved version or child rows and keeps snapshot.
+    """
+    ret_valid = await _seed_source_and_retrieval(
+        async_db,
+        retrieval_suffix="valid",
+        snapshot=(
+            "# Khazanah Global Scholarship Programme\n\n"
+            "2027 intake closing date: 31 March 2027.\n"
+            "Eligibility: Malaysian citizen, minimum CGPA of 3.50, strong leadership skills.\n"
+            "Documents: Official transcript, MyKad copy."
+        ),
+    )
+    ret_missing_deadline = await _seed_source_and_retrieval(
+        async_db,
+        retrieval_suffix="no-deadline",
+        snapshot=(
+            "# Khazanah Watan Scholarship\n\n"
+            "2027 intake.\n"
+            "Eligibility: Malaysian citizen, minimum CGPA of 3.50."
+        ),
+    )
+    ret_invalid = await _seed_source_and_retrieval(
+        async_db,
+        retrieval_suffix="invalid",
+        snapshot="# Invalid Extraction Test\n\n2027 intake. Details coming soon.",
+    )
+
+    responses = {
+        ret_valid.cleaned_snapshot: {
+            "title": "Khazanah Global Scholarship Programme",
+            "provider": "Yayasan Khazanah",
+            "programme_key": "khazanah-global-valid",
+            "application_cycle": "2027",
+            "deadline": "2027-03-31T23:59:00Z",
+            "description": "Prestigious award for high-achieving Malaysians.",
+            "coverage": {"summary": "Full tuition and living allowance", "bond_years": 2},
+            "requirements": [
+                {
+                    "type": "academic_cgpa",
+                    "operator": "gte",
+                    "value": 3.5,
+                    "is_mandatory": True,
+                    "source_excerpt": "minimum CGPA of 3.50",
+                },
+                {
+                    "type": "nationality",
+                    "operator": "eq",
+                    "value": "Malaysian",
+                    "is_mandatory": True,
+                    "source_excerpt": "Malaysian citizen",
+                },
+            ],
+            "ambiguous_conditions": [
+                {
+                    "source_excerpt": "strong leadership skills",
+                    "reason": "Qualitative criterion cannot be converted to a numeric cutoff.",
+                    "suggested_type": "leadership_assessment",
+                }
+            ],
+            "required_documents": [
+                {
+                    "name": "Official academic transcript",
+                    "is_mandatory": True,
+                    "format_instructions": "PDF under 5MB",
+                },
+                {"name": "MyKad copy", "is_mandatory": True},
+            ],
+        },
+        ret_missing_deadline.cleaned_snapshot: {
+            "title": "Khazanah Watan Scholarship",
+            "provider": "Yayasan Khazanah",
+            "programme_key": "khazanah-watan-no-deadline",
+            "application_cycle": "2027",
+            "deadline": None,
+            "coverage": {"summary": "Full tuition"},
+            "requirements": [
+                {
+                    "type": "academic_cgpa",
+                    "operator": "gte",
+                    "value": 3.5,
+                    "source_excerpt": "minimum CGPA of 3.50",
+                }
+            ],
+            "ambiguous_conditions": [],
+            "required_documents": [],
+        },
+        ret_invalid.cleaned_snapshot: "{not valid json",
+    }
+
+    async def fake_gemini(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        prompt_text = body["contents"][0]["parts"][0]["text"]
+        raw = responses[prompt_text]
+        text_payload = raw if isinstance(raw, str) else json.dumps(raw)
+        return httpx.Response(
+            200,
+            json={"candidates": [{"content": {"parts": [{"text": text_payload}]}}]},
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fake_gemini)) as http_client:
+        llm = LLMClient(api_key="test-gemini-key", http_client=http_client)
+        service = ExtractionReviewService(llm_client=llm)
+
+        async with async_db() as db:
+            # 1. Valid page -> complete draft + child requirements/docs + preserved ambiguous review
+            res_valid = await service.extract_from_retrieval(db, ret_valid.id)
+            assert res_valid.status == "draft_created"
+            assert res_valid.version is not None
+            assert res_valid.version.status == VersionStatus.DRAFT.value
+            assert res_valid.version.retrieval_id == ret_valid.id
+            assert res_valid.version.deadline is not None
+            assert res_valid.version.deadline.replace(tzinfo=None) == datetime(2027, 3, 31, 23, 59)
+            assert len(res_valid.requirements) == 2
+            assert res_valid.requirements[0].type == "academic_cgpa"
+            assert res_valid.requirements[0].operator == "gte"
+            assert res_valid.requirements[0].value == 3.5
+            assert len(res_valid.required_documents) == 2
+            assert res_valid.clarification is not None
+            assert res_valid.clarification.review_status == "needs_clarification"
+
+            # 2. Missing deadline -> draft saved cleanly with deadline=None
+            res_no_dl = await service.extract_from_retrieval(db, ret_missing_deadline.id)
+            assert res_no_dl.status == "draft_created"
+            assert res_no_dl.version is not None
+            assert res_no_dl.version.deadline is None
+            assert len(res_no_dl.requirements) == 1
+
+            # 3. Invalid model response -> raises error, writes nothing, preserves snapshot
+            versions_before = len((await db.execute(select(ScholarshipVersion))).scalars().all())
+            reqs_before = len((await db.execute(select(Requirement))).scalars().all())
+            docs_before = len((await db.execute(select(RequiredDocument))).scalars().all())
+            scholarships_before = len((await db.execute(select(Scholarship))).scalars().all())
+
+            with pytest.raises(LLMExtractionError):
+                await service.extract_from_retrieval(db, ret_invalid.id)
+
+            assert len((await db.execute(select(ScholarshipVersion))).scalars().all()) == (
+                versions_before
+            )
+            assert len((await db.execute(select(Requirement))).scalars().all()) == reqs_before
+            assert len((await db.execute(select(RequiredDocument))).scalars().all()) == docs_before
+            assert len((await db.execute(select(Scholarship))).scalars().all()) == (
+                scholarships_before
+            )
+            preserved_ret = await db.get(Retrieval, ret_invalid.id)
+            assert preserved_ret is not None
+            assert preserved_ret.cleaned_snapshot == ret_invalid.cleaned_snapshot
+
+
+@pytest.mark.asyncio
+async def test_missing_cycle_routes_to_clarification_and_db_failure_rolls_back_atomically(async_db):
+    ret_no_cycle = await _seed_source_and_retrieval(
+        async_db,
+        retrieval_suffix="no-cycle",
+        snapshot="# Khazanah Global\n\nApplications open yearly in March. Minimum CGPA 3.50.",
+    )
+    ret_db_fail = await _seed_source_and_retrieval(
+        async_db,
+        retrieval_suffix="db-fail",
+        snapshot="# Khazanah Rollback Test\n\n2027 intake. Minimum CGPA 3.50.",
+    )
+
+    class _StaticLLM(LLMClient):
+        def __init__(self, mapping: dict[str, dict[str, object]]) -> None:
+            super().__init__(api_key="test-key")
+            self._mapping = mapping
+
+        async def extract_structured(self, raw_html_or_text: str, response_schema):
+            return response_schema.model_validate(self._mapping[raw_html_or_text])
+
+    static_llm = _StaticLLM(
+        {
+            ret_no_cycle.cleaned_snapshot: {
+                "title": "Khazanah Global Scholarship",
+                "provider": "Yayasan Khazanah",
+                "programme_key": "khazanah-global-no-cycle",
+                "application_cycle": None,
+                "requirements": [
+                    {"type": "academic_cgpa", "operator": "gte", "value": 3.5},
+                ],
+                "required_documents": [],
+            },
+            ret_db_fail.cleaned_snapshot: {
+                "title": "Khazanah Rollback Programme",
+                "provider": "Yayasan Khazanah",
+                "programme_key": "khazanah-rollback",
+                "application_cycle": "2027",
+                "requirements": [
+                    {"type": "academic_cgpa", "operator": "gte", "value": 3.5},
+                ],
+                "required_documents": [{"name": "Transcript"}],
+            },
+        }
+    )
+
+    async with async_db() as db:
+        # Missing application_cycle routes to clarification without creating a partial version
+        clarify_res = await extraction_review_service.extract_from_retrieval(
+            db, ret_no_cycle.id, llm_client=static_llm
+        )
+        assert clarify_res.status == "needs_clarification"
+        assert clarify_res.version is None
+        assert clarify_res.clarification is not None
+        assert (
+            clarify_res.clarification.extracted_data["clarification_reason"]
+            == "application_cycle_missing"
+        )
+
+        # Simulate DB failure during child persistence -> full rollback leaves zero partial rows
+        scholarships_before = len((await db.execute(select(Scholarship))).scalars().all())
+        versions_before = len((await db.execute(select(ScholarshipVersion))).scalars().all())
+        reqs_before = len((await db.execute(select(Requirement))).scalars().all())
+        docs_before = len((await db.execute(select(RequiredDocument))).scalars().all())
+
+        with (
+            patch(
+                "app.services.extraction_review.RequiredDocument",
+                side_effect=RuntimeError("Simulated DB failure"),
+            ),
+            pytest.raises(RuntimeError, match="Simulated DB failure"),
+        ):
+            await extraction_review_service.extract_from_retrieval(
+                db, ret_db_fail.id, llm_client=static_llm
+            )
+
+        assert len((await db.execute(select(Scholarship))).scalars().all()) == scholarships_before
+        assert (
+            len((await db.execute(select(ScholarshipVersion))).scalars().all()) == versions_before
+        )
+        assert len((await db.execute(select(Requirement))).scalars().all()) == reqs_before
+        assert len((await db.execute(select(RequiredDocument))).scalars().all()) == docs_before
+        assert (await db.execute(select(ExtractionReview))).scalars().all() != []
+
+
+@pytest.mark.asyncio
+async def test_pr22_schema_and_llm_client_validation_hardening():
+    async def list_envelope_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=["unexpected", "array"])
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(list_envelope_handler)
+    ) as list_http_client:
+        client = LLMClient(api_key="test-key", http_client=list_http_client)
+        with pytest.raises(LLMExtractionError, match="JSON object"):
+            await client.extract_structured("Source text", StructuredScholarshipExtraction)
+
+    # Reject dict coercion in text fields
+    with pytest.raises(ValidationError):
+        StructuredScholarshipExtraction.model_validate(
+            {
+                "title": {"bad": "object"},
+                "provider": "Yayasan Khazanah",
+            }
+        )
+
+    # Reject non-finite numbers and booleans
+    for bad_req in [
+        {"type": "academic_cgpa", "operator": "gte", "value": float("nan")},
+        {"type": "household_income_max", "operator": "lte", "value": float("inf")},
+        {"type": "age_max", "operator": "lte", "value": float("inf")},
+        {
+            "type": "academic_cgpa_or_spm",
+            "operator": "gte",
+            "value": {"cgpa": None, "spm_a_count": None},
+        },
+        {"type": "academic_cgpa_or_spm", "operator": "gte", "value": {"spm_a_count": True}},
+        {"type": "academic_cgpa_or_spm", "operator": "gte", "value": {"spm_a_count": 5.5}},
+        {"type": "study_level", "operator": "in", "value": ["undergraduate", ""]},
+    ]:
+        with pytest.raises(ValidationError):
+            ExtractedRequirement.model_validate(bad_req)
+
+    # Valid normalized outputs
+    normalized_study = ExtractedRequirement.model_validate(
+        {"type": "study_level", "operator": "in", "value": ["degree", "masters"]}
+    )
+    assert normalized_study.value == ["Undergraduate", "Postgraduate"]
+
+    normalized_or = ExtractedRequirement.model_validate(
+        {"type": "academic_cgpa_or_spm", "operator": "gte", "value": {"spm_a_count": "6"}}
+    )
+    assert normalized_or.value == {"spm_a_count": 6}
+
+
+@pytest.mark.asyncio
+async def test_pr22_extraction_cycle_conflict_canonical_key_and_releases_read_tx(async_db):
+    ret_open = await _seed_source_and_retrieval(
+        async_db,
+        retrieval_suffix="open-vs-model",
+        snapshot="# Khazanah Global\n\n2026 Intake Closed. 2027 Intake Open. Minimum CGPA 3.50.",
+    )
+    ret_closed = await _seed_source_and_retrieval(
+        async_db,
+        retrieval_suffix="closed-only",
+        snapshot="# Khazanah Closed Programme\n\n2026 Intake Closed. Minimum CGPA 3.50.",
+    )
+
+    tx_state_during_llm: list[bool] = []
+
+    class _CheckingLLM(LLMClient):
+        def __init__(self, db_session, mapping: dict[str, dict[str, object]]) -> None:
+            super().__init__(api_key="test-key")
+            self._db_session = db_session
+            self._mapping = mapping
+
+        async def extract_structured(self, raw_html_or_text: str, response_schema):
+            tx_state_during_llm.append(self._db_session.in_transaction())
+            return response_schema.model_validate(self._mapping[raw_html_or_text])
+
+    async with async_db() as db:
+        client = _CheckingLLM(
+            db,
+            {
+                ret_open.cleaned_snapshot: {
+                    "title": "Khazanah Global Scholarship",
+                    "provider": "Yayasan Khazanah",
+                    "programme_key": "hallucinated-llm-key",
+                    "application_cycle": "2026",
+                    "requirements": [{"type": "academic_cgpa", "operator": "gte", "value": 3.5}],
+                },
+                ret_closed.cleaned_snapshot: {
+                    "title": "Khazanah Closed Programme",
+                    "provider": "Yayasan Khazanah",
+                    "programme_key": "closed-prog",
+                    "application_cycle": "2026",
+                    "requirements": [],
+                },
+            },
+        )
+        res_open = await extraction_review_service.extract_from_retrieval(
+            db, ret_open.id, llm_client=client
+        )
+        assert tx_state_during_llm == [False]
+        assert res_open.status == "draft_created"
+        assert res_open.version is not None
+        assert res_open.version.application_cycle == "2027"
+        assert res_open.version.raw_extracted_data["programme_key"] == "hallucinated-llm-key"
+
+        sch = await db.get(Scholarship, res_open.version.scholarship_id)
+        assert sch is not None
+        assert sch.programme_key == "khazanah-global-scholarship-open-vs-model"
+
+        res_closed = await extraction_review_service.extract_from_retrieval(
+            db, ret_closed.id, llm_client=client
+        )
+        assert res_closed.status == "needs_clarification"
+        assert res_closed.version is None
+        assert res_closed.clarification is not None

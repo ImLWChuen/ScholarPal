@@ -2,10 +2,12 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
+from app.api.v1.endpoints.admin_reviews import router as admin_reviews_router
 from app.api.v1.endpoints.applications import router as applications_router
 from app.api.v1.endpoints.auth import router as auth_router
 from app.api.v1.endpoints.eligibility import router as eligibility_router
 from app.api.v1.endpoints.health import router as health_router
+from app.api.v1.endpoints.ingestion import router as ingestion_router
 from app.api.v1.endpoints.interviews import router as interviews_router
 from app.api.v1.endpoints.notifications import router as notifications_router
 from app.api.v1.endpoints.offers import router as offers_router
@@ -23,3 +25,5 @@ api_router.include_router(tasks_router, prefix="/tasks", tags=["Tasks"])
 api_router.include_router(interviews_router, prefix="/interviews", tags=["Interviews"])
 api_router.include_router(offers_router, prefix="/offers", tags=["Offers"])
 api_router.include_router(notifications_router, prefix="/notifications", tags=["Notifications"])
+api_router.include_router(ingestion_router, prefix="/ingestion", tags=["Ingestion"])
+api_router.include_router(admin_reviews_router, prefix="/admin/reviews", tags=["Admin Reviews"])

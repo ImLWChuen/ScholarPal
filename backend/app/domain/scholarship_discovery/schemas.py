@@ -64,10 +64,19 @@ class RetrievalBase(BaseModel):
     http_status_code: int | None = None
     error: str | None = None
     content_hash: str | None = Field(default=None, max_length=64)
+    cleaned_snapshot: str | None = None
 
 
 class RetrievalCreate(RetrievalBase):
     id: str | None = None
+
+
+class RetrievalIngestRequest(RetrievalBase):
+    retrieved_at: datetime | None = None
+    idempotency_key: str | None = Field(default=None, max_length=128)
+    title: str | None = None
+    programme_key: str | None = None
+    application_cycle: str | None = None
 
 
 class RetrievalRead(RetrievalBase):
@@ -101,6 +110,7 @@ class ScholarshipBase(BaseModel):
 
     title: str = Field(..., min_length=1)
     provider: str = Field(..., min_length=1)
+    programme_key: str | None = None
     official_portal_url: str
     deadline: datetime | None = None
     status: ScholarshipStatus = ScholarshipStatus.OPEN
@@ -116,6 +126,7 @@ class ScholarshipCreate(ScholarshipBase):
 class ScholarshipUpdate(BaseModel):
     title: str | None = None
     provider: str | None = None
+    programme_key: str | None = None
     official_portal_url: str | None = None
     deadline: datetime | None = None
     status: ScholarshipStatus | None = None

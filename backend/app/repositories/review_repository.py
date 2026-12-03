@@ -1,0 +1,633 @@
+"""
+Repository for administrator review queue, detailed version inspection,
+auditable lifecycle transitions, and student-facing published lookup (Phase 7).
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import select, text, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.domain.eligibility_impact.models import Requirement
+from app.domain.eligibility_impact.schemas import RequirementRead
+from app.domain.extraction_review.models import (
+    EvidenceCheck,
+    ExtractionReview,
+    RequiredDocument,
+)
+from app.domain.extraction_review.schemas import (
+    AdminReviewAuditEntry,
+    AdminReviewDecision,
+    AdminReviewDecisionResponse,
+    AdminReviewDetail,
+    AdminReviewQueueItem,
+    EvidenceCheckRead,
+    RequiredDocumentRead,
+)
+from app.domain.scholarship_discovery.models import (
+    Retrieval,
+    Scholarship,
+    ScholarshipVersion,
+    VersionStatus,
+)
+from app.domain.shared_enums import EvidenceLabel, FreshnessStatus, RetrievalStatus
+from app.repositories.audit_repository import audit_log_repository
+from app.repositories.base import BaseRepository, supports_row_locks, with_row_lock
+from app.repositories.retrieval_repository import _to_utc, retrieval_repository
+
+_DEFAULT_REVIEWABLE_STATUSES = (
+    VersionStatus.DRAFT.value,
+    VersionStatus.PENDING.value,
+    VersionStatus.DEFERRED.value,
+)
+_TERMINAL_STATUSES = {
+    VersionStatus.APPROVED.value,
+    VersionStatus.REJECTED.value,
+}
+_DECISION_TARGET_STATUS: dict[AdminReviewDecision, VersionStatus] = {
+    AdminReviewDecision.APPROVE: VersionStatus.APPROVED,
+    AdminReviewDecision.REJECT: VersionStatus.REJECTED,
+    AdminReviewDecision.DEFER: VersionStatus.DEFERRED,
+}
+
+
+class ReviewNotFoundError(LookupError):
+    """Raised when a candidate ScholarshipVersion does not exist."""
+
+
+class StaleReviewDecisionError(RuntimeError):
+    """Raised when a review decision conflicts with current version state or concurrent sign-off."""
+
+
+def _is_versionless_clarification(rev: ExtractionReview) -> bool:
+    return not (rev.extracted_data or {}).get("scholarship_version_id")
+
+
+def _matches_clarification_note(
+    rev: ExtractionReview,
+    version: ScholarshipVersion,
+) -> bool:
+    rev_ver_id = rev.extracted_data.get("scholarship_version_id")
+    if rev_ver_id is not None:
+        return rev_ver_id == version.id
+    rev_ret_id = rev.extracted_data.get("retrieval_id")
+    if rev_ret_id is not None:
+        return version.retrieval_id is not None and rev_ret_id == version.retrieval_id
+    return True
+
+
+def _parse_optional_iso_dt(raw: Any) -> datetime | None:
+    if isinstance(raw, datetime):
+        return _to_utc(raw)
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        return _to_utc(datetime.fromisoformat(raw.strip().replace("Z", "+00:00")))
+    except ValueError:
+        return None
+
+
+def _build_queue_item(
+    version: ScholarshipVersion,
+    scholarship: Scholarship,
+    retrieval: Retrieval | None,
+    evidence_checks: list[EvidenceCheck],
+) -> AdminReviewQueueItem:
+    latest_verdict: EvidenceLabel | None = None
+    if evidence_checks:
+        try:
+            latest_verdict = EvidenceLabel(evidence_checks[-1].jev_label)
+        except ValueError:
+            latest_verdict = None
+
+    return AdminReviewQueueItem(
+        id=version.id,
+        version_id=version.id,
+        clarification_id=None,
+        scholarship_id=scholarship.id,
+        retrieval_id=version.retrieval_id,
+        version_number=version.version_number,
+        title=version.title,
+        provider=scholarship.provider,
+        application_cycle=version.application_cycle,
+        official_portal_url=scholarship.official_portal_url,
+        deadline=version.deadline,
+        review_status=VersionStatus(version.status),
+        freshness=scholarship.freshness,
+        retrieved_at=retrieval.retrieved_at if retrieval else None,
+        retrieval_status=retrieval.status if retrieval else None,
+        evidence_check_count=len(evidence_checks),
+        latest_jev_verdict=latest_verdict,
+        approved_by=version.approved_by,
+        approved_at=version.approved_at,
+        created_at=version.created_at,
+    )
+
+
+def _build_clarification_queue_item(
+    rev: ExtractionReview,
+    scholarship: Scholarship,
+    retrieval: Retrieval | None,
+) -> AdminReviewQueueItem:
+    data = rev.extracted_data or {}
+    item_timestamp = (
+        retrieval.retrieved_at
+        if retrieval is not None
+        else (rev.reviewed_at or scholarship.created_at)
+    )
+    return AdminReviewQueueItem(
+        id=rev.id,
+        version_id=None,
+        clarification_id=rev.id,
+        scholarship_id=scholarship.id,
+        retrieval_id=data.get("retrieval_id"),
+        version_number=None,
+        title=str(data.get("title") or scholarship.title),
+        provider=str(data.get("provider") or scholarship.provider),
+        application_cycle=None,
+        official_portal_url=rev.source_url or scholarship.official_portal_url,
+        deadline=_parse_optional_iso_dt(data.get("deadline")) or scholarship.deadline,
+        review_status=rev.review_status,
+        freshness=scholarship.freshness,
+        retrieved_at=retrieval.retrieved_at if retrieval else None,
+        retrieval_status=retrieval.status if retrieval else None,
+        evidence_check_count=0,
+        latest_jev_verdict=None,
+        approved_by=rev.reviewed_by,
+        approved_at=rev.reviewed_at,
+        created_at=item_timestamp,
+    )
+
+
+class ReviewRepository(BaseRepository[ScholarshipVersion]):
+    """Repository managing ScholarshipVersion review queries and atomic publication decisions."""
+
+    def __init__(self) -> None:
+        super().__init__(model=ScholarshipVersion)
+
+    async def _list_version_queue_items(
+        self,
+        db: AsyncSession,
+        *,
+        status_filter: str | None,
+        provider_filter: str | None,
+        include_reviewed: bool,
+        fetch_window: int,
+    ) -> list[AdminReviewQueueItem]:
+        ver_stmt = (
+            select(ScholarshipVersion, Scholarship, Retrieval)
+            .join(Scholarship, ScholarshipVersion.scholarship_id == Scholarship.id)
+            .outerjoin(Retrieval, ScholarshipVersion.retrieval_id == Retrieval.id)
+        )
+        if status_filter is not None:
+            ver_stmt = ver_stmt.where(ScholarshipVersion.status == status_filter)
+        elif not include_reviewed:
+            ver_stmt = ver_stmt.where(ScholarshipVersion.status.in_(_DEFAULT_REVIEWABLE_STATUSES))
+
+        if provider_filter is not None:
+            ver_stmt = ver_stmt.where(Scholarship.provider == provider_filter)
+
+        ver_stmt = ver_stmt.order_by(
+            ScholarshipVersion.created_at.desc(), ScholarshipVersion.id.desc()
+        ).limit(fetch_window)
+        ver_rows = list((await db.execute(ver_stmt)).all())
+        if not ver_rows:
+            return []
+
+        version_ids = [ver.id for ver, _, _ in ver_rows]
+        ev_stmt = (
+            select(EvidenceCheck)
+            .where(EvidenceCheck.scholarship_version_id.in_(version_ids))
+            .order_by(EvidenceCheck.created_at.asc(), EvidenceCheck.id.asc())
+        )
+        ev_by_version: dict[str, list[EvidenceCheck]] = defaultdict(list)
+        for ev in (await db.execute(ev_stmt)).scalars().all():
+            ev_by_version[ev.scholarship_version_id].append(ev)
+
+        return [
+            _build_queue_item(ver, sch, ret, ev_by_version[ver.id]) for ver, sch, ret in ver_rows
+        ]
+
+    async def _list_clarification_queue_items(
+        self,
+        db: AsyncSession,
+        *,
+        status_filter: str | None,
+        provider_filter: str | None,
+        include_reviewed: bool,
+        fetch_window: int,
+    ) -> list[AdminReviewQueueItem]:
+        clar_stmt = (
+            select(ExtractionReview, Scholarship)
+            .join(Scholarship, ExtractionReview.scholarship_id == Scholarship.id)
+            .order_by(Scholarship.created_at.desc(), ExtractionReview.id.desc())
+        )
+        if status_filter == "needs_clarification" or not include_reviewed:
+            clar_stmt = clar_stmt.where(ExtractionReview.review_status == "needs_clarification")
+        if provider_filter is not None:
+            clar_stmt = clar_stmt.where(Scholarship.provider == provider_filter)
+
+        clar_rows = [
+            (rev, sch)
+            for rev, sch in (await db.execute(clar_stmt)).all()
+            if _is_versionless_clarification(rev)
+        ][:fetch_window]
+        if not clar_rows:
+            return []
+
+        ret_ids = {
+            str(rev.extracted_data["retrieval_id"])
+            for rev, _ in clar_rows
+            if (rev.extracted_data or {}).get("retrieval_id")
+        }
+        retrievals_by_id: dict[str, Retrieval] = {}
+        if ret_ids:
+            ret_stmt = select(Retrieval).where(Retrieval.id.in_(ret_ids))
+            for ret in (await db.execute(ret_stmt)).scalars().all():
+                retrievals_by_id[ret.id] = ret
+
+        items: list[AdminReviewQueueItem] = []
+        for rev, sch in clar_rows:
+            ret_id = (rev.extracted_data or {}).get("retrieval_id")
+            ret = retrievals_by_id.get(str(ret_id)) if ret_id else None
+            items.append(_build_clarification_queue_item(rev, sch, ret))
+        return items
+
+    async def list_review_queue(
+        self,
+        db: AsyncSession,
+        *,
+        status: VersionStatus | str | None = None,
+        provider: str | None = None,
+        include_reviewed: bool = False,
+        skip: int = 0,
+        limit: int = 100,
+    ) -> list[AdminReviewQueueItem]:
+        """
+        List reviewable ScholarshipVersion records and versionless missing-cycle
+        clarifications with programme, cycle, and retrieval metadata.
+        """
+        status_filter = status.value if isinstance(status, VersionStatus) else status
+        provider_filter = provider.strip() if provider and provider.strip() else None
+        fetch_window = skip + limit
+        queue_items: list[AdminReviewQueueItem] = []
+
+        if status_filter != "needs_clarification":
+            queue_items.extend(
+                await self._list_version_queue_items(
+                    db,
+                    status_filter=status_filter,
+                    provider_filter=provider_filter,
+                    include_reviewed=include_reviewed,
+                    fetch_window=fetch_window,
+                )
+            )
+        if status_filter in (None, "needs_clarification"):
+            queue_items.extend(
+                await self._list_clarification_queue_items(
+                    db,
+                    status_filter=status_filter,
+                    provider_filter=provider_filter,
+                    include_reviewed=include_reviewed,
+                    fetch_window=fetch_window,
+                )
+            )
+
+        queue_items.sort(key=lambda item: (_to_utc(item.created_at), item.id), reverse=True)
+        return queue_items[skip : skip + limit]
+
+    async def _get_clarification_detail(
+        self,
+        db: AsyncSession,
+        clarification_id: str,
+    ) -> AdminReviewDetail:
+        clar_row = (
+            await db.execute(
+                select(ExtractionReview, Scholarship)
+                .join(Scholarship, ExtractionReview.scholarship_id == Scholarship.id)
+                .where(ExtractionReview.id == clarification_id)
+            )
+        ).first()
+        if clar_row is None or not _is_versionless_clarification(clar_row[0]):
+            raise ReviewNotFoundError(f"Review item '{clarification_id}' does not exist.")
+
+        rev, scholarship = clar_row
+        data = rev.extracted_data or {}
+        ret_id = data.get("retrieval_id")
+        retrieval = await retrieval_repository.get_by_id(db, str(ret_id)) if ret_id else None
+        queue_item = _build_clarification_queue_item(rev, scholarship, retrieval)
+        raw_extracted = data.get("raw_extracted_data") or data
+        extracted_dict = raw_extracted if isinstance(raw_extracted, dict) else {}
+        return AdminReviewDetail(
+            **queue_item.model_dump(),
+            description=extracted_dict.get("description"),
+            coverage_details=extracted_dict.get("coverage"),
+            raw_extracted_data=extracted_dict or None,
+            retrieval_error=retrieval.error if retrieval else None,
+            content_hash=retrieval.content_hash if retrieval else None,
+            cleaned_snapshot=(
+                retrieval.cleaned_snapshot if retrieval else data.get("cleaned_snapshot")
+            ),
+            requirements=[],
+            required_documents=[],
+            evidence_checks=[],
+            clarification_notes=[rev.admin_notes] if rev.admin_notes else [],
+            audit_history=[],
+        )
+
+    async def get_review_detail(
+        self,
+        db: AsyncSession,
+        version_id: str,
+    ) -> AdminReviewDetail:
+        """
+        Fetch full draft specification (or versionless missing-cycle clarification),
+        captured retrieval snapshot, child requirements, documents, evidence checks,
+        and audit history within a consistent read snapshot.
+        """
+        if supports_row_locks(db) and not db.in_transaction():
+            await db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"))
+
+        stmt = (
+            select(ScholarshipVersion, Scholarship, Retrieval)
+            .join(Scholarship, ScholarshipVersion.scholarship_id == Scholarship.id)
+            .outerjoin(Retrieval, ScholarshipVersion.retrieval_id == Retrieval.id)
+            .where(ScholarshipVersion.id == version_id)
+        )
+        row = (await db.execute(stmt)).first()
+        if row is None:
+            return await self._get_clarification_detail(db, version_id)
+
+        version, scholarship, retrieval = row
+
+        reqs = list(
+            (
+                await db.execute(
+                    select(Requirement)
+                    .where(Requirement.scholarship_version_id == version_id)
+                    .order_by(Requirement.created_at.asc(), Requirement.id.asc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+        docs = list(
+            (
+                await db.execute(
+                    select(RequiredDocument)
+                    .where(RequiredDocument.scholarship_version_id == version_id)
+                    .order_by(RequiredDocument.created_at.asc(), RequiredDocument.id.asc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+        evidence_checks = list(
+            (
+                await db.execute(
+                    select(EvidenceCheck)
+                    .where(EvidenceCheck.scholarship_version_id == version_id)
+                    .order_by(EvidenceCheck.created_at.asc(), EvidenceCheck.id.asc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+        clarification_stmt = select(ExtractionReview).where(
+            ExtractionReview.scholarship_id == scholarship.id,
+            ExtractionReview.review_status == "needs_clarification",
+        )
+        clarification_notes = [
+            rev.admin_notes
+            for rev in (await db.execute(clarification_stmt)).scalars().all()
+            if rev.admin_notes and _matches_clarification_note(rev, version)
+        ]
+        audit_rows = await audit_log_repository.list_entity_events(
+            db,
+            entity_type="scholarship_version",
+            entity_id=version_id,
+        )
+
+        queue_item = _build_queue_item(version, scholarship, retrieval, evidence_checks)
+        return AdminReviewDetail(
+            **queue_item.model_dump(),
+            description=version.description,
+            coverage_details=version.coverage_details,
+            raw_extracted_data=version.raw_extracted_data,
+            retrieval_error=retrieval.error if retrieval else None,
+            content_hash=retrieval.content_hash if retrieval else None,
+            cleaned_snapshot=retrieval.cleaned_snapshot if retrieval else None,
+            requirements=[RequirementRead.model_validate(req) for req in reqs],
+            required_documents=[RequiredDocumentRead.model_validate(doc) for doc in docs],
+            evidence_checks=[EvidenceCheckRead.model_validate(ev) for ev in evidence_checks],
+            clarification_notes=clarification_notes,
+            audit_history=[AdminReviewAuditEntry.model_validate(entry) for entry in audit_rows],
+        )
+
+    async def apply_decision(
+        self,
+        db: AsyncSession,
+        *,
+        version_id: str,
+        admin_id: str,
+        decision: AdminReviewDecision,
+        notes: str | None = None,
+        expected_status: VersionStatus | None = None,
+        ip_address: str | None = None,
+    ) -> AdminReviewDecisionResponse:
+        """
+        Atomically transition a ScholarshipVersion (`approve`, `reject`, or `defer`)
+        and record an immutable AuditLog entry in the same transaction.
+        Prevents stale, superseded, or conflicting concurrent admin decisions via
+        row-level locking and conditional status updates.
+        """
+        decision_enum = AdminReviewDecision(decision)
+        try:
+            if not supports_row_locks(db):
+                # Acquire write lock upfront on SQLite to avoid snapshot-upgrade deadlocks
+                await db.execute(
+                    update(ScholarshipVersion)
+                    .where(ScholarshipVersion.id == version_id)
+                    .values(version_number=ScholarshipVersion.version_number)
+                )
+
+            ver_stmt = with_row_lock(
+                select(ScholarshipVersion).where(ScholarshipVersion.id == version_id),
+                db,
+            )
+            version = (await db.execute(ver_stmt)).scalars().first()
+            if version is None:
+                clarification = await db.get(ExtractionReview, version_id)
+                if clarification is not None and _is_versionless_clarification(clarification):
+                    raise StaleReviewDecisionError(
+                        "Missing-cycle clarification items require an application cycle "
+                        "version before review decision."
+                    )
+                raise ReviewNotFoundError(f"Scholarship version '{version_id}' does not exist.")
+
+            # Consistent lock order: ScholarshipVersion -> parent Scholarship, held through commit
+            scholarship_stmt = with_row_lock(
+                select(Scholarship).where(Scholarship.id == version.scholarship_id),
+                db,
+            )
+            scholarship = (await db.execute(scholarship_stmt)).scalars().first()
+
+            previous_status = version.status
+            if expected_status is not None and previous_status != expected_status.value:
+                raise StaleReviewDecisionError(
+                    f"Version '{version_id}' is currently '{previous_status}', "
+                    f"expected '{expected_status.value}'."
+                )
+            if previous_status in _TERMINAL_STATUSES:
+                raise StaleReviewDecisionError(
+                    f"Version '{version_id}' is already finalized as '{previous_status}'."
+                )
+
+            target_status = _DECISION_TARGET_STATUS[decision_enum]
+            if previous_status == target_status.value:
+                raise StaleReviewDecisionError(
+                    f"Version '{version_id}' is already '{target_status.value}'."
+                )
+
+            if target_status == VersionStatus.APPROVED:
+                newer_approved_stmt = (
+                    select(ScholarshipVersion.id)
+                    .where(
+                        ScholarshipVersion.scholarship_id == version.scholarship_id,
+                        ScholarshipVersion.application_cycle == version.application_cycle,
+                        ScholarshipVersion.version_number > version.version_number,
+                        ScholarshipVersion.status == VersionStatus.APPROVED.value,
+                    )
+                    .limit(1)
+                )
+                if (await db.execute(newer_approved_stmt)).scalars().first() is not None:
+                    raise StaleReviewDecisionError(
+                        f"Version '{version_id}' is superseded by a newer approved version "
+                        f"for cycle '{version.application_cycle}'."
+                    )
+
+            decided_at = datetime.now(UTC)
+            approved_by = admin_id if target_status == VersionStatus.APPROVED else None
+            approved_at = decided_at if target_status == VersionStatus.APPROVED else None
+
+            res = await db.execute(
+                update(ScholarshipVersion)
+                .where(
+                    ScholarshipVersion.id == version_id,
+                    ScholarshipVersion.status == previous_status,
+                )
+                .values(
+                    status=target_status.value,
+                    approved_by=approved_by,
+                    approved_at=approved_at,
+                )
+            )
+            if res.rowcount != 1:
+                raise StaleReviewDecisionError(
+                    f"Version '{version_id}' was concurrently modified by another review."
+                )
+
+            if target_status in _TERMINAL_STATUSES:
+                pending_clarifications = (
+                    await db.execute(
+                        select(ExtractionReview).where(
+                            ExtractionReview.scholarship_id == version.scholarship_id,
+                            ExtractionReview.review_status == "needs_clarification",
+                        )
+                    )
+                ).scalars()
+                for rev in pending_clarifications:
+                    if _matches_clarification_note(rev, version):
+                        rev.review_status = "reviewed"
+                        rev.reviewed_by = admin_id
+                        rev.reviewed_at = decided_at
+
+            if target_status == VersionStatus.APPROVED and scholarship is not None:
+                scholarship.title = version.title
+                scholarship.deadline = version.deadline
+                retrieval = (
+                    await retrieval_repository.get_by_id(db, version.retrieval_id)
+                    if version.retrieval_id
+                    else None
+                )
+                if (
+                    retrieval is not None
+                    and retrieval.status == RetrievalStatus.SUCCESS.value
+                    and not await retrieval_repository.has_newer_failed_retrieval(
+                        db,
+                        scholarship=scholarship,
+                        verified_at=retrieval.retrieved_at,
+                        reference_url=retrieval.url,
+                    )
+                ):
+                    verified_at_utc = _to_utc(retrieval.retrieved_at)
+                    if scholarship.last_verified_at is None or verified_at_utc >= _to_utc(
+                        scholarship.last_verified_at
+                    ):
+                        scholarship.freshness = FreshnessStatus.FRESH.value
+                        scholarship.last_verified_at = verified_at_utc
+
+            audit_entry = await audit_log_repository.record_event(
+                db,
+                actor_id=admin_id,
+                action=f"review_{decision_enum.value}",
+                entity_type="scholarship_version",
+                entity_id=version_id,
+                changes={
+                    "scholarship_id": version.scholarship_id,
+                    "application_cycle": version.application_cycle,
+                    "version_number": version.version_number,
+                    "decision": decision_enum.value,
+                    "previous_status": previous_status,
+                    "new_status": target_status.value,
+                    "notes": notes,
+                },
+                ip_address=ip_address,
+                timestamp=decided_at,
+                commit=False,
+            )
+            await db.flush()
+            response = AdminReviewDecisionResponse(
+                version_id=version_id,
+                scholarship_id=version.scholarship_id,
+                previous_status=VersionStatus(previous_status),
+                review_status=target_status,
+                decision=decision_enum,
+                approved_by=approved_by,
+                approved_at=approved_at,
+                audit_log_id=audit_entry.id,
+                decided_at=decided_at,
+                notes=notes,
+            )
+            await db.commit()
+            db.expire(version)
+            return response
+        except Exception:
+            await db.rollback()
+            raise
+
+    async def get_published_scholarship(
+        self,
+        db: AsyncSession,
+        scholarship_id: str,
+    ) -> tuple[Scholarship, ScholarshipVersion] | None:
+        """
+        Return the student-facing scholarship paired with its latest approved version.
+        Returns None when no version has been approved by an administrator (Rule 3).
+        """
+        scholarship = await db.get(Scholarship, scholarship_id)
+        if scholarship is None:
+            return None
+        approved_version = await retrieval_repository.get_latest_approved_version(
+            db, scholarship_id
+        )
+        if approved_version is None:
+            return None
+        return scholarship, approved_version
+
+
+review_repository = ReviewRepository()

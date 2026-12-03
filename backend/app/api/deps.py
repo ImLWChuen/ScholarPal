@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import hmac
 from collections.abc import AsyncGenerator
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, Header, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -102,6 +103,26 @@ async def require_admin(
             detail="Administrator role required",
         )
     return current_user
+
+
+async def require_ingestion_service(
+    x_ingestion_token: str | None = Header(default=None, alias="X-Ingestion-Token"),
+) -> None:
+    """
+    Service credential check for internal crawler -> backend ingestion calls.
+    Raises 401 when the X-Ingestion-Token header is missing or does not match
+    settings.INGESTION_API_KEY.
+    """
+    expected = settings.INGESTION_API_KEY
+    if (
+        not x_ingestion_token
+        or not expected
+        or not hmac.compare_digest(x_ingestion_token, expected)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or missing ingestion service token",
+        )
 
 
 async def get_current_student_id(
