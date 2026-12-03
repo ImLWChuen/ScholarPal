@@ -1,4 +1,4 @@
-export const HERO_LOOP_DURATION_S = 72.0;
+export const HERO_LOOP_DURATION_S = 54.0;
 
 export const HERO_EXCHANGES = [
   {

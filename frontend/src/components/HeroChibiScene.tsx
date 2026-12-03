@@ -68,7 +68,7 @@ function evalTrack(
   t: number,
   keys: Keyframe[],
   naturalDir: 1 | -1,
-  stepRate = 0.78,
+  stepRate = 0.95,
 ): WalkerFrame {
   for (let i = 0; i < keys.length - 1; i++) {
     const a = keys[i];
@@ -115,7 +115,7 @@ function evalTrack(
   };
 }
 
-/** Helper to generate a clean non-overlapping patrol track within [xMin, xMax] over 72s. */
+/** Helper to generate a clean non-overlapping patrol track within [xMin, xMax] over 54s. */
 function makePatrolKeys(
   xMin: number,
   xMax: number,
@@ -126,10 +126,11 @@ function makePatrolKeys(
   const b = startLeft ? xMax : xMin;
   const dir1: 1 | -1 = startLeft ? 1 : -1;
   const dir2: 1 | -1 = startLeft ? -1 : 1;
-  const t1 = 16 + phaseOffset;
-  const t2 = 24 + phaseOffset;
-  const t3 = 46 + phaseOffset;
-  const t4 = 55 + phaseOffset;
+  const off = phaseOffset * 0.75;
+  const t1 = 12 + off;
+  const t2 = 18 + off;
+  const t3 = 34.5 + off;
+  const t4 = 41 + off;
   return [
     { t: 0, x: a, faceWorld: dir1 },
     { t: t1, x: b, faceWorld: dir1 },
@@ -138,7 +139,7 @@ function makePatrolKeys(
     { t: t3, x: a, faceWorld: dir2 },
     { t: t4, x: a, faceWorld: dir2 },
     { t: t4 + 0.45, x: a, faceWorld: dir1 },
-    { t: 72, x: a, faceWorld: dir1 },
+    { t: 54, x: a, faceWorld: dir1 },
   ];
 }
 
@@ -176,30 +177,32 @@ interface BubbleWindow {
 }
 
 const BUBBLE_WINDOWS: BubbleWindow[] = [
-  // Stream A (left & center)
-  { start: 0.8, end: 5.6, speaker: HERO_EXCHANGES[0].speakerA, text: HERO_EXCHANGES[0].question },
-  { start: 6.1, end: 10.9, speaker: HERO_EXCHANGES[0].speakerB, text: HERO_EXCHANGES[0].reply },
-  { start: 13.0, end: 17.8, speaker: "denim", text: "Is this open to first-year students?" },
-  { start: 18.3, end: 23.1, speaker: "tote", text: "Yes, check the eligibility tab." },
-  { start: 25.0, end: 29.8, speaker: HERO_EXCHANGES[3].speakerA, text: HERO_EXCHANGES[3].question },
-  { start: 30.3, end: 35.1, speaker: HERO_EXCHANGES[3].speakerB, text: HERO_EXCHANGES[3].reply },
-  { start: 38.0, end: 42.8, speaker: HERO_EXCHANGES[4].speakerA, text: HERO_EXCHANGES[4].question },
-  { start: 43.3, end: 48.1, speaker: HERO_EXCHANGES[4].speakerB, text: HERO_EXCHANGES[4].reply },
-  { start: 51.0, end: 55.8, speaker: "trench", text: "Can I apply for two at once?" },
-  { start: 56.3, end: 61.1, speaker: "cardigan", text: "Let’s compare the bond terms." },
+  // Stream A (left & center — varied Malaysian scholarship discovery exchanges)
+  { start: 0.6, end: 4.4, speaker: HERO_EXCHANGES[0].speakerA, text: HERO_EXCHANGES[0].question },
+  { start: 4.8, end: 8.6, speaker: HERO_EXCHANGES[0].speakerB, text: HERO_EXCHANGES[0].reply },
+  { start: 9.8, end: 13.6, speaker: "denim", text: "Is this open to first-year students?" },
+  { start: 14.0, end: 17.8, speaker: "tote", text: "Yes, check the eligibility tab." },
+  { start: 19.2, end: 23.0, speaker: HERO_EXCHANGES[3].speakerA, text: HERO_EXCHANGES[3].question },
+  { start: 23.4, end: 27.2, speaker: HERO_EXCHANGES[3].speakerB, text: HERO_EXCHANGES[3].reply },
+  { start: 28.6, end: 32.4, speaker: HERO_EXCHANGES[4].speakerA, text: HERO_EXCHANGES[4].question },
+  { start: 32.8, end: 36.6, speaker: HERO_EXCHANGES[4].speakerB, text: HERO_EXCHANGES[4].reply },
+  { start: 38.0, end: 41.8, speaker: "trench", text: "Can I apply for two awards?" },
+  { start: 42.2, end: 46.0, speaker: "cardigan", text: "Check if the bond allows it." },
+  { start: 47.4, end: 51.2, speaker: "jacket", text: "Is MUET or IELTS required?" },
+  { start: 51.4, end: 53.8, speaker: "coat", text: "Band 4+ is listed here." },
 
-  // Stream B (right side, staggered so bubbles never overlap)
-  { start: 2.5, end: 7.3, speaker: HERO_EXCHANGES[1].speakerA, text: HERO_EXCHANGES[1].question },
-  { start: 7.8, end: 12.6, speaker: HERO_EXCHANGES[1].speakerB, text: HERO_EXCHANGES[1].reply },
-  { start: 15.5, end: 20.3, speaker: "plaid", text: "Do I need a referee letter?" },
-  { start: 20.8, end: 25.6, speaker: "vestTote", text: "One academic reference is required." },
-  { start: 28.0, end: 32.8, speaker: HERO_EXCHANGES[2].speakerA, text: HERO_EXCHANGES[2].question },
-  { start: 33.3, end: 38.1, speaker: HERO_EXCHANGES[2].speakerB, text: HERO_EXCHANGES[2].reply },
-  { start: 41.0, end: 45.8, speaker: "yellowCoat2", text: "When are interviews held?" },
-  { start: 46.3, end: 51.1, speaker: "bucket", text: "Usually two weeks after closing." },
-  { start: 54.0, end: 58.8, speaker: "tealTee", text: "Does it cover hostel fees?" },
-  { start: 59.3, end: 64.1, speaker: "skirtBag", text: "Allowance details are listed." },
-  { start: 65.0, end: 69.8, speaker: HERO_EXCHANGES[0].speakerA, text: HERO_EXCHANGES[0].question },
+  // Stream B (right side — staggered concurrent scholarship Q&As)
+  { start: 2.0, end: 5.8, speaker: HERO_EXCHANGES[1].speakerA, text: HERO_EXCHANGES[1].question },
+  { start: 6.2, end: 10.0, speaker: HERO_EXCHANGES[1].speakerB, text: HERO_EXCHANGES[1].reply },
+  { start: 11.4, end: 15.2, speaker: "plaid", text: "Do I need a referee letter?" },
+  { start: 15.6, end: 19.4, speaker: "vestTote", text: "One academic reference is needed." },
+  { start: 20.8, end: 24.6, speaker: HERO_EXCHANGES[2].speakerA, text: HERO_EXCHANGES[2].question },
+  { start: 25.0, end: 28.8, speaker: HERO_EXCHANGES[2].speakerB, text: HERO_EXCHANGES[2].reply },
+  { start: 30.2, end: 34.0, speaker: "yellowCoat2", text: "When are interviews held?" },
+  { start: 34.4, end: 38.2, speaker: "bucket", text: "Usually two weeks after closing." },
+  { start: 39.6, end: 43.4, speaker: "tealTee", text: "Does it cover hostel fees?" },
+  { start: 43.8, end: 47.6, speaker: "skirtBag", text: "Monthly allowance is included." },
+  { start: 49.0, end: 52.8, speaker: "headphones", text: "Are foundation students eligible?" },
 ];
 
 function sampleBubbles(t: number): BubbleFrame[] {
@@ -247,7 +250,7 @@ function sampleScene(t: number): SceneFrame {
   const poses = {} as Record<StudentId, WalkerFrame>;
   (Object.keys(TRACKS) as StudentId[]).forEach((id) => {
     const tr = TRACKS[id];
-    poses[id] = evalTrack(t, tr.keys, tr.natural, 0.78);
+    poses[id] = evalTrack(t, tr.keys, tr.natural, 0.95);
   });
   return {
     poses,
