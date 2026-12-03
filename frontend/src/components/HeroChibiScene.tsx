@@ -287,28 +287,28 @@ const STUDENT_LAYERS: Array<{
   bubbleBottomPct: number;
   mobileTrim?: boolean;
 }> = [
-  // Background 10
-  { id: "yellowScarf", src: "/sprites/student-yellow-scarf.svg", aspect: "145 / 363", row: "bg", z: 1,  bottomPct: 19, heightPct: 54, bubbleBottomPct: 75, mobileTrim: true },
-  { id: "trench",      src: "/sprites/student-trench.svg",       aspect: "159 / 420", row: "bg", z: 2,  bottomPct: 18, heightPct: 56, bubbleBottomPct: 76 },
-  { id: "walker",      src: "/sprites/student-walker.svg",       aspect: "227 / 383", row: "bg", z: 3,  bottomPct: 19, heightPct: 55, bubbleBottomPct: 76 },
-  { id: "skirtBag",    src: "/sprites/student-skirt-bag.svg",    aspect: "156 / 394", row: "bg", z: 4,  bottomPct: 18, heightPct: 55, bubbleBottomPct: 75, mobileTrim: true },
-  { id: "whitePack",   src: "/sprites/student-white-pack.svg",   aspect: "150 / 359", row: "bg", z: 5,  bottomPct: 19, heightPct: 54, bubbleBottomPct: 75 },
-  { id: "tealTee",     src: "/sprites/student-teal-tee.svg",     aspect: "160 / 421", row: "bg", z: 6,  bottomPct: 18, heightPct: 56, bubbleBottomPct: 76, mobileTrim: true },
-  { id: "sweater",     src: "/sprites/student-sweater.svg",      aspect: "103 / 334", row: "bg", z: 7,  bottomPct: 19, heightPct: 53, bubbleBottomPct: 74 },
-  { id: "yellowCoat2", src: "/sprites/student-yellow-coat2.svg", aspect: "146 / 387", row: "bg", z: 8,  bottomPct: 18, heightPct: 55, bubbleBottomPct: 75, mobileTrim: true },
-  { id: "vestTote",    src: "/sprites/student-vest-tote.svg",    aspect: "129 / 412", row: "bg", z: 9,  bottomPct: 19, heightPct: 55, bubbleBottomPct: 76 },
-  { id: "scarf",       src: "/sprites/student-scarf.svg",        aspect: "136 / 371", row: "bg", z: 10, bottomPct: 18, heightPct: 55, bubbleBottomPct: 75 },
-  // Foreground 10
-  { id: "jacket",      src: "/sprites/student-jacket.svg",       aspect: "111 / 376", row: "fg", z: 11, bottomPct: 6,  heightPct: 64, bubbleBottomPct: 72 },
-  { id: "denim",       src: "/sprites/student-denim.svg",        aspect: "151 / 422", row: "fg", z: 12, bottomPct: 5,  heightPct: 66, bubbleBottomPct: 73, mobileTrim: true },
-  { id: "coat",        src: "/sprites/student-coat.svg",         aspect: "135 / 371", row: "fg", z: 13, bottomPct: 6,  heightPct: 65, bubbleBottomPct: 73 },
-  { id: "tote",        src: "/sprites/student-tote.svg",         aspect: "133 / 391", row: "fg", z: 14, bottomPct: 5,  heightPct: 64, bubbleBottomPct: 72 },
-  { id: "backpack",    src: "/sprites/student-backpack.svg",     aspect: "157 / 361", row: "fg", z: 15, bottomPct: 6,  heightPct: 64, bubbleBottomPct: 72 },
-  { id: "cardigan",    src: "/sprites/student-cardigan.svg",     aspect: "156 / 395", row: "fg", z: 16, bottomPct: 5,  heightPct: 65, bubbleBottomPct: 72, mobileTrim: true },
-  { id: "navyHoodie",  src: "/sprites/student-navy-hoodie.svg",  aspect: "157 / 362", row: "fg", z: 17, bottomPct: 6,  heightPct: 64, bubbleBottomPct: 72 },
-  { id: "plaid",       src: "/sprites/student-plaid.svg",        aspect: "156 / 422", row: "fg", z: 18, bottomPct: 5,  heightPct: 66, bubbleBottomPct: 73 },
-  { id: "bucket",      src: "/sprites/student-bucket.svg",       aspect: "168 / 413", row: "fg", z: 19, bottomPct: 6,  heightPct: 64, bubbleBottomPct: 72, mobileTrim: true },
-  { id: "headphones",  src: "/sprites/student-headphones.svg",   aspect: "141 / 361", row: "fg", z: 20, bottomPct: 5,  heightPct: 65, bubbleBottomPct: 72 },
+  // Level 1: Background 10 (higher up, smaller -> heads sit at ~77-79%)
+  { id: "yellowScarf", src: "/sprites/student-yellow-scarf.svg", aspect: "145 / 363", row: "bg", z: 1,  bottomPct: 29, heightPct: 48, bubbleBottomPct: 79, mobileTrim: true },
+  { id: "trench",      src: "/sprites/student-trench.svg",       aspect: "159 / 420", row: "bg", z: 2,  bottomPct: 28, heightPct: 50, bubbleBottomPct: 80 },
+  { id: "walker",      src: "/sprites/student-walker.svg",       aspect: "227 / 383", row: "bg", z: 3,  bottomPct: 29, heightPct: 49, bubbleBottomPct: 80 },
+  { id: "skirtBag",    src: "/sprites/student-skirt-bag.svg",    aspect: "156 / 394", row: "bg", z: 4,  bottomPct: 28, heightPct: 49, bubbleBottomPct: 79, mobileTrim: true },
+  { id: "whitePack",   src: "/sprites/student-white-pack.svg",   aspect: "150 / 359", row: "bg", z: 5,  bottomPct: 29, heightPct: 48, bubbleBottomPct: 79 },
+  { id: "tealTee",     src: "/sprites/student-teal-tee.svg",     aspect: "160 / 421", row: "bg", z: 6,  bottomPct: 28, heightPct: 50, bubbleBottomPct: 80, mobileTrim: true },
+  { id: "sweater",     src: "/sprites/student-sweater.svg",      aspect: "103 / 334", row: "bg", z: 7,  bottomPct: 29, heightPct: 47, bubbleBottomPct: 78 },
+  { id: "yellowCoat2", src: "/sprites/student-yellow-coat2.svg", aspect: "146 / 387", row: "bg", z: 8,  bottomPct: 28, heightPct: 49, bubbleBottomPct: 79, mobileTrim: true },
+  { id: "vestTote",    src: "/sprites/student-vest-tote.svg",    aspect: "129 / 412", row: "bg", z: 9,  bottomPct: 29, heightPct: 49, bubbleBottomPct: 80 },
+  { id: "scarf",       src: "/sprites/student-scarf.svg",        aspect: "136 / 371", row: "bg", z: 10, bottomPct: 28, heightPct: 49, bubbleBottomPct: 79 },
+  // Level 2: Foreground 10 (lower down, larger -> heads sit at ~61-63%, clear separation from back row)
+  { id: "jacket",      src: "/sprites/student-jacket.svg",       aspect: "111 / 376", row: "fg", z: 11, bottomPct: 3,  heightPct: 58, bubbleBottomPct: 63 },
+  { id: "denim",       src: "/sprites/student-denim.svg",        aspect: "151 / 422", row: "fg", z: 12, bottomPct: 2.5, heightPct: 60, bubbleBottomPct: 64, mobileTrim: true },
+  { id: "coat",        src: "/sprites/student-coat.svg",         aspect: "135 / 371", row: "fg", z: 13, bottomPct: 3,  heightPct: 59, bubbleBottomPct: 64 },
+  { id: "tote",        src: "/sprites/student-tote.svg",         aspect: "133 / 391", row: "fg", z: 14, bottomPct: 2.5, heightPct: 58, bubbleBottomPct: 63 },
+  { id: "backpack",    src: "/sprites/student-backpack.svg",     aspect: "157 / 361", row: "fg", z: 15, bottomPct: 3,  heightPct: 58, bubbleBottomPct: 63 },
+  { id: "cardigan",    src: "/sprites/student-cardigan.svg",     aspect: "156 / 395", row: "fg", z: 16, bottomPct: 2.5, heightPct: 59, bubbleBottomPct: 63, mobileTrim: true },
+  { id: "navyHoodie",  src: "/sprites/student-navy-hoodie.svg",  aspect: "157 / 362", row: "fg", z: 17, bottomPct: 3,  heightPct: 58, bubbleBottomPct: 63 },
+  { id: "plaid",       src: "/sprites/student-plaid.svg",        aspect: "156 / 422", row: "fg", z: 18, bottomPct: 2.5, heightPct: 60, bubbleBottomPct: 64 },
+  { id: "bucket",      src: "/sprites/student-bucket.svg",       aspect: "168 / 413", row: "fg", z: 19, bottomPct: 3,  heightPct: 58, bubbleBottomPct: 63, mobileTrim: true },
+  { id: "headphones",  src: "/sprites/student-headphones.svg",   aspect: "141 / 361", row: "fg", z: 20, bottomPct: 2.5, heightPct: 59, bubbleBottomPct: 63 },
 ];
 
 export const HeroChibiScene: React.FC = () => {

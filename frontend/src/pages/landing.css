@@ -92,7 +92,7 @@
   outline-offset: 2px;
 }
 
-/* Hero: Centered editorial copy + full-width bottom animated promenade */
+/* Hero: Centered editorial copy (clean ivory) + warm gold gradient starting below CTA */
 .landing-hero {
   position: relative;
   overflow: hidden;
@@ -101,7 +101,7 @@
   flex-direction: column;
   align-items: center;
   gap: 1.5rem;
-  background: linear-gradient(180deg, #FFF8EB 0%, #FFF2D6 62%, #FCE9BE 100%);
+  background: linear-gradient(180deg, #FFF8EB 0%, #FFF8EB 52%, #FFF1D0 76%, #FCE7B2 100%);
 }
 
 .landing-hero-decals {
@@ -211,8 +211,8 @@
 .chibi-scene-card {
   position: relative;
   width: 100%;
-  height: clamp(275px, 27vw, 345px);
-  overflow: hidden;
+  height: clamp(315px, 30vw, 380px);
+  overflow: visible;
   background: transparent;
   isolation: isolate;
 }

@@ -47,9 +47,18 @@ export function LandingPage() {
         <main>
           {/* 1. Hero Section */}
           <section className="landing-hero" aria-labelledby="landing-heading">
-            {/* Subtle gradient + study/scholarship line-art decals spanning the whole hero until the white section */}
+            {/* Subtle decals masked out behind the centered hero copy */}
             <svg className="landing-hero-decals" width="100%" height="100%" aria-hidden="true">
               <defs>
+                <radialGradient id="spCopyClearGrad" cx="50%" cy="28%" r="42%" fx="50%" fy="28%">
+                  <stop offset="0%" stopColor="#000000" />
+                  <stop offset="62%" stopColor="#000000" />
+                  <stop offset="100%" stopColor="#ffffff" />
+                </radialGradient>
+                <mask id="spDecalsCopyMask">
+                  <rect width="100%" height="100%" fill="#ffffff" />
+                  <ellipse cx="50%" cy="26%" rx="38%" ry="28%" fill="url(#spCopyClearGrad)" />
+                </mask>
                 <pattern
                   id="spHeroDecalsPattern"
                   width="240"
@@ -111,7 +120,12 @@ export function LandingPage() {
                   </g>
                 </pattern>
               </defs>
-              <rect width="100%" height="100%" fill="url(#spHeroDecalsPattern)" />
+              <rect
+                width="100%"
+                height="100%"
+                fill="url(#spHeroDecalsPattern)"
+                mask="url(#spDecalsCopyMask)"
+              />
             </svg>
 
             <div className="landing-hero-copy">
