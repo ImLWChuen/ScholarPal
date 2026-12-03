@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Pause, Play } from "lucide-react";
 import { HERO_EXCHANGES, HERO_LOOP_DURATION_S } from "./heroSceneConfig";
 
@@ -37,6 +37,7 @@ interface WalkerFrame {
 }
 
 interface BubbleFrame {
+  key: string;
   speaker: StudentId;
   text: string;
   opacity: number;
@@ -44,9 +45,11 @@ interface BubbleFrame {
   risePx: number;
 }
 
-interface SceneFrame {
-  poses: Record<StudentId, WalkerFrame>;
-  bubbles: BubbleFrame[];
+interface ActiveBubbleMeta {
+  key: string;
+  speaker: StudentId;
+  text: string;
+  bottomPct: number;
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -115,7 +118,6 @@ function evalTrack(
   };
 }
 
-/** Helper to generate a clean non-overlapping patrol track within [xMin, xMax] over 54s. */
 function makePatrolKeys(
   xMin: number,
   xMax: number,
@@ -144,7 +146,7 @@ function makePatrolKeys(
 }
 
 const TRACKS: Record<StudentId, { natural: 1 | -1; keys: Keyframe[] }> = {
-  // 10 Foreground characters across 5%..95% (9% slots, staggered phases)
+  // 10 Foreground characters across 5%..95%
   jacket:      { natural: 1,  keys: makePatrolKeys(5, 11, true, 0) },
   denim:       { natural: 1,  keys: makePatrolKeys(14, 21, false, 2) },
   coat:        { natural: 1,  keys: makePatrolKeys(24, 31, true, 1) },
@@ -156,7 +158,7 @@ const TRACKS: Record<StudentId, { natural: 1 | -1; keys: Keyframe[] }> = {
   bucket:      { natural: 1,  keys: makePatrolKeys(84, 90, false, 1) },
   headphones:  { natural: -1, keys: makePatrolKeys(92, 97, false, 2) },
 
-  // 10 Background characters staggered in-between across 3%..96%
+  // 10 Background characters across 3%..96%
   yellowScarf: { natural: -1, keys: makePatrolKeys(3, 9, true, 2) },
   trench:      { natural: 1,  keys: makePatrolKeys(12, 18, false, 0) },
   walker:      { natural: -1, keys: makePatrolKeys(21, 28, false, 3) },
@@ -177,7 +179,6 @@ interface BubbleWindow {
 }
 
 const BUBBLE_WINDOWS: BubbleWindow[] = [
-  // Stream A (left & center — varied Malaysian scholarship discovery exchanges)
   { start: 0.6, end: 4.4, speaker: HERO_EXCHANGES[0].speakerA, text: HERO_EXCHANGES[0].question },
   { start: 4.8, end: 8.6, speaker: HERO_EXCHANGES[0].speakerB, text: HERO_EXCHANGES[0].reply },
   { start: 9.8, end: 13.6, speaker: "denim", text: "Is this open to first-year students?" },
@@ -191,7 +192,6 @@ const BUBBLE_WINDOWS: BubbleWindow[] = [
   { start: 47.4, end: 51.2, speaker: "jacket", text: "Is MUET or IELTS required?" },
   { start: 51.4, end: 53.8, speaker: "coat", text: "Band 4+ is listed here." },
 
-  // Stream B (right side — staggered concurrent scholarship Q&As)
   { start: 2.0, end: 5.8, speaker: HERO_EXCHANGES[1].speakerA, text: HERO_EXCHANGES[1].question },
   { start: 6.2, end: 10.0, speaker: HERO_EXCHANGES[1].speakerB, text: HERO_EXCHANGES[1].reply },
   { start: 11.4, end: 15.2, speaker: "plaid", text: "Do I need a referee letter?" },
@@ -207,16 +207,19 @@ const BUBBLE_WINDOWS: BubbleWindow[] = [
 
 function sampleBubbles(t: number): BubbleFrame[] {
   const active: BubbleFrame[] = [];
-  for (const w of BUBBLE_WINDOWS) {
+  for (let i = 0; i < BUBBLE_WINDOWS.length; i++) {
+    const w = BUBBLE_WINDOWS[i];
     if (t >= w.start && t < w.end) {
       const elapsed = t - w.start;
       const remaining = w.end - t;
       const popIn = 0.28;
       const fadeOut = 0.35;
+      const key = `${i}-${w.speaker}`;
 
       if (elapsed < popIn) {
         const e = easeInOutSine(elapsed / popIn);
         active.push({
+          key,
           speaker: w.speaker,
           text: w.text,
           opacity: e,
@@ -226,6 +229,7 @@ function sampleBubbles(t: number): BubbleFrame[] {
       } else if (remaining < fadeOut) {
         const p = remaining / fadeOut;
         active.push({
+          key,
           speaker: w.speaker,
           text: w.text,
           opacity: p,
@@ -234,6 +238,7 @@ function sampleBubbles(t: number): BubbleFrame[] {
         });
       } else {
         active.push({
+          key,
           speaker: w.speaker,
           text: w.text,
           opacity: 1,
@@ -246,80 +251,127 @@ function sampleBubbles(t: number): BubbleFrame[] {
   return active;
 }
 
-function sampleScene(t: number): SceneFrame {
-  const poses = {} as Record<StudentId, WalkerFrame>;
-  (Object.keys(TRACKS) as StudentId[]).forEach((id) => {
-    const tr = TRACKS[id];
-    poses[id] = evalTrack(t, tr.keys, tr.natural, 0.95);
-  });
-  return {
-    poses,
-    bubbles: sampleBubbles(t),
-  };
-}
-
-function getBubbleAnchorStyle(
-  speakerXPct: number,
-  headBottomPct: number,
-  env: BubbleFrame,
-): React.CSSProperties {
-  const clampedX = clamp(speakerXPct, 15, 85);
-  const shiftPct = clampedX - speakerXPct;
-  const tailLeftPct = clamp(50 - shiftPct * 2.2, 18, 82);
-
-  return {
-    left: `${clampedX.toFixed(2)}%`,
-    bottom: `${headBottomPct}%`,
-    opacity: env.opacity,
-    transform: `translate(-50%, ${env.risePx.toFixed(1)}px) scale(${env.scale.toFixed(3)})`,
-    "--tail-left": `${tailLeftPct.toFixed(1)}%`,
-  } as React.CSSProperties;
-}
-
 const STUDENT_LAYERS: Array<{
   id: StudentId;
   src: string;
   aspect: string;
-  row: "fg" | "bg";
   z: number;
   bottomPct: number;
   heightPct: number;
   bubbleBottomPct: number;
   mobileTrim?: boolean;
 }> = [
-  // Level 1: Background 10 (higher up, smaller -> heads sit at ~77-79%)
-  { id: "yellowScarf", src: "/sprites/student-yellow-scarf.svg", aspect: "145 / 363", row: "bg", z: 1,  bottomPct: 29, heightPct: 48, bubbleBottomPct: 79, mobileTrim: true },
-  { id: "trench",      src: "/sprites/student-trench.svg",       aspect: "159 / 420", row: "bg", z: 2,  bottomPct: 28, heightPct: 50, bubbleBottomPct: 80 },
-  { id: "walker",      src: "/sprites/student-walker.svg",       aspect: "227 / 383", row: "bg", z: 3,  bottomPct: 29, heightPct: 49, bubbleBottomPct: 80 },
-  { id: "skirtBag",    src: "/sprites/student-skirt-bag.svg",    aspect: "156 / 394", row: "bg", z: 4,  bottomPct: 28, heightPct: 49, bubbleBottomPct: 79, mobileTrim: true },
-  { id: "whitePack",   src: "/sprites/student-white-pack.svg",   aspect: "150 / 359", row: "bg", z: 5,  bottomPct: 29, heightPct: 48, bubbleBottomPct: 79 },
-  { id: "tealTee",     src: "/sprites/student-teal-tee.svg",     aspect: "160 / 421", row: "bg", z: 6,  bottomPct: 28, heightPct: 50, bubbleBottomPct: 80, mobileTrim: true },
-  { id: "sweater",     src: "/sprites/student-sweater.svg",      aspect: "103 / 334", row: "bg", z: 7,  bottomPct: 29, heightPct: 47, bubbleBottomPct: 78 },
-  { id: "yellowCoat2", src: "/sprites/student-yellow-coat2.svg", aspect: "146 / 387", row: "bg", z: 8,  bottomPct: 28, heightPct: 49, bubbleBottomPct: 79, mobileTrim: true },
-  { id: "vestTote",    src: "/sprites/student-vest-tote.svg",    aspect: "129 / 412", row: "bg", z: 9,  bottomPct: 29, heightPct: 49, bubbleBottomPct: 80 },
-  { id: "scarf",       src: "/sprites/student-scarf.svg",        aspect: "136 / 371", row: "bg", z: 10, bottomPct: 28, heightPct: 49, bubbleBottomPct: 79 },
-  // Level 2: Foreground 10 (lower down, larger -> heads sit at ~61-63%, clear separation from back row)
-  { id: "jacket",      src: "/sprites/student-jacket.svg",       aspect: "111 / 376", row: "fg", z: 11, bottomPct: 3,  heightPct: 58, bubbleBottomPct: 63 },
-  { id: "denim",       src: "/sprites/student-denim.svg",        aspect: "151 / 422", row: "fg", z: 12, bottomPct: 2.5, heightPct: 60, bubbleBottomPct: 64, mobileTrim: true },
-  { id: "coat",        src: "/sprites/student-coat.svg",         aspect: "135 / 371", row: "fg", z: 13, bottomPct: 3,  heightPct: 59, bubbleBottomPct: 64 },
-  { id: "tote",        src: "/sprites/student-tote.svg",         aspect: "133 / 391", row: "fg", z: 14, bottomPct: 2.5, heightPct: 58, bubbleBottomPct: 63 },
-  { id: "backpack",    src: "/sprites/student-backpack.svg",     aspect: "157 / 361", row: "fg", z: 15, bottomPct: 3,  heightPct: 58, bubbleBottomPct: 63 },
-  { id: "cardigan",    src: "/sprites/student-cardigan.svg",     aspect: "156 / 395", row: "fg", z: 16, bottomPct: 2.5, heightPct: 59, bubbleBottomPct: 63, mobileTrim: true },
-  { id: "navyHoodie",  src: "/sprites/student-navy-hoodie.svg",  aspect: "157 / 362", row: "fg", z: 17, bottomPct: 3,  heightPct: 58, bubbleBottomPct: 63 },
-  { id: "plaid",       src: "/sprites/student-plaid.svg",        aspect: "156 / 422", row: "fg", z: 18, bottomPct: 2.5, heightPct: 60, bubbleBottomPct: 64 },
-  { id: "bucket",      src: "/sprites/student-bucket.svg",       aspect: "168 / 413", row: "fg", z: 19, bottomPct: 3,  heightPct: 58, bubbleBottomPct: 63, mobileTrim: true },
-  { id: "headphones",  src: "/sprites/student-headphones.svg",   aspect: "141 / 361", row: "fg", z: 20, bottomPct: 2.5, heightPct: 59, bubbleBottomPct: 63 },
+  // Level 1: Background 10
+  { id: "yellowScarf", src: "/sprites/student-yellow-scarf.svg", aspect: "145 / 363", z: 1,  bottomPct: 29, heightPct: 48, bubbleBottomPct: 79, mobileTrim: true },
+  { id: "trench",      src: "/sprites/student-trench.svg",       aspect: "159 / 420", z: 2,  bottomPct: 28, heightPct: 50, bubbleBottomPct: 80 },
+  { id: "walker",      src: "/sprites/student-walker.svg",       aspect: "227 / 383", z: 3,  bottomPct: 29, heightPct: 49, bubbleBottomPct: 80 },
+  { id: "skirtBag",    src: "/sprites/student-skirt-bag.svg",    aspect: "156 / 394", z: 4,  bottomPct: 28, heightPct: 49, bubbleBottomPct: 79, mobileTrim: true },
+  { id: "whitePack",   src: "/sprites/student-white-pack.svg",   aspect: "150 / 359", z: 5,  bottomPct: 29, heightPct: 48, bubbleBottomPct: 79 },
+  { id: "tealTee",     src: "/sprites/student-teal-tee.svg",     aspect: "160 / 421", z: 6,  bottomPct: 28, heightPct: 50, bubbleBottomPct: 80, mobileTrim: true },
+  { id: "sweater",     src: "/sprites/student-sweater.svg",      aspect: "103 / 334", z: 7,  bottomPct: 29, heightPct: 47, bubbleBottomPct: 78 },
+  { id: "yellowCoat2", src: "/sprites/student-yellow-coat2.svg", aspect: "146 / 387", z: 8,  bottomPct: 28, heightPct: 49, bubbleBottomPct: 79, mobileTrim: true },
+  { id: "vestTote",    src: "/sprites/student-vest-tote.svg",    aspect: "129 / 412", z: 9,  bottomPct: 29, heightPct: 49, bubbleBottomPct: 80 },
+  { id: "scarf",       src: "/sprites/student-scarf.svg",        aspect: "136 / 371", z: 10, bottomPct: 28, heightPct: 49, bubbleBottomPct: 79 },
+  // Level 2: Foreground 10
+  { id: "jacket",      src: "/sprites/student-jacket.svg",       aspect: "111 / 376", z: 11, bottomPct: 3,   heightPct: 58, bubbleBottomPct: 63 },
+  { id: "denim",       src: "/sprites/student-denim.svg",        aspect: "151 / 422", z: 12, bottomPct: 2.5, heightPct: 60, bubbleBottomPct: 64, mobileTrim: true },
+  { id: "coat",        src: "/sprites/student-coat.svg",         aspect: "135 / 371", z: 13, bottomPct: 3,   heightPct: 59, bubbleBottomPct: 64 },
+  { id: "tote",        src: "/sprites/student-tote.svg",         aspect: "133 / 391", z: 14, bottomPct: 2.5, heightPct: 58, bubbleBottomPct: 63 },
+  { id: "backpack",    src: "/sprites/student-backpack.svg",     aspect: "157 / 361", z: 15, bottomPct: 3,   heightPct: 58, bubbleBottomPct: 63 },
+  { id: "cardigan",    src: "/sprites/student-cardigan.svg",     aspect: "156 / 395", z: 16, bottomPct: 2.5, heightPct: 59, bubbleBottomPct: 63, mobileTrim: true },
+  { id: "navyHoodie",  src: "/sprites/student-navy-hoodie.svg",  aspect: "157 / 362", z: 17, bottomPct: 3,   heightPct: 58, bubbleBottomPct: 63 },
+  { id: "plaid",       src: "/sprites/student-plaid.svg",        aspect: "156 / 422", z: 18, bottomPct: 2.5, heightPct: 60, bubbleBottomPct: 64 },
+  { id: "bucket",      src: "/sprites/student-bucket.svg",       aspect: "168 / 413", z: 19, bottomPct: 3,   heightPct: 58, bubbleBottomPct: 63, mobileTrim: true },
+  { id: "headphones",  src: "/sprites/student-headphones.svg",   aspect: "141 / 361", z: 20, bottomPct: 2.5, heightPct: 59, bubbleBottomPct: 63 },
 ];
+
+const LAYER_META_MAP = Object.fromEntries(
+  STUDENT_LAYERS.map((s) => [s.id, s]),
+) as Record<StudentId, (typeof STUDENT_LAYERS)[number]>;
 
 export const HeroChibiScene: React.FC = () => {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const stageWidthRef = useRef<number>(1280);
+  const outerRefs = useRef<Partial<Record<StudentId, HTMLDivElement | null>>>({});
+  const innerRefs = useRef<Partial<Record<StudentId, HTMLDivElement | null>>>({});
+  const bubbleRefs = useRef<Record<string, HTMLDivElement | null>>({});
+
   const [isPaused, setIsPaused] = useState(false);
   const [isInView, setIsInView] = useState(true);
+  const [activeBubbles, setActiveBubbles] = useState<ActiveBubbleMeta[]>([]);
 
   const loopTimeRef = useRef(0);
   const lastTsRef = useRef<number | null>(null);
+  const lastBubbleSigRef = useRef("");
 
-  const [frame, setFrame] = useState<SceneFrame>(() => sampleScene(0));
+  /** Applies GPU-composited transforms directly to DOM nodes with zero React re-renders. */
+  const applyTransformsAtTime = useCallback((t: number) => {
+    const stageWidth = stageWidthRef.current;
+    const xByStudent = {} as Record<StudentId, number>;
+
+    for (const s of STUDENT_LAYERS) {
+      const tr = TRACKS[s.id];
+      const pose = evalTrack(t, tr.keys, tr.natural, 0.95);
+      xByStudent[s.id] = pose.xPct;
+
+      const outerEl = outerRefs.current[s.id];
+      if (outerEl) {
+        const xPx = (pose.xPct / 100) * stageWidth;
+        outerEl.style.transform = `translate3d(${xPx.toFixed(1)}px, 0, 0) translateX(-50%)`;
+      }
+
+      const innerEl = innerRefs.current[s.id];
+      if (innerEl) {
+        innerEl.style.transform = `translate3d(0, ${pose.bobPx.toFixed(2)}px, 0) scaleX(${pose.flipX.toFixed(3)})`;
+      }
+    }
+
+    const bubbles = sampleBubbles(t);
+    const sig = bubbles.map((b) => b.key).join("|");
+    if (sig !== lastBubbleSigRef.current) {
+      lastBubbleSigRef.current = sig;
+      setActiveBubbles(
+        bubbles.map((b) => ({
+          key: b.key,
+          speaker: b.speaker,
+          text: b.text,
+          bottomPct: LAYER_META_MAP[b.speaker].bubbleBottomPct,
+        })),
+      );
+    }
+
+    for (const b of bubbles) {
+      const el = bubbleRefs.current[b.key];
+      if (!el) continue;
+      const speakerX = xByStudent[b.speaker] ?? 50;
+      const clampedX = clamp(speakerX, 15, 85);
+      const shiftPct = clampedX - speakerX;
+      const tailLeftPct = clamp(50 - shiftPct * 2.2, 18, 82);
+      const xPx = (clampedX / 100) * stageWidth;
+
+      el.style.opacity = b.opacity.toFixed(3);
+      el.style.transform = `translate3d(${xPx.toFixed(1)}px, ${b.risePx.toFixed(1)}px, 0) translateX(-50%) scale(${b.scale.toFixed(3)})`;
+      el.style.setProperty("--tail-left", `${tailLeftPct.toFixed(1)}%`);
+    }
+  }, []);
+
+  // Track stage width via ResizeObserver so translate3d uses pixel offsets without layout thrash
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const updateWidth = () => {
+      stageWidthRef.current = el.clientWidth || 1280;
+      applyTransformsAtTime(loopTimeRef.current);
+    };
+    updateWidth();
+    if (typeof ResizeObserver !== "undefined") {
+      const ro = new ResizeObserver(updateWidth);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener("resize", updateWidth);
+    return () => window.removeEventListener("resize", updateWidth);
+  }, [applyTransformsAtTime]);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -335,6 +387,7 @@ export const HeroChibiScene: React.FC = () => {
   const isAnimating = !isPaused && isInView;
 
   useEffect(() => {
+    applyTransformsAtTime(loopTimeRef.current);
     if (!isAnimating) {
       lastTsRef.current = null;
       return;
@@ -353,13 +406,13 @@ export const HeroChibiScene: React.FC = () => {
         nextT -= HERO_LOOP_DURATION_S;
       }
       loopTimeRef.current = nextT;
-      setFrame(sampleScene(nextT));
+      applyTransformsAtTime(nextT);
       rafId = window.requestAnimationFrame(tick);
     };
 
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
-  }, [isAnimating]);
+  }, [isAnimating, applyTransformsAtTime]);
 
   return (
     <div
@@ -368,61 +421,57 @@ export const HeroChibiScene: React.FC = () => {
       role="region"
       aria-label="Animated campus promenade showing twenty students strolling and discussing scholarship deadlines, eligibility, living costs, and funding"
     >
-      {/* Transparent over hero's unified gradient + decals */}
-
-      {/* Twenty students across two depth-ordered paths */}
+      {/* Twenty students across two depth-ordered levels */}
       <div className="chibi-actors-layer">
-        {STUDENT_LAYERS.map((s) => {
-          const pose = frame.poses[s.id];
-          return (
+        {STUDENT_LAYERS.map((s) => (
+          <div
+            key={s.id}
+            ref={(el) => {
+              outerRefs.current[s.id] = el;
+            }}
+            className={`hero-walker-outer${s.mobileTrim ? " hero-walker-outer--mobile-trim" : ""}`}
+            style={{
+              bottom: `${s.bottomPct}%`,
+              height: `${s.heightPct}%`,
+              aspectRatio: s.aspect,
+              zIndex: s.z,
+            }}
+          >
+            <span className="hero-walker-shadow" aria-hidden="true" />
             <div
-              key={s.id}
-              className={`hero-walker-outer${s.mobileTrim ? " hero-walker-outer--mobile-trim" : ""}`}
-              style={{
-                left: `${pose.xPct.toFixed(2)}%`,
-                bottom: `${s.bottomPct}%`,
-                height: `${s.heightPct}%`,
-                aspectRatio: s.aspect,
-                zIndex: s.z,
+              ref={(el) => {
+                innerRefs.current[s.id] = el;
               }}
+              className="hero-walker-inner"
             >
-              <span className="hero-walker-shadow" aria-hidden="true" />
-              <div
-                className="hero-walker-inner"
-                style={{
-                  transform: `translateY(${pose.bobPx.toFixed(2)}px) scaleX(${pose.flipX})`,
-                }}
-              >
-                <img
-                  className="hero-walker-img"
-                  src={s.src}
-                  alt=""
-                  aria-hidden="true"
-                  draggable={false}
-                />
-              </div>
+              <img
+                className="hero-walker-img"
+                src={s.src}
+                alt=""
+                aria-hidden="true"
+                decoding="async"
+                draggable={false}
+              />
             </div>
-          );
-        })}
+          </div>
+        ))}
       </div>
 
       {/* Dedicated top speech-bubble overlay layer */}
       <div className="hero-bubbles-layer" aria-live="polite">
-        {frame.bubbles.map((b) => {
-          const meta = STUDENT_LAYERS.find((s) => s.id === b.speaker);
-          const pose = frame.poses[b.speaker];
-          if (!meta || !pose) return null;
-          return (
-            <div
-              key={b.speaker}
-              className="hero-speech-bubble"
-              style={getBubbleAnchorStyle(pose.xPct, meta.bubbleBottomPct, b)}
-            >
-              <span>{b.text}</span>
-              <span className="hero-bubble-tail" aria-hidden="true" />
-            </div>
-          );
-        })}
+        {activeBubbles.map((b) => (
+          <div
+            key={b.key}
+            ref={(el) => {
+              bubbleRefs.current[b.key] = el;
+            }}
+            className="hero-speech-bubble"
+            style={{ bottom: `${b.bottomPct}%` }}
+          >
+            <span>{b.text}</span>
+            <span className="hero-bubble-tail" aria-hidden="true" />
+          </div>
+        ))}
       </div>
 
       {/* Pause / Play control */}

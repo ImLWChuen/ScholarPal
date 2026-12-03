@@ -68,10 +68,10 @@ export function LandingPage() {
                   <g
                     fill="none"
                     stroke="#C28B0C"
-                    strokeWidth="1.7"
+                    strokeWidth="1.5"
                     strokeLinecap="round"
                     strokeLinejoin="round"
-                    opacity="0.28"
+                    opacity="0.13"
                   >
                     {/* Backpack with star */}
                     <g transform="translate(22 24) rotate(-8)">
