@@ -35,6 +35,7 @@ services:
       ENVIRONMENT: ${ENVIRONMENT:-development}
       RUN_MIGRATIONS: "true"
       SEED_DATA: ${SEED_DATA:-true}
+      INGESTION_API_KEY: ${INGESTION_API_KEY:-dev-internal-ingestion-key}
       BACKEND_CORS_ORIGINS: '["http://localhost:5173","http://localhost:3000","http://localhost"]'
       FRONTEND_BASE_URL: ${FRONTEND_BASE_URL:-http://localhost:5173}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
@@ -83,6 +84,7 @@ services:
       SCHEDULER_HEARTBEAT_FILE: /tmp/scheduler_heartbeat
       CRAWLER_WORKDIR: /app/crawler
       BACKEND_INGESTION_URL: http://backend:8000/api/v1/ingestion/retrievals
+      INGESTION_API_KEY: ${INGESTION_API_KEY:-dev-internal-ingestion-key}
     depends_on:
       backend:
         condition: service_healthy

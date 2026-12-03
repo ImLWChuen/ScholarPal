@@ -42,6 +42,7 @@ class Settings(BaseSettings):
     SCHEDULER_INTERVAL_SECONDS: int = Field(default=60, ge=1)
     CRAWLER_WORKDIR: str = str(ROOT_DIR / "crawler")
     BACKEND_INGESTION_URL: str | None = None
+    INGESTION_API_KEY: str = "dev-internal-ingestion-key"
 
     # CORS
     BACKEND_CORS_ORIGINS: list[str] = [
@@ -108,12 +109,26 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def validate_secret_key(self) -> Settings:
         dev_environments = {"development", "dev", "test", "testing"}
-        placeholder = "change-this-in-production-super-secret-key-at-least-32-bytes-long"
-        if self.ENVIRONMENT.lower() not in dev_environments:
-            if not self.SECRET_KEY or self.SECRET_KEY == placeholder or len(self.SECRET_KEY) < 32:
+        if self.ENVIRONMENT.lower() in dev_environments:
+            return self
+
+        required_secrets = (
+            (
+                "SECRET_KEY",
+                self.SECRET_KEY,
+                "change-this-in-production-super-secret-key-at-least-32-bytes-long",
+            ),
+            (
+                "INGESTION_API_KEY",
+                self.INGESTION_API_KEY,
+                "dev-internal-ingestion-key",
+            ),
+        )
+        for name, value, placeholder in required_secrets:
+            if not value or value == placeholder or len(value) < 32:
                 raise ValueError(
-                    "SECRET_KEY must be a deployment-specific secret of at least 32 characters "
-                    "in non-development environments."
+                    f"{name} must be a deployment-specific secret of at least "
+                    "32 characters in non-development environments."
                 )
         return self
 

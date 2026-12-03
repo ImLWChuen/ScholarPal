@@ -5,14 +5,18 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_db, require_admin
+from app.api.deps import get_db, require_admin, require_ingestion_service
 from app.domain.profile_preparation.models import User
 from app.domain.scholarship_discovery.schemas import (
     RetrievalIngestRequest,
     RetrievalRead,
     RetrievalStatus,
 )
-from app.services.ingestion import SourceNotFoundError, ingestion_service
+from app.services.ingestion import (
+    SnapshotHashMismatchError,
+    SourceNotFoundError,
+    ingestion_service,
+)
 
 router = APIRouter()
 
@@ -24,14 +28,21 @@ router = APIRouter()
 )
 async def record_retrieval(
     payload: RetrievalIngestRequest,
+    _: None = Depends(require_ingestion_service),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
-    """Record a crawler retrieval attempt (success or failure) in retrieval history."""
+    """Record a crawler retrieval attempt and trigger snapshot ingestion on success."""
     try:
-        return await ingestion_service.record_retrieval(db, payload)
+        retrieval, _result = await ingestion_service.ingest_and_process_retrieval(db, payload)
+        return retrieval
     except SourceNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    except SnapshotHashMismatchError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=str(exc),
         ) from exc
 

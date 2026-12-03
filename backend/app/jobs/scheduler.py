@@ -263,6 +263,8 @@ async def launch_scrapy_spider(source: Source) -> CrawlLaunchResult:
     env = os.environ.copy()
     if settings.BACKEND_INGESTION_URL:
         env["BACKEND_INGESTION_URL"] = settings.BACKEND_INGESTION_URL
+    if settings.INGESTION_API_KEY:
+        env["BACKEND_INGESTION_TOKEN"] = settings.INGESTION_API_KEY
 
     proc = await asyncio.create_subprocess_exec(
         *cmd,
@@ -389,6 +391,18 @@ async def trigger_crawler_sync_job(
         *(
             _run_single_source_crawl(source_id, run_started_at, session_factory, spider_launcher)
             for source_id in due_source_ids
-        )
+        ),
+        return_exceptions=True,
     )
-    return [src_id for src_id, launched in zip(due_source_ids, results, strict=True) if launched]
+    launched_sources: list[str] = []
+    for source_id, result in zip(due_source_ids, results, strict=True):
+        if isinstance(result, Exception):
+            logger.error(
+                f"Unexpected error running crawl for source '{source_id}': {result}",
+                exc_info=result,
+            )
+        elif isinstance(result, BaseException):
+            raise result
+        elif result:
+            launched_sources.append(source_id)
+    return launched_sources
