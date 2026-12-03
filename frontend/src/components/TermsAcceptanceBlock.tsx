@@ -128,8 +128,8 @@ export const TermsAcceptanceBlock: React.FC<TermsAcceptanceBlockProps> = ({
             }}
           >
             Terms of Service
-          </a>
-          . Read how we use your information{" "}
+          </a>{" "}
+          &amp;{" "}
           <a
             href="/privacy"
             className="signin-register-link"
