@@ -342,14 +342,6 @@ export const TermsAcceptanceBlock: React.FC<TermsAcceptanceBlockProps> = ({
               )}
             </div>
             <div className="legal-dialog-footer">
-              <a
-                href={activeDialog === "terms" ? "/terms" : "/privacy"}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="signin-register-link"
-              >
-                Open full page in new tab
-              </a>
               <button
                 type="button"
                 className="signin-submit-btn legal-dialog-done"

@@ -2528,7 +2528,7 @@ a {
   border-top: 1px solid #E8E1D3;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 1rem;
 }
 
