@@ -181,7 +181,7 @@ export function LandingPage() {
                 together so you can decide what’s worth applying for.
               </p>
               <Link className="landing-text-link" to="/scholarships">
-                <span>Browse scholarships</span>
+                <span>Explore Scholarships</span>
                 <ArrowRight size={16} aria-hidden="true" />
               </Link>
             </div>

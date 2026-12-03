@@ -589,15 +589,18 @@
   font-size: 0.92rem;
   font-weight: 600;
   color: var(--sp-ink);
-  text-decoration: underline;
+  text-decoration: none;
   text-underline-offset: 3px;
+  transition: color 150ms ease;
 }
 
 .landing-text-link:hover {
-  color: #825C00;
+  color: #FDC408;
+  text-decoration: underline;
 }
 
 .landing-text-link:focus-visible {
+  color: #FDC408;
   outline: 1.5px solid var(--sp-ink);
   outline-offset: 3px;
   border-radius: 4px;
