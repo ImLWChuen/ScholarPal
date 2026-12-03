@@ -195,11 +195,12 @@ export function LandingPage() {
               <article className="landing-benefit-card">
                 <div className="landing-benefit-preview">
                   <img
-                    src="/images/feature-discover.svg"
-                    alt="ScholarPal catalogue showing the Undergraduate study-level filter selected and a Khazanah Global Scholarship card with closing date 31 Mar 2026"
+                    src="/images/campus-library-students.jpg"
+                    alt="University students browsing scholarship options together on campus"
                   />
                 </div>
                 <div className="landing-benefit-body">
+                  <span className="landing-benefit-tag">Catalogue</span>
                   <h3>Discover scholarships</h3>
                   <p>
                     Find Malaysian scholarships by provider, study level, and closing date.
@@ -207,14 +208,15 @@ export function LandingPage() {
                 </div>
               </article>
 
-              <article className="landing-benefit-card">
+              <article className="landing-benefit-card landing-benefit-card--warm">
                 <div className="landing-benefit-preview">
                   <img
-                    src="/images/feature-requirements.svg"
-                    alt="Scholarship eligibility breakdown showing Meets requirement and Needs clarification status labels"
+                    src="/images/register-library-discussion.jpg"
+                    alt="Students reviewing scholarship eligibility requirements together"
                   />
                 </div>
                 <div className="landing-benefit-body">
+                  <span className="landing-benefit-tag landing-benefit-tag--gold">Eligibility</span>
                   <h3>Understand requirements</h3>
                   <p>
                     See which criteria you meet and what you still need to confirm.
@@ -225,11 +227,12 @@ export function LandingPage() {
               <article className="landing-benefit-card">
                 <div className="landing-benefit-preview">
                   <img
-                    src="/images/feature-track.svg"
-                    alt="Sample Kijang Scholarship application checklist showing Ready and Pending documents alongside interview details"
+                    src="/images/register-library-shelves.jpg"
+                    alt="Students organizing documents and deadlines in the library"
                   />
                 </div>
                 <div className="landing-benefit-body">
+                  <span className="landing-benefit-tag landing-benefit-tag--ink">Checklist</span>
                   <h3>Track applications</h3>
                   <p>
                     Keep your documents, deadlines, and interview details together.
