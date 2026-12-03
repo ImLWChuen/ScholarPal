@@ -1,9 +1,6 @@
 import {
-  AlertCircle,
   ArrowRight,
-  CheckCircle2,
   GraduationCap,
-  HelpCircle,
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { HeroChibiScene } from "../components/HeroChibiScene";
@@ -242,61 +239,21 @@ export function LandingPage() {
             </div>
           </section>
 
-          {/* 4. Product in Practice */}
+          {/* 4. Award Coverage & Eligibility Decision */}
           <section className="landing-section landing-preview" aria-labelledby="preview-heading">
             <div className="landing-section-copy">
-              <p className="landing-eyebrow">Product in practice</p>
               <h2 id="preview-heading">Know what an award covers before you apply</h2>
               <p>
-                Every scholarship page brings together funding coverage, official closing dates,
-                and requirement-by-requirement checks so you can decide quickly where to focus.
+                See what a scholarship pays for, when applications close, and which requirements
+                you meet before you decide to apply.
               </p>
-              <Link className="landing-primary-btn" to="/scholarships">
-                <span>Explore scholarships</span>
-                <ArrowRight size={18} aria-hidden="true" />
-              </Link>
             </div>
 
-            <div className="landing-preview-card" aria-label="Illustrative scholarship preview">
-              <div className="landing-preview-badge">Illustrative example</div>
-              <div className="landing-preview-header">
-                <div>
-                  <h3>Yayasan Khazanah Global Scholarship</h3>
-                  <p>Yayasan Khazanah · Full tuition + monthly allowance</p>
-                </div>
-                <span className="landing-preview-date">Closes 16 Dec (MYT)</span>
-              </div>
-
-              <ul className="landing-preview-list">
-                <li>
-                  <span className="landing-req-name">Minimum CGPA 3.50</span>
-                  <span className="landing-req-pill is-met">
-                    <CheckCircle2 size={14} aria-hidden="true" />
-                    <span>Meets requirement</span>
-                  </span>
-                </li>
-                <li>
-                  <span className="landing-req-name">Malaysian citizenship</span>
-                  <span className="landing-req-pill is-met">
-                    <CheckCircle2 size={14} aria-hidden="true" />
-                    <span>Meets requirement</span>
-                  </span>
-                </li>
-                <li>
-                  <span className="landing-req-name">Household income check</span>
-                  <span className="landing-req-pill is-clarify">
-                    <HelpCircle size={14} aria-hidden="true" />
-                    <span>Needs clarification</span>
-                  </span>
-                </li>
-                <li>
-                  <span className="landing-req-name">Application stage</span>
-                  <span className="landing-req-pill is-prep">
-                    <AlertCircle size={14} aria-hidden="true" />
-                    <span>3 of 5 documents ready</span>
-                  </span>
-                </li>
-              </ul>
+            <div className="landing-preview-media">
+              <img
+                src="/images/student-reviewing-papers.jpg"
+                alt="University student reviewing handwritten notes and paperwork beside a laptop on a desk"
+              />
             </div>
           </section>
 
