@@ -44,6 +44,7 @@ from app.domain.shared_enums import (
     RetrievalStatus,
     ScholarshipStatus,
     StudyLevel,
+    UnresolvedReason,
 )
 
 __all__ = [
@@ -76,6 +77,7 @@ __all__ = [
     "VersionStatus",
     "ApplicationStage",
     "RequirementOutcome",
+    "UnresolvedReason",
     "OverallEligibility",
     "EvidenceLabel",
     "StudyLevel",

@@ -17,6 +17,17 @@ class RequirementOutcome(str, Enum):
     UNRESOLVED = "unresolved"
 
 
+class UnresolvedReason(str, Enum):
+    """Machine-readable reason for a requirement that cannot be decided safely."""
+
+    MISSING_STUDENT_DATA = "missing_student_data"
+    SUBJECTIVE = "subjective"
+    UNSUPPORTED_REQUIREMENT = "unsupported_requirement"
+    MALFORMED_REQUIREMENT = "malformed_requirement"
+    NOT_COMPARABLE = "not_comparable"
+    NO_REQUIREMENTS = "no_requirements"
+
+
 class OverallEligibility(str, Enum):
     """
     Overall student eligibility result for a scholarship.

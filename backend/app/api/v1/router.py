@@ -4,6 +4,7 @@ from fastapi import APIRouter
 
 from app.api.v1.endpoints.applications import router as applications_router
 from app.api.v1.endpoints.auth import router as auth_router
+from app.api.v1.endpoints.eligibility import router as eligibility_router
 from app.api.v1.endpoints.health import router as health_router
 from app.api.v1.endpoints.interviews import router as interviews_router
 from app.api.v1.endpoints.notifications import router as notifications_router
@@ -16,6 +17,7 @@ api_router.include_router(health_router, prefix="", tags=["Health"])
 api_router.include_router(auth_router, prefix="/auth", tags=["Authentication"])
 api_router.include_router(profiles_router, prefix="/profiles", tags=["Profiles"])
 api_router.include_router(profiles_router, prefix="/profile", tags=["Profiles"])
+api_router.include_router(eligibility_router, prefix="/eligibility", tags=["Eligibility"])
 api_router.include_router(applications_router, prefix="/applications", tags=["Applications"])
 api_router.include_router(tasks_router, prefix="/tasks", tags=["Tasks"])
 api_router.include_router(interviews_router, prefix="/interviews", tags=["Interviews"])
