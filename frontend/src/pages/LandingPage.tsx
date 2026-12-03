@@ -54,8 +54,8 @@ export function LandingPage() {
                 <span className="landing-h1-accent">scholarship.</span>
               </h1>
               <p className="landing-hero-lead">
-                Explore funding for your studies in Malaysia, check your eligibility clearly,
-                and keep every application deadline in one calm workspace.
+                Explore funding for your studies, check your eligibility clearly,
+                and keep every application deadline in one workspace.
               </p>
               <div className="landing-hero-actions">
                 <Link className="landing-primary-btn" to="/scholarships">
