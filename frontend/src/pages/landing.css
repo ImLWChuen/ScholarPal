@@ -363,31 +363,45 @@
 }
 
 .hero-walker-outer--fg-coat {
-  bottom: 10%;
-  height: 58%;
+  bottom: 6%;
+  height: 69%;
   aspect-ratio: 135 / 371;
-  z-index: 6;
+  z-index: 7;
 }
 
 .hero-walker-outer--fg-backpack {
-  bottom: 11.5%;
-  height: 56%;
+  bottom: 7.5%;
+  height: 67%;
   aspect-ratio: 157 / 361;
+  z-index: 6;
+}
+
+.hero-walker-outer--fg-jacket {
+  bottom: 7%;
+  height: 67%;
+  aspect-ratio: 111 / 376;
   z-index: 5;
 }
 
 .hero-walker-outer--bg-scarf {
-  bottom: 21%;
-  height: 49%;
+  bottom: 18%;
+  height: 58%;
   aspect-ratio: 136 / 371;
   z-index: 4;
 }
 
 .hero-walker-outer--bg-walker {
-  bottom: 20.5%;
-  height: 50%;
+  bottom: 17%;
+  height: 59%;
   aspect-ratio: 227 / 383;
   z-index: 3;
+}
+
+.hero-walker-outer--bg-sweater {
+  bottom: 18.5%;
+  height: 55%;
+  aspect-ratio: 103 / 334;
+  z-index: 2;
 }
 
 .hero-walker-shadow {
@@ -420,8 +434,8 @@
 .hero-speech-bubble {
   position: absolute;
   left: 50%;
-  bottom: calc(100% + 10px);
-  z-index: 7;
+  bottom: calc(100% + 6px);
+  z-index: 9;
   width: max-content;
   max-width: 225px;
   background-color: #FFFDF8;
@@ -883,16 +897,18 @@
   }
 
   .hero-walker-outer--fg-coat {
-    height: 60%;
+    height: 70%;
   }
 
-  .hero-walker-outer--fg-backpack {
-    height: 58%;
+  .hero-walker-outer--fg-backpack,
+  .hero-walker-outer--fg-jacket {
+    height: 68%;
   }
 
   .hero-walker-outer--bg-scarf,
-  .hero-walker-outer--bg-walker {
-    height: 51%;
+  .hero-walker-outer--bg-walker,
+  .hero-walker-outer--bg-sweater {
+    height: 58%;
   }
 }
 

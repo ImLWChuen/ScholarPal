@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { Pause, Play } from "lucide-react";
 import { HERO_EXCHANGES, HERO_LOOP_DURATION_S } from "./heroSceneConfig";
 
-type StudentId = "coat" | "backpack" | "scarf" | "walker";
+type StudentId = "coat" | "backpack" | "scarf" | "walker" | "jacket" | "sweater";
 
 interface Keyframe {
   t: number;
@@ -31,6 +31,8 @@ interface SceneFrame {
   backpack: WalkerFrame;
   scarf: WalkerFrame;
   walker: WalkerFrame;
+  jacket: WalkerFrame;
+  sweater: WalkerFrame;
   bubble: BubbleFrame | null;
 }
 
@@ -49,9 +51,8 @@ function easeInOutSine(t: number): number {
  */
 function smoothCruise(p: number): number {
   const x = clamp(p, 0, 1);
-  // Smoothstep blended with linear (0.65 linear + 0.35 smoothstep)
   const ss = x * x * (3 - 2 * x);
-  return 0.65 * x + 0.35 * ss;
+  return 0.7 * x + 0.3 * ss;
 }
 
 function evalTrack(
@@ -69,7 +70,6 @@ function evalTrack(
       const dist = b.x - a.x;
 
       if (Math.abs(dist) < 0.05) {
-        // Paused segment (no bob)
         const face = p < 0.5 ? a.faceWorld : b.faceWorld;
         return {
           xPct: a.x,
@@ -81,8 +81,8 @@ function evalTrack(
       const xPct = a.x + dist * smoothCruise(p);
       const moveDir: 1 | -1 = dist > 0 ? 1 : -1;
       const envelope = Math.min(1, Math.sin(Math.PI * p) * 2.6);
-      const steps = Math.max(2, Math.abs(dist) * 0.22 * stepRate);
-      const bobPx = -Math.abs(Math.sin(p * Math.PI * steps)) * 3.4 * envelope;
+      const steps = Math.max(2, Math.abs(dist) * 0.24 * stepRate);
+      const bobPx = -Math.abs(Math.sin(p * Math.PI * steps)) * 3.8 * envelope;
 
       return {
         xPct,
@@ -99,54 +99,74 @@ function evalTrack(
   };
 }
 
-// Foreground A: Coat (natural right-facing: +1). Starts at x=24 moving right immediately!
+// Foreground A: Coat (natural right-facing: +1)
 const COAT_KEYS: Keyframe[] = [
-  { t: 0.0, x: 24, faceWorld: 1 },
-  { t: 3.1, x: 43, faceWorld: 1 },
-  { t: 6.9, x: 43, faceWorld: 1 }, // brief conversation pause with B
-  { t: 12.2, x: 14, faceWorld: -1 }, // turns left and walks to left edge
-  { t: 12.7, x: 14, faceWorld: 1 }, // turns right
-  { t: 19.2, x: 74, faceWorld: 1 }, // crosses courtyard
-  { t: 19.7, x: 74, faceWorld: -1 },
-  { t: 24.0, x: 24, faceWorld: -1 }, // returns cleanly to t=0 position
+  { t: 0.0, x: 22, faceWorld: 1 },
+  { t: 3.1, x: 42, faceWorld: 1 },
+  { t: 6.9, x: 42, faceWorld: 1 },
+  { t: 12.2, x: 13, faceWorld: -1 },
+  { t: 12.7, x: 13, faceWorld: 1 },
+  { t: 19.2, x: 72, faceWorld: 1 },
+  { t: 19.7, x: 72, faceWorld: -1 },
+  { t: 24.0, x: 22, faceWorld: -1 },
 ];
 
-// Foreground B: Backpack (natural left-facing: -1). Starts at x=76 moving left immediately!
+// Foreground B: Backpack (natural left-facing: -1)
 const BACKPACK_KEYS: Keyframe[] = [
   { t: 0.0, x: 76, faceWorld: -1 },
   { t: 3.2, x: 57, faceWorld: -1 },
-  { t: 7.0, x: 57, faceWorld: -1 }, // brief conversation pause with A
-  { t: 11.8, x: 85, faceWorld: 1 }, // turns right and walks to right edge
-  { t: 12.2, x: 85, faceWorld: -1 },
-  { t: 17.1, x: 63, faceWorld: -1 }, // slows to ask C
+  { t: 7.0, x: 57, faceWorld: -1 },
+  { t: 11.8, x: 86, faceWorld: 1 },
+  { t: 12.2, x: 86, faceWorld: -1 },
+  { t: 17.1, x: 63, faceWorld: -1 },
   { t: 21.0, x: 63, faceWorld: -1 },
   { t: 23.4, x: 76, faceWorld: 1 },
   { t: 24.0, x: 76, faceWorld: -1 },
 ];
 
-// Background C: Scarf (natural left-facing: -1). Starts at x=64 moving right!
+// Foreground C2: Jacket (natural right-facing: +1) - walks across foreground
+const JACKET_KEYS: Keyframe[] = [
+  { t: 0.0, x: 8, faceWorld: 1 },
+  { t: 5.8, x: 34, faceWorld: 1 },
+  { t: 12.5, x: 88, faceWorld: 1 },
+  { t: 13.0, x: 88, faceWorld: -1 },
+  { t: 20.5, x: 28, faceWorld: -1 },
+  { t: 24.0, x: 8, faceWorld: -1 },
+];
+
+// Background C: Scarf (natural left-facing: -1)
 const SCARF_KEYS: Keyframe[] = [
   { t: 0.0, x: 64, faceWorld: 1 },
   { t: 3.4, x: 86, faceWorld: 1 },
   { t: 3.8, x: 86, faceWorld: -1 },
-  { t: 10.1, x: 53, faceWorld: -1 }, // approaches D
-  { t: 13.8, x: 53, faceWorld: -1 }, // brief conversation pause with D
+  { t: 10.1, x: 53, faceWorld: -1 },
+  { t: 13.8, x: 53, faceWorld: -1 },
   { t: 14.1, x: 53, faceWorld: 1 },
-  { t: 17.2, x: 74, faceWorld: 1 }, // approaches B
-  { t: 20.9, x: 74, faceWorld: -1 }, // replies to B
+  { t: 17.2, x: 74, faceWorld: 1 },
+  { t: 20.9, x: 74, faceWorld: -1 },
   { t: 24.0, x: 64, faceWorld: -1 },
 ];
 
-// Background D: Walker (natural left-facing: -1). Starts at x=34 moving left!
+// Background D: Walker (natural left-facing: -1)
 const WALKER_KEYS: Keyframe[] = [
   { t: 0.0, x: 34, faceWorld: -1 },
   { t: 3.2, x: 14, faceWorld: -1 },
   { t: 3.6, x: 14, faceWorld: 1 },
-  { t: 10.1, x: 39, faceWorld: 1 }, // approaches C
-  { t: 13.8, x: 39, faceWorld: 1 }, // brief conversation pause with C
-  { t: 19.0, x: 82, faceWorld: 1 }, // continues right
+  { t: 10.1, x: 39, faceWorld: 1 },
+  { t: 13.8, x: 39, faceWorld: 1 },
+  { t: 19.0, x: 82, faceWorld: 1 },
   { t: 19.4, x: 82, faceWorld: -1 },
   { t: 24.0, x: 34, faceWorld: -1 },
+];
+
+// Background E: Sweater (natural right-facing: +1) - walks steadily in background
+const SWEATER_KEYS: Keyframe[] = [
+  { t: 0.0, x: 89, faceWorld: -1 },
+  { t: 7.5, x: 46, faceWorld: -1 },
+  { t: 13.2, x: 12, faceWorld: -1 },
+  { t: 13.7, x: 12, faceWorld: 1 },
+  { t: 21.0, x: 66, faceWorld: 1 },
+  { t: 24.0, x: 89, faceWorld: 1 },
 ];
 
 interface BubbleWindow {
@@ -157,13 +177,10 @@ interface BubbleWindow {
 }
 
 const BUBBLE_WINDOWS: BubbleWindow[] = [
-  // Exchange 1: A asks while walking (0.4..3.4), B replies while paused (3.65..6.65)
   { start: 0.4, end: 3.4, speaker: HERO_EXCHANGES[0].speakerA, text: HERO_EXCHANGES[0].question },
   { start: 3.65, end: 6.65, speaker: HERO_EXCHANGES[0].speakerB, text: HERO_EXCHANGES[0].reply },
-  // Exchange 2: C asks while walking (7.3..10.3), D replies while paused (10.6..13.6)
   { start: 7.3, end: 10.3, speaker: HERO_EXCHANGES[1].speakerA, text: HERO_EXCHANGES[1].question },
   { start: 10.6, end: 13.6, speaker: HERO_EXCHANGES[1].speakerB, text: HERO_EXCHANGES[1].reply },
-  // Exchange 3: B asks while walking (14.4..17.4), C replies while paused (17.7..20.7)
   { start: 14.4, end: 17.4, speaker: HERO_EXCHANGES[2].speakerA, text: HERO_EXCHANGES[2].question },
   { start: 17.7, end: 20.7, speaker: HERO_EXCHANGES[2].speakerB, text: HERO_EXCHANGES[2].reply },
 ];
@@ -211,10 +228,12 @@ function sampleBubble(t: number): BubbleFrame | null {
 
 function sampleScene(t: number): SceneFrame {
   return {
-    coat: evalTrack(t, COAT_KEYS, 1, 2.5),
-    backpack: evalTrack(t, BACKPACK_KEYS, -1, 2.5),
-    scarf: evalTrack(t, SCARF_KEYS, -1, 2.2),
-    walker: evalTrack(t, WALKER_KEYS, -1, 2.2),
+    coat: evalTrack(t, COAT_KEYS, 1, 2.6),
+    backpack: evalTrack(t, BACKPACK_KEYS, -1, 2.6),
+    jacket: evalTrack(t, JACKET_KEYS, 1, 2.4),
+    scarf: evalTrack(t, SCARF_KEYS, -1, 2.3),
+    walker: evalTrack(t, WALKER_KEYS, -1, 2.3),
+    sweater: evalTrack(t, SWEATER_KEYS, 1, 2.2),
     bubble: sampleBubble(t),
   };
 }
@@ -235,22 +254,11 @@ export const HeroChibiScene: React.FC = () => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [isPaused, setIsPaused] = useState(false);
   const [isInView, setIsInView] = useState(true);
-  const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
 
   const loopTimeRef = useRef(0);
   const lastTsRef = useRef<number | null>(null);
 
-  // Reduced-motion composed still frame (t = 2.0s: Coat & Backpack mid-crossing with first question)
-  const [frame, setFrame] = useState<SceneFrame>(() => sampleScene(2.0));
-
-  useEffect(() => {
-    if (typeof window === "undefined" || !window.matchMedia) return;
-    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const sync = () => setPrefersReducedMotion(mq.matches);
-    sync();
-    mq.addEventListener?.("change", sync);
-    return () => mq.removeEventListener?.("change", sync);
-  }, []);
+  const [frame, setFrame] = useState<SceneFrame>(() => sampleScene(0));
 
   useEffect(() => {
     const el = containerRef.current;
@@ -263,13 +271,9 @@ export const HeroChibiScene: React.FC = () => {
     return () => observer.disconnect();
   }, []);
 
-  const isAnimating = !isPaused && isInView && !prefersReducedMotion;
+  const isAnimating = !isPaused && isInView;
 
   useEffect(() => {
-    if (prefersReducedMotion) {
-      setFrame(sampleScene(2.0));
-      return;
-    }
     if (!isAnimating) {
       lastTsRef.current = null;
       return;
@@ -294,7 +298,7 @@ export const HeroChibiScene: React.FC = () => {
 
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
-  }, [isAnimating, prefersReducedMotion]);
+  }, [isAnimating]);
 
   const students: Array<{
     id: StudentId;
@@ -302,10 +306,12 @@ export const HeroChibiScene: React.FC = () => {
     layerClass: string;
     pose: WalkerFrame;
   }> = [
-    // Background path first (slightly smaller & higher)
+    // Background path (3 students)
+    { id: "sweater", src: "/sprites/student-sweater.svg", layerClass: "hero-walker-outer--bg-sweater", pose: frame.sweater },
     { id: "walker", src: "/sprites/student-walker.svg", layerClass: "hero-walker-outer--bg-walker", pose: frame.walker },
     { id: "scarf", src: "/sprites/student-scarf.svg", layerClass: "hero-walker-outer--bg-scarf", pose: frame.scarf },
-    // Foreground path second (slightly larger & lower)
+    // Foreground path (3 larger students)
+    { id: "jacket", src: "/sprites/student-jacket.svg", layerClass: "hero-walker-outer--fg-jacket", pose: frame.jacket },
     { id: "backpack", src: "/sprites/student-backpack.svg", layerClass: "hero-walker-outer--fg-backpack", pose: frame.backpack },
     { id: "coat", src: "/sprites/student-coat.svg", layerClass: "hero-walker-outer--fg-coat", pose: frame.coat },
   ];
@@ -315,7 +321,7 @@ export const HeroChibiScene: React.FC = () => {
       ref={containerRef}
       className={`chibi-scene-card${!isAnimating ? " is-paused" : ""}`}
       role="region"
-      aria-label="Animated campus courtyard scene showing four students walking along two paths and discussing scholarship deadlines, living costs, and required documents"
+      aria-label="Animated campus courtyard scene showing six students walking along two paths and discussing scholarship deadlines, living costs, and required documents"
     >
       {/* Warm ivory, soft grey, and beige campus courtyard backdrop */}
       <div className="chibi-layer-sky" aria-hidden="true">
@@ -335,31 +341,30 @@ export const HeroChibiScene: React.FC = () => {
 
           {/* Distant campus buildings in soft grey */}
           <g fill="#DFDDD7">
-            <rect x="44" y="148" width="224" height="170" rx="6" />
-            <polygon points="32,150 156,100 280,150" fill="#CECBC3" />
-            <rect x="256" y="188" width="230" height="130" rx="4" fill="#E7E5E0" />
-            <rect x="520" y="168" width="220" height="150" rx="6" fill="#E2E0DA" />
-            <polygon points="508,170 630,122 752,170" fill="#D2CFC7" />
+            <rect x="44" y="138" width="224" height="175" rx="6" />
+            <polygon points="32,140 156,90 280,140" fill="#CECBC3" />
+            <rect x="256" y="178" width="230" height="135" rx="4" fill="#E7E5E0" />
+            <rect x="520" y="158" width="220" height="155" rx="6" fill="#E2E0DA" />
+            <polygon points="508,160 630,112 752,160" fill="#D2CFC7" />
           </g>
           <g fill="#F8F6F1">
-            <rect x="76" y="180" width="28" height="42" rx="4" />
-            <rect x="142" y="180" width="28" height="42" rx="4" />
-            <rect x="208" y="180" width="28" height="42" rx="4" />
-            <rect x="292" y="214" width="24" height="36" rx="3" />
-            <rect x="348" y="214" width="24" height="36" rx="3" />
-            <rect x="404" y="214" width="24" height="36" rx="3" />
-            <rect x="556" y="198" width="28" height="42" rx="4" />
-            <rect x="616" y="198" width="28" height="42" rx="4" />
-            <rect x="676" y="198" width="28" height="42" rx="4" />
+            <rect x="76" y="170" width="28" height="42" rx="4" />
+            <rect x="142" y="170" width="28" height="42" rx="4" />
+            <rect x="208" y="170" width="28" height="42" rx="4" />
+            <rect x="292" y="204" width="24" height="36" rx="3" />
+            <rect x="348" y="204" width="24" height="36" rx="3" />
+            <rect x="404" y="204" width="24" height="36" rx="3" />
+            <rect x="556" y="188" width="28" height="42" rx="4" />
+            <rect x="616" y="188" width="28" height="42" rx="4" />
+            <rect x="676" y="188" width="28" height="42" rx="4" />
           </g>
 
-          {/* Subtle golden-yellow campus banner/accents */}
-          <rect x="148" y="120" width="16" height="16" rx="8" fill="#FFC72C" opacity="0.85" />
-          <rect x="622" y="140" width="16" height="16" rx="8" fill="#FFC72C" opacity="0.85" />
+          <rect x="148" y="110" width="16" height="16" rx="8" fill="#FFC72C" opacity="0.85" />
+          <rect x="622" y="130" width="16" height="16" rx="8" fill="#FFC72C" opacity="0.85" />
 
           {/* Background courtyard terrace & path */}
-          <rect x="0" y="308" width="800" height="192" fill="#EFE6D2" />
-          <rect x="0" y="308" width="800" height="6" fill="#DFD3B8" />
+          <rect x="0" y="302" width="800" height="198" fill="#EFE6D2" />
+          <rect x="0" y="302" width="800" height="6" fill="#DFD3B8" />
 
           {/* Foreground courtyard path */}
           <path d="M0 374 Q 400 360 800 374 L 800 500 L 0 500 Z" fill="#FFF8EB" />
@@ -367,7 +372,7 @@ export const HeroChibiScene: React.FC = () => {
         </svg>
       </div>
 
-      {/* Four students across two paths (no noticeboard) */}
+      {/* Six students across two paths */}
       <div className="chibi-actors-layer">
         {students.map((s) => {
           const isSpeaking = frame.bubble?.speaker === s.id;
@@ -407,18 +412,16 @@ export const HeroChibiScene: React.FC = () => {
         })}
       </div>
 
-      {/* Pause / Play control */}
-      {!prefersReducedMotion && (
-        <button
-          type="button"
-          className="chibi-playback-btn"
-          onClick={() => setIsPaused((p) => !p)}
-          aria-label={isPaused ? "Play campus scene animation" : "Pause campus scene animation"}
-          title={isPaused ? "Play animation" : "Pause animation"}
-        >
-          {isPaused ? <Play size={14} strokeWidth={2.2} /> : <Pause size={14} strokeWidth={2.2} />}
-        </button>
-      )}
+      {/* Pause / Play control (always visible so visitors can pause/resume anytime) */}
+      <button
+        type="button"
+        className="chibi-playback-btn"
+        onClick={() => setIsPaused((p) => !p)}
+        aria-label={isPaused ? "Play campus scene animation" : "Pause campus scene animation"}
+        title={isPaused ? "Play animation" : "Pause animation"}
+      >
+        {isPaused ? <Play size={14} strokeWidth={2.2} /> : <Pause size={14} strokeWidth={2.2} />}
+      </button>
     </div>
   );
 };
