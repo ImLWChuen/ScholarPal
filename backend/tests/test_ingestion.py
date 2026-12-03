@@ -901,3 +901,117 @@ async def test_phase5_matching_recovery_restores_freshness_and_whitespace_skips_
         await db.refresh(sch)
         assert sch.freshness == FreshnessStatus.FRESH.value
         assert sch.last_verified_at == t3.replace(tzinfo=None)
+
+
+@pytest.mark.asyncio
+async def test_pr22_failed_idempotent_replay_and_provenance_recovery(async_db):
+    await _seed_khazanah_source(async_db, include_admin=True)
+    listing_url = "https://www.yayasankhazanah.com.my/scholarship-programmes"
+    apply_url = "https://apply.yayasankhazanah.com.my/apply-global"
+    t1 = datetime(2026, 12, 1, 2, 0, tzinfo=UTC)
+    t2 = datetime(2026, 12, 2, 2, 0, tzinfo=UTC)
+    t3 = datetime(2026, 12, 3, 2, 0, tzinfo=UTC)
+    listing_snapshot = "# Yayasan Programmes\n\n2027 intake open."
+    listing_hash = compute_content_hash(listing_snapshot)
+
+    async with async_db() as db:
+        source = await db.get(Source, "src-yayasan-khazanah")
+        assert source is not None
+        source.config = {"spider_name": "yayasan_khazanah", "listing_url": listing_url}
+        await db.commit()
+
+        ret1 = await ingestion_service.record_retrieval(
+            db,
+            RetrievalIngestRequest(
+                source_id="src-yayasan-khazanah",
+                url=listing_url,
+                status=RetrievalStatus.SUCCESS,
+                http_status_code=200,
+                cleaned_snapshot=listing_snapshot,
+                retrieved_at=t1,
+            ),
+        )
+        res1 = await ingestion_service.process_retrieval(
+            db,
+            ret1.id,
+            programmes=[
+                ExtractedProgrammeCandidate(
+                    title="Khazanah Apply Link Programme",
+                    provider="Yayasan Khazanah",
+                    official_portal_url=apply_url,
+                    programme_key="khazanah-apply-link",
+                    application_cycle="2027",
+                )
+            ],
+        )
+        ver1 = res1.created_versions[0]
+        ver1.status = VersionStatus.APPROVED.value
+        ver1.approved_by = "usr-admin-1"
+        ver1.approved_at = t1
+        await db.commit()
+        sch_id = ver1.scholarship_id
+
+        # Record a failed listing retrieval -> marks scholarship uncertain
+        await ingestion_service.record_retrieval(
+            db,
+            RetrievalIngestRequest(
+                source_id="src-yayasan-khazanah",
+                url=listing_url,
+                status=RetrievalStatus.FAILED,
+                http_status_code=503,
+                error="Upstream timeout",
+                retrieved_at=t2,
+                idempotency_key="fail-listing-t2",
+            ),
+        )
+        sch = await db.get(Scholarship, sch_id)
+        assert sch is not None
+        assert sch.freshness == FreshnessStatus.UNCERTAIN.value
+
+        # Replaying an older timestamped success MUST NOT clear uncertainty past t2 failure
+        refreshed_old = await retrieval_repository.refresh_verified_scholarships(
+            db,
+            source_id="src-yayasan-khazanah",
+            url=listing_url,
+            content_hash=listing_hash,
+            verified_at=t1,
+        )
+        assert refreshed_old == []
+        await db.refresh(sch)
+        assert sch.freshness == FreshnessStatus.UNCERTAIN.value
+
+        # Newer listing crawl (t3 > t2) restores freshness via retrieval URL provenance
+        ret3 = await ingestion_service.record_retrieval(
+            db,
+            RetrievalIngestRequest(
+                source_id="src-yayasan-khazanah",
+                url=listing_url,
+                status=RetrievalStatus.SUCCESS,
+                http_status_code=200,
+                cleaned_snapshot=listing_snapshot,
+                retrieved_at=t3,
+            ),
+        )
+        res3 = await ingestion_service.process_retrieval(db, ret3.id)
+        assert res3.claim_status == "duplicate_skipped"
+        await db.refresh(sch)
+        assert sch.freshness == FreshnessStatus.FRESH.value
+        assert sch.last_verified_at == t3.replace(tzinfo=None)
+
+        # Replaying an existing failed idempotent key keeps the scholarship uncertain
+        sch.freshness = FreshnessStatus.FRESH.value
+        await db.commit()
+        await ingestion_service.record_retrieval(
+            db,
+            RetrievalIngestRequest(
+                source_id="src-yayasan-khazanah",
+                url=listing_url,
+                status=RetrievalStatus.FAILED,
+                http_status_code=503,
+                error="Upstream timeout",
+                retrieved_at=t2,
+                idempotency_key="fail-listing-t2",
+            ),
+        )
+        await db.refresh(sch)
+        assert sch.freshness == FreshnessStatus.UNCERTAIN.value

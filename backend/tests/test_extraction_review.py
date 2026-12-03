@@ -371,7 +371,8 @@ async def test_phase6_completion_check_valid_missing_deadline_and_invalid_respon
             assert res_valid.version is not None
             assert res_valid.version.status == VersionStatus.DRAFT.value
             assert res_valid.version.retrieval_id == ret_valid.id
-            assert res_valid.version.deadline == datetime(2027, 3, 31, 23, 59)
+            assert res_valid.version.deadline is not None
+            assert res_valid.version.deadline.replace(tzinfo=None) == datetime(2027, 3, 31, 23, 59)
             assert len(res_valid.requirements) == 2
             assert res_valid.requirements[0].type == "academic_cgpa"
             assert res_valid.requirements[0].operator == "gte"
@@ -469,6 +470,7 @@ async def test_missing_cycle_routes_to_clarification_and_db_failure_rolls_back_a
         )
 
         # Simulate DB failure during child persistence -> full rollback leaves zero partial rows
+        scholarships_before = len((await db.execute(select(Scholarship))).scalars().all())
         versions_before = len((await db.execute(select(ScholarshipVersion))).scalars().all())
         reqs_before = len((await db.execute(select(Requirement))).scalars().all())
         docs_before = len((await db.execute(select(RequiredDocument))).scalars().all())
@@ -484,9 +486,126 @@ async def test_missing_cycle_routes_to_clarification_and_db_failure_rolls_back_a
                 db, ret_db_fail.id, llm_client=static_llm
             )
 
+        assert len((await db.execute(select(Scholarship))).scalars().all()) == scholarships_before
         assert (
             len((await db.execute(select(ScholarshipVersion))).scalars().all()) == versions_before
         )
         assert len((await db.execute(select(Requirement))).scalars().all()) == reqs_before
         assert len((await db.execute(select(RequiredDocument))).scalars().all()) == docs_before
         assert (await db.execute(select(ExtractionReview))).scalars().all() != []
+
+
+@pytest.mark.asyncio
+async def test_pr22_schema_and_llm_client_validation_hardening():
+    async def list_envelope_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=["unexpected", "array"])
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(list_envelope_handler)
+    ) as list_http_client:
+        client = LLMClient(api_key="test-key", http_client=list_http_client)
+        with pytest.raises(LLMExtractionError, match="JSON object"):
+            await client.extract_structured("Source text", StructuredScholarshipExtraction)
+
+    # Reject dict coercion in text fields
+    with pytest.raises(ValidationError):
+        StructuredScholarshipExtraction.model_validate(
+            {
+                "title": {"bad": "object"},
+                "provider": "Yayasan Khazanah",
+            }
+        )
+
+    # Reject non-finite numbers and booleans
+    for bad_req in [
+        {"type": "academic_cgpa", "operator": "gte", "value": float("nan")},
+        {"type": "household_income_max", "operator": "lte", "value": float("inf")},
+        {"type": "age_max", "operator": "lte", "value": float("inf")},
+        {
+            "type": "academic_cgpa_or_spm",
+            "operator": "gte",
+            "value": {"cgpa": None, "spm_a_count": None},
+        },
+        {"type": "academic_cgpa_or_spm", "operator": "gte", "value": {"spm_a_count": True}},
+        {"type": "academic_cgpa_or_spm", "operator": "gte", "value": {"spm_a_count": 5.5}},
+        {"type": "study_level", "operator": "in", "value": ["undergraduate", ""]},
+    ]:
+        with pytest.raises(ValidationError):
+            ExtractedRequirement.model_validate(bad_req)
+
+    # Valid normalized outputs
+    normalized_study = ExtractedRequirement.model_validate(
+        {"type": "study_level", "operator": "in", "value": ["degree", "masters"]}
+    )
+    assert normalized_study.value == ["Undergraduate", "Postgraduate"]
+
+    normalized_or = ExtractedRequirement.model_validate(
+        {"type": "academic_cgpa_or_spm", "operator": "gte", "value": {"spm_a_count": "6"}}
+    )
+    assert normalized_or.value == {"spm_a_count": 6}
+
+
+@pytest.mark.asyncio
+async def test_pr22_extraction_cycle_conflict_canonical_key_and_releases_read_tx(async_db):
+    ret_open = await _seed_source_and_retrieval(
+        async_db,
+        retrieval_suffix="open-vs-model",
+        snapshot="# Khazanah Global\n\n2026 Intake Closed. 2027 Intake Open. Minimum CGPA 3.50.",
+    )
+    ret_closed = await _seed_source_and_retrieval(
+        async_db,
+        retrieval_suffix="closed-only",
+        snapshot="# Khazanah Closed Programme\n\n2026 Intake Closed. Minimum CGPA 3.50.",
+    )
+
+    tx_state_during_llm: list[bool] = []
+
+    class _CheckingLLM(LLMClient):
+        def __init__(self, db_session, mapping: dict[str, dict[str, object]]) -> None:
+            super().__init__(api_key="test-key")
+            self._db_session = db_session
+            self._mapping = mapping
+
+        async def extract_structured(self, raw_html_or_text: str, response_schema):
+            tx_state_during_llm.append(self._db_session.in_transaction())
+            return response_schema.model_validate(self._mapping[raw_html_or_text])
+
+    async with async_db() as db:
+        client = _CheckingLLM(
+            db,
+            {
+                ret_open.cleaned_snapshot: {
+                    "title": "Khazanah Global Scholarship",
+                    "provider": "Yayasan Khazanah",
+                    "programme_key": "hallucinated-llm-key",
+                    "application_cycle": "2026",
+                    "requirements": [{"type": "academic_cgpa", "operator": "gte", "value": 3.5}],
+                },
+                ret_closed.cleaned_snapshot: {
+                    "title": "Khazanah Closed Programme",
+                    "provider": "Yayasan Khazanah",
+                    "programme_key": "closed-prog",
+                    "application_cycle": "2026",
+                    "requirements": [],
+                },
+            },
+        )
+        res_open = await extraction_review_service.extract_from_retrieval(
+            db, ret_open.id, llm_client=client
+        )
+        assert tx_state_during_llm == [False]
+        assert res_open.status == "draft_created"
+        assert res_open.version is not None
+        assert res_open.version.application_cycle == "2027"
+        assert res_open.version.raw_extracted_data["programme_key"] == "hallucinated-llm-key"
+
+        sch = await db.get(Scholarship, res_open.version.scholarship_id)
+        assert sch is not None
+        assert sch.programme_key == "khazanah-global-scholarship-open-vs-model"
+
+        res_closed = await extraction_review_service.extract_from_retrieval(
+            db, ret_closed.id, llm_client=client
+        )
+        assert res_closed.status == "needs_clarification"
+        assert res_closed.version is None
+        assert res_closed.clarification is not None

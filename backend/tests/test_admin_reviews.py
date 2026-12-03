@@ -20,12 +20,13 @@ from app.domain.eligibility_impact.models import Requirement
 from app.domain.extraction_review.models import EvidenceCheck, ExtractionReview, RequiredDocument
 from app.domain.profile_preparation.models import User
 from app.domain.scholarship_discovery.models import (
+    Retrieval,
     Scholarship,
     ScholarshipVersion,
     Source,
     VersionStatus,
 )
-from app.domain.shared_enums import EvidenceLabel, UserRole
+from app.domain.shared_enums import EvidenceLabel, FreshnessStatus, RetrievalStatus, UserRole
 from app.repositories.review_repository import StaleReviewDecisionError, review_repository
 
 
@@ -624,3 +625,134 @@ async def test_reject_stale_decision_concurrency_and_atomic_rollback(
             assert len(audits) == 1
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_pr22_clarification_queue_superseded_approval_and_freshness_provenance(
+    async_client: AsyncClient,
+    async_db,
+):
+    ctx = await _seed_admin_review_fixtures(async_db)
+    admin_headers = {"Authorization": f"Bearer {ctx['admin1_token']}"}
+
+    # 1. Missing-cycle crawl creates versionless clarification visible in queue & detail
+    await async_client.post(
+        "/api/v1/ingestion/retrievals",
+        headers=ctx["service_headers"],
+        json={
+            "source_id": "src-yayasan-khazanah",
+            "url": "https://www.yayasankhazanah.com.my/scholarship-programmes/clarify-me",
+            "status": "success",
+            "http_status_code": 200,
+            "cleaned_snapshot": (
+                "# Clarify Programme\n\nApplications open yearly without year label."
+            ),
+            "title": "Clarify Programme",
+            "programme_key": "clarify-me",
+        },
+    )
+
+    queue_resp = await async_client.get(
+        "/api/v1/admin/reviews",
+        params={"status": "needs_clarification"},
+        headers=admin_headers,
+    )
+    assert queue_resp.status_code == 200
+    clar_items = queue_resp.json()
+    assert len(clar_items) == 1
+    clar_item = clar_items[0]
+    assert clar_item["version_id"] is None
+    assert clar_item["clarification_id"] == clar_item["id"]
+    assert clar_item["application_cycle"] is None
+    assert clar_item["review_status"] == "needs_clarification"
+
+    detail_resp = await async_client.get(
+        f"/api/v1/admin/reviews/{clar_item['id']}",
+        headers=admin_headers,
+    )
+    assert detail_resp.status_code == 200
+    assert detail_resp.json()["application_cycle"] is None
+    assert detail_resp.json()["cleaned_snapshot"].startswith("# Clarify Programme")
+
+    # Cannot directly decide on a versionless clarification -> 409 Conflict
+    decide_clar_resp = await async_client.post(
+        f"/api/v1/admin/reviews/{clar_item['id']}/decision",
+        headers=admin_headers,
+        json={"decision": "approve"},
+    )
+    assert decide_clar_resp.status_code == 409
+
+    # 2. Superseded lower version approval returns 409 Conflict after newer version approved
+    t_old = datetime(2026, 12, 1, 2, 0, tzinfo=UTC)
+    t_fail = datetime(2026, 12, 2, 2, 0, tzinfo=UTC)
+    async with async_db() as db:
+        sch = Scholarship(
+            id="sch-superseded",
+            source_id="src-yayasan-khazanah",
+            title="Superseded Scholarship",
+            provider="Yayasan Khazanah",
+            programme_key="superseded-scholarship",
+            official_portal_url="https://www.yayasankhazanah.com.my/superseded",
+            status="open",
+            freshness=FreshnessStatus.UNCERTAIN.value,
+            last_verified_at=t_old,
+        )
+        ret_ok = Retrieval(
+            id="ret-old-ok",
+            source_id="src-yayasan-khazanah",
+            url=sch.official_portal_url,
+            status=RetrievalStatus.SUCCESS.value,
+            http_status_code=200,
+            retrieved_at=t_old,
+        )
+        ret_newer_fail = Retrieval(
+            id="ret-newer-fail",
+            source_id="src-yayasan-khazanah",
+            url=sch.official_portal_url,
+            status=RetrievalStatus.FAILED.value,
+            http_status_code=503,
+            error="Portal down",
+            retrieved_at=t_fail,
+        )
+        v1 = ScholarshipVersion(
+            id="ver-sup-1",
+            scholarship_id=sch.id,
+            retrieval_id=ret_ok.id,
+            application_cycle="2027",
+            version_number=1,
+            title="Superseded Scholarship v1",
+            status=VersionStatus.DRAFT.value,
+        )
+        v2 = ScholarshipVersion(
+            id="ver-sup-2",
+            scholarship_id=sch.id,
+            retrieval_id=ret_ok.id,
+            application_cycle="2027",
+            version_number=2,
+            title="Superseded Scholarship v2",
+            status=VersionStatus.DRAFT.value,
+        )
+        db.add_all([sch, ret_ok, ret_newer_fail, v1, v2])
+        await db.commit()
+
+    # Approve v2 while ret_newer_fail is newer -> approves v2 but MUST preserve UNCERTAIN & t_old
+    approve_v2 = await async_client.post(
+        "/api/v1/admin/reviews/ver-sup-2/decision",
+        headers=admin_headers,
+        json={"decision": "approve"},
+    )
+    assert approve_v2.status_code == 200
+    async with async_db() as db:
+        sch_reloaded = await db.get(Scholarship, "sch-superseded")
+        assert sch_reloaded is not None
+        assert sch_reloaded.title == "Superseded Scholarship v2"
+        assert sch_reloaded.freshness == FreshnessStatus.UNCERTAIN.value
+        assert sch_reloaded.last_verified_at == t_old.replace(tzinfo=None)
+
+    # Attempt to approve older v1 for the same cycle -> 409 Conflict
+    approve_v1 = await async_client.post(
+        "/api/v1/admin/reviews/ver-sup-1/decision",
+        headers=admin_headers,
+        json={"decision": "approve"},
+    )
+    assert approve_v1.status_code == 409

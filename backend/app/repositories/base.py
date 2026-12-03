@@ -11,6 +11,20 @@ from app.core.db import Base
 ModelType = TypeVar("ModelType", bound=Base)
 
 
+def supports_row_locks(db: AsyncSession) -> bool:
+    """Return True when the bound SQLAlchemy dialect supports SELECT ... FOR UPDATE."""
+    try:
+        bind = db.get_bind()
+    except Exception:
+        return False
+    return bind is not None and bind.dialect.name != "sqlite"
+
+
+def with_row_lock(stmt: Select[Any], db: AsyncSession) -> Select[Any]:
+    """Attach FOR UPDATE when executing on a row-locking dialect such as PostgreSQL."""
+    return stmt.with_for_update() if supports_row_locks(db) else stmt
+
+
 class BaseRepository(Generic[ModelType]):
     """Generic asynchronous base repository providing standard CRUD operations."""
 

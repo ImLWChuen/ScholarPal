@@ -96,7 +96,7 @@ class Settings(BaseSettings):
 
     # External AI Providers (LLM + Jev)
     LLM_API_KEY: str | None = None
-    LLM_MODEL: str = "gemini-1.5-pro"
+    LLM_MODEL: str = "gemini-2.5-flash"
     LLM_API_BASE_URL: str = "https://generativelanguage.googleapis.com/v1beta"
     LLM_TIMEOUT_SECONDS: float = Field(default=30.0, gt=0)
     JEV_API_KEY: str | None = None
