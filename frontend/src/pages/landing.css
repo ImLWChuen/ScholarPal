@@ -671,8 +671,12 @@
 
 .landing-section-head {
   text-align: center;
-  max-width: 640px;
+  max-width: 780px;
   margin: 0 auto 2.15rem;
+}
+
+.landing-section-head h2 {
+  text-wrap: balance;
 }
 
 .landing-benefits-grid {
