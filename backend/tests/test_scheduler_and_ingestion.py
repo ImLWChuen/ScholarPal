@@ -70,11 +70,11 @@ def test_cron_due_time_evaluation():
     assert is_source_due(hourly_source, datetime(2026, 12, 3, 11, 0, tzinfo=UTC)) is True
 
 
-def test_discover_registered_spiders_finds_yayasan_khazanah():
+def test_discover_registered_spiders_finds_yayasan_khazanah_and_jpa():
     spiders = discover_registered_spiders()
     assert spiders is not None
     assert "yayasan_khazanah" in spiders
-    assert "jpa" not in spiders
+    assert "jpa" in spiders
     assert "bnm" not in spiders
 
 
@@ -113,6 +113,15 @@ async def test_scheduler_runs_active_due_once_and_skips_inactive_and_unimplement
                     is_active=True,
                     last_retrieved_at=None,
                 ),
+                Source(
+                    id="src-bank-negara-malaysia",
+                    name="Bank Negara Malaysia",
+                    base_url="https://www.bnm.gov.my",
+                    config={"spider_name": "bnm"},
+                    schedule="0 2 * * *",
+                    is_active=True,
+                    last_retrieved_at=None,
+                ),
             ]
         )
         await db.commit()
@@ -137,9 +146,9 @@ async def test_scheduler_runs_active_due_once_and_skips_inactive_and_unimplement
         now=second_tick,
     )
 
-    assert ran_first == ["src-yayasan-khazanah"]
+    assert sorted(ran_first) == ["src-jpa-penajaan", "src-yayasan-khazanah"]
     assert ran_second == []
-    assert launched_calls == ["src-yayasan-khazanah"]
+    assert sorted(launched_calls) == ["src-jpa-penajaan", "src-yayasan-khazanah"]
 
 
 @pytest.mark.asyncio

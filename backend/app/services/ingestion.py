@@ -194,6 +194,9 @@ def _derive_programme_key_from_url(url: str) -> str | None:
     if not path:
         return None
     slug = unquote(path.rsplit("/", 1)[-1]).strip().lower()
+    for ext in (".html", ".htm"):
+        if slug.endswith(ext):
+            slug = slug[: -len(ext)]
     return slug or None
 
 
@@ -304,6 +307,8 @@ class IngestionService(BaseService[RetrievalRepository]):
             default_title=payload.title,
             default_programme_key=payload.programme_key,
             default_application_cycle=payload.application_cycle,
+            attachment_urls=payload.attachment_urls,
+            attachment_warnings=payload.attachment_warnings,
         )
         await db.refresh(retrieval)
         return retrieval, result
@@ -332,6 +337,8 @@ class IngestionService(BaseService[RetrievalRepository]):
         *,
         programmes: Sequence[ExtractedProgrammeCandidate] | None = None,
         attachment_texts: Sequence[str] | None = None,
+        attachment_urls: Sequence[str] | None = None,
+        attachment_warnings: Sequence[str] | None = None,
         stale_after_seconds: int = 300,
         default_title: str | None = None,
         default_programme_key: str | None = None,
@@ -429,27 +436,36 @@ class IngestionService(BaseService[RetrievalRepository]):
                     explicit_cycle=cand.application_cycle,
                 )
                 if cycle is None:
+                    notes = "Source did not clearly identify an application cycle."
+                    extra_data: dict[str, Any] = {
+                        "retrieval_id": retrieval.id,
+                        "source_id": retrieval.source_id,
+                        "programme_key": cand.programme_key,
+                        "title": cand.title,
+                        "provider": cand.provider,
+                        "deadline": cand.deadline.isoformat() if cand.deadline else None,
+                        "cleaned_snapshot": (
+                            cand.section_text
+                            if cand.section_text is not None
+                            else retrieval.cleaned_snapshot
+                        ),
+                        "clarification_reason": "application_cycle_missing",
+                        "raw_extracted_data": cand.raw_extracted_data,
+                    }
+                    if attachment_urls:
+                        extra_data["attachment_urls"] = list(attachment_urls)
+                    if attachment_warnings:
+                        extra_data["attachment_warnings"] = list(attachment_warnings)
+                        notes = f"{notes} Unreadable PDF attachment(s): " + "; ".join(
+                            attachment_warnings
+                        )
                     clarification = ExtractionReview(
                         id=f"rev_{uuid.uuid4().hex[:12]}",
                         scholarship_id=scholarship.id,
                         source_url=retrieval.url,
-                        extracted_data={
-                            "retrieval_id": retrieval.id,
-                            "source_id": retrieval.source_id,
-                            "programme_key": cand.programme_key,
-                            "title": cand.title,
-                            "provider": cand.provider,
-                            "deadline": cand.deadline.isoformat() if cand.deadline else None,
-                            "cleaned_snapshot": (
-                                cand.section_text
-                                if cand.section_text is not None
-                                else retrieval.cleaned_snapshot
-                            ),
-                            "clarification_reason": "application_cycle_missing",
-                            "raw_extracted_data": cand.raw_extracted_data,
-                        },
+                        extracted_data=extra_data,
                         review_status="needs_clarification",
-                        admin_notes="Source did not clearly identify an application cycle.",
+                        admin_notes=notes,
                     )
                     db.add(clarification)
                     clarifications.append(clarification)
@@ -467,6 +483,30 @@ class IngestionService(BaseService[RetrievalRepository]):
                     raw_extracted_data=cand.raw_extracted_data,
                 )
                 created_versions.append(version)
+
+            if attachment_warnings and created_versions:
+                target_version = created_versions[0] if len(created_versions) == 1 else None
+                pdf_clarification = ExtractionReview(
+                    id=f"rev_{uuid.uuid4().hex[:12]}",
+                    scholarship_id=created_versions[0].scholarship_id,
+                    source_url=retrieval.url,
+                    extracted_data={
+                        "retrieval_id": retrieval.id,
+                        "source_id": retrieval.source_id,
+                        "scholarship_version_id": target_version.id if target_version else None,
+                        "attachment_urls": list(attachment_urls or []),
+                        "attachment_warnings": list(attachment_warnings),
+                        "clarification_reason": "unreadable_pdf_attachment",
+                        "cleaned_snapshot": retrieval.cleaned_snapshot,
+                    },
+                    review_status="needs_clarification",
+                    admin_notes=(
+                        "Unreadable PDF attachment(s) flagged for review: "
+                        + "; ".join(attachment_warnings)
+                    ),
+                )
+                db.add(pdf_clarification)
+                clarifications.append(pdf_clarification)
 
             await self.repository.mark_claim_processed(
                 db,

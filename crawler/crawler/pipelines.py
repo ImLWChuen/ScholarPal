@@ -15,12 +15,14 @@ import re
 import tempfile
 import time
 from contextlib import nullcontext
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 
 import httpx
 import trafilatura
 from bs4 import BeautifulSoup, Tag
+from pypdf import PdfReader
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +35,10 @@ _NOISE_SELECTORS = (
     "header",
     "footer",
     "[role='navigation']",
+    "[aria-label='Breadcrumb']",
+    ".uk-breadcrumb",
+    ".tm-header",
+    ".tm-header-mobile",
     "#main-header",
     "#scrolled-header",
     ".main-notice",
@@ -40,7 +46,24 @@ _NOISE_SELECTORS = (
     ".generic_popup",
 )
 _MIN_MEANINGFUL_CHARS = 25
+_MIN_PDF_MEANINGFUL_CHARS = 15
 _MULTI_BLANK_RE = re.compile(r"\n{3,}")
+
+
+def _extract_pdf_text(raw_bytes: bytes) -> tuple[str | None, str | None]:
+    """Extract text from PDF bytes using pypdf; return (text, warning_reason)."""
+    if not raw_bytes:
+        return None, "empty PDF payload"
+    try:
+        reader = PdfReader(BytesIO(raw_bytes))
+        pages_text = [_normalize_text(page.extract_text() or "") for page in reader.pages]
+    except Exception as exc:
+        return None, f"corrupt or unsupported PDF ({exc})"
+
+    combined = _normalize_text("\n\n".join(part for part in pages_text if part))
+    if len(combined) < _MIN_PDF_MEANINGFUL_CHARS:
+        return None, "scanned or image-only PDF with no selectable text"
+    return combined, None
 
 
 def _normalize_text(text: str) -> str:
@@ -151,6 +174,71 @@ class ContentCleaningPipeline:
         item["freshness"] = "uncertain"
         item["error"] = reason
 
+    def _process_attachments(
+        self,
+        item: Any,
+    ) -> tuple[list[str], list[str], list[str], bool]:
+        """
+        Extract text from linked PDF attachments, preserving URLs and flagging
+        unreadable or failed PDFs for admin review.
+        Returns (attachment_urls, sections, warnings, has_readable_pdf_text).
+        """
+        attachments = list(item.get("attachments") or [])
+        seen_urls: set[str] = set()
+        attachment_urls: list[str] = []
+        sections: list[str] = []
+        warnings: list[str] = list(item.get("attachment_warnings") or [])
+        has_readable_pdf = False
+
+        for pre_url in item.get("attachment_urls") or []:
+            if isinstance(pre_url, str) and pre_url and pre_url not in seen_urls:
+                seen_urls.add(pre_url)
+                attachment_urls.append(pre_url)
+
+        for att in attachments:
+            att_url = str(att.get("url") or "").strip()
+            if att_url and att_url not in seen_urls:
+                seen_urls.add(att_url)
+                attachment_urls.append(att_url)
+
+            if att.get("error"):
+                reason = f"Failed to download PDF ({att_url}): {att['error']}"
+                warnings.append(reason)
+                sections.append(f"### PDF Attachment: {att_url}\n[UNREADABLE PDF - {att['error']}]")
+                continue
+
+            raw_text = att.get("text")
+            if isinstance(raw_text, str):
+                normalized_override = _normalize_text(raw_text)
+                if len(normalized_override) >= _MIN_PDF_MEANINGFUL_CHARS:
+                    pdf_text, warn = normalized_override, None
+                else:
+                    pdf_text, warn = None, "scanned or image-only PDF with no selectable text"
+            else:
+                raw_bytes = att.get("raw_bytes") or b""
+                pdf_text, warn = _extract_pdf_text(raw_bytes)
+
+            if pdf_text is not None:
+                has_readable_pdf = True
+                sections.append(f"### PDF Attachment: {att_url}\n{pdf_text}")
+            elif warn:
+                warnings.append(f"Unreadable PDF ({att_url}): {warn}")
+                sections.append(f"### PDF Attachment: {att_url}\n[UNREADABLE PDF - {warn}]")
+
+        return attachment_urls, sections, warnings, has_readable_pdf
+
+    @staticmethod
+    def _sanitize_attachment_metadata(item: Any) -> None:
+        if "attachments" in item:
+            item["attachments"] = [
+                {
+                    "url": str(att.get("url") or ""),
+                    "http_status": att.get("http_status"),
+                    "error": att.get("error"),
+                }
+                for att in (item.get("attachments") or [])
+            ]
+
     def process_item(self, item):
         if item.get("retrieval_status") == "failed":
             item["extracted_text"] = ""
@@ -158,17 +246,44 @@ class ContentCleaningPipeline:
             return item
 
         raw_html = item.get("raw_html")
-        if not raw_html or not str(raw_html).strip():
-            self._mark_parsing_failure(item, "Parsing failed: empty HTML response")
+        cleaned_html = self.clean_html(str(raw_html)) if raw_html and str(raw_html).strip() else ""
+        attachment_urls, att_sections, att_warnings, has_readable_pdf = self._process_attachments(
+            item
+        )
+
+        html_meaningful = len(cleaned_html) >= _MIN_MEANINGFUL_CHARS
+        if not html_meaningful and not has_readable_pdf:
+            reason = (
+                "Parsing failed: empty or menu-only content"
+                if raw_html and str(raw_html).strip()
+                else "Parsing failed: empty HTML response"
+            )
+            self._mark_parsing_failure(item, reason)
+            self._sanitize_attachment_metadata(item)
+            if attachment_urls:
+                item["attachment_urls"] = attachment_urls
+            if att_warnings:
+                item["attachment_warnings"] = att_warnings
             return item
 
-        cleaned = self.clean_html(str(raw_html))
-        if len(cleaned) < _MIN_MEANINGFUL_CHARS:
-            self._mark_parsing_failure(item, "Parsing failed: empty or menu-only content")
-            return item
+        parts: list[str] = []
+        if html_meaningful:
+            parts.append(cleaned_html)
+        if att_sections:
+            parts.append("## Linked PDF Attachments\n\n" + "\n\n".join(att_sections))
+        if att_warnings:
+            parts.append(
+                "## Attachment Review Notices\n"
+                + "\n".join(f"- {warning}" for warning in att_warnings)
+            )
 
-        item["extracted_text"] = _normalize_text(cleaned)
+        item["extracted_text"] = _normalize_text("\n\n".join(parts))
         item["content_hash"] = compute_content_hash(item["extracted_text"])
+        self._sanitize_attachment_metadata(item)
+        if attachment_urls:
+            item["attachment_urls"] = attachment_urls
+        if att_warnings:
+            item["attachment_warnings"] = att_warnings
         return item
 
 
@@ -257,6 +372,10 @@ class BackendSyncPipeline:
             payload["title"] = item["extracted_title"]
         if item.get("programme_id"):
             payload["programme_key"] = item["programme_id"]
+        if item.get("attachment_urls"):
+            payload["attachment_urls"] = list(item["attachment_urls"])
+        if item.get("attachment_warnings"):
+            payload["attachment_warnings"] = list(item["attachment_warnings"])
         return payload
 
     def _request_headers(self) -> dict[str, str]:

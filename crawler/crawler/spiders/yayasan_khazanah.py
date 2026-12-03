@@ -10,9 +10,9 @@ from __future__ import annotations
 
 import re
 from typing import ClassVar
-from urllib.parse import unquote, urljoin, urlparse
+from urllib.parse import urljoin, urlparse
 
-from crawler.spiders.base_spider import BaseScholarshipSpider
+from crawler.spiders.base_spider import BaseScholarshipSpider, extract_programme_id_from_url
 
 _XTOPIA_PROGRAMME_URL_RE = re.compile(
     r"https://www\.yayasankhazanah\.com\.my/scholarship-programmes/([A-Za-z0-9%\-_]+)"
@@ -72,11 +72,7 @@ class YayasanKhazanahSpider(BaseScholarshipSpider):
 
     def _extract_programme_id(self, url: str) -> str | None:
         """Derive a stable slug identifier from the programme detail URL."""
-        path = urlparse(url).path.strip("/")
-        if not path:
-            return None
-        slug = unquote(path.rsplit("/", 1)[-1]).strip().lower()
-        return slug or None
+        return extract_programme_id_from_url(url)
 
     def parse(self, response):
         """Discover programme detail URLs on the listing page and follow them."""
@@ -89,10 +85,13 @@ class YayasanKhazanahSpider(BaseScholarshipSpider):
 
     def parse_programme(self, response):
         """Parse a Yayasan Khazanah programme detail page into RawScholarshipItem."""
-        raw_title = (
-            response.css('meta[property="og:title"]::attr(content)').get()
-            or response.css("h1::text").get()
-            or response.css("title::text").get(default="")
+        raw_title = self.extract_title_from_response(
+            response,
+            selectors=(
+                'meta[property="og:title"]::attr(content)',
+                "h1",
+                "title",
+            ),
         )
         title = self._clean_programme_title(raw_title)
         programme_id = self._extract_programme_id(response.url)

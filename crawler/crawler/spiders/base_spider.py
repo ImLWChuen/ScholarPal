@@ -3,12 +3,25 @@ Base spider template for Malaysian scholarship portals.
 """
 
 from datetime import UTC, datetime
-from typing import ClassVar
+from typing import Any, ClassVar
+from urllib.parse import unquote, urlparse
 
 import scrapy
 from scrapy.spidermiddlewares.httperror import HttpError
 
 from crawler.items import RawScholarshipItem
+
+
+def extract_programme_id_from_url(url: str) -> str | None:
+    """Derive a stable canonical slug identifier from a programme detail URL."""
+    path = urlparse(url).path.strip("/")
+    if not path:
+        return None
+    slug = unquote(path.rsplit("/", 1)[-1]).strip().lower()
+    for ext in (".html", ".htm"):
+        if slug.endswith(ext):
+            slug = slug[: -len(ext)]
+    return slug or None
 
 
 class BaseScholarshipSpider(scrapy.Spider):
@@ -51,39 +64,73 @@ class BaseScholarshipSpider(scrapy.Spider):
             """Fallback entrypoint for Scrapy versions prior to 2.13."""
             return self._iter_initial_requests()
 
-    def extract_title_from_response(self, response) -> str:
-        """Return a cleaned page title from common HTML title elements."""
-        for selector in (
-            "h1::text",
+    def extract_title_from_response(
+        self,
+        response,
+        selectors: tuple[str, ...] = (
+            "h1",
             'meta[property="og:title"]::attr(content)',
-            "title::text",
-        ):
-            raw = response.css(selector).get(default="").strip()
-            if raw:
-                return raw
+            "title",
+        ),
+    ) -> str:
+        """Return a cleaned page title, including text inside nested heading elements."""
+        for selector in selectors:
+            if "::attr(" in selector or "::text" in selector:
+                raw = " ".join(response.css(selector).get(default="").split())
+                if raw:
+                    return raw
+                continue
+            for node in response.css(selector):
+                raw = " ".join(" ".join(node.css("::text").getall()).split())
+                if raw:
+                    return raw
         return ""
 
     def build_raw_item(
         self,
-        response,
+        response=None,
         *,
+        source_url: str | None = None,
         title: str | None = None,
         programme_id: str | None = None,
         raw_html: str | None = None,
+        http_status: int | None = None,
+        crawled_at: str | None = None,
         freshness: str = "fresh",
+        attachment_urls: list[str] | None = None,
+        attachments: list[dict[str, Any]] | None = None,
+        attachment_warnings: list[str] | None = None,
     ) -> RawScholarshipItem:
-        """Assemble a common RawScholarshipItem payload from a Scrapy response."""
+        """Assemble a common RawScholarshipItem payload from a Scrapy response or snapshot."""
+        resolved_url = source_url if source_url is not None else response.url
+        resolved_html = (
+            response.text if raw_html is None and response is not None else (raw_html or "")
+        )
+        resolved_title = (
+            title.strip()
+            if title is not None
+            else (self.extract_title_from_response(response) if response is not None else "")
+        )
+        resolved_status = (
+            http_status
+            if http_status is not None
+            else (response.status if response is not None else None)
+        )
         item = RawScholarshipItem()
         item["source_id"] = self.source_id
-        item["source_url"] = response.url
+        item["source_url"] = resolved_url
         item["provider_name"] = self.provider_name
         item["programme_id"] = programme_id
-        item["raw_html"] = response.text if raw_html is None else raw_html
-        item["extracted_title"] = (
-            title.strip() if title is not None else self.extract_title_from_response(response)
-        )
-        item["crawled_at"] = datetime.now(UTC).isoformat()
-        item["http_status"] = response.status
+        item["raw_html"] = resolved_html
+        item["extracted_title"] = resolved_title
+        if attachment_urls is not None:
+            item["attachment_urls"] = attachment_urls
+        if attachments is not None:
+            item["attachments"] = attachments
+        if attachment_warnings is not None:
+            item["attachment_warnings"] = attachment_warnings
+        item["crawled_at"] = crawled_at or datetime.now(UTC).isoformat()
+        item["http_status"] = resolved_status
         item["freshness"] = freshness
         item["retrieval_status"] = "success"
         item["error"] = None
@@ -112,8 +159,8 @@ class BaseScholarshipSpider(scrapy.Spider):
         item["error"] = error
         return item
 
-    def handle_request_error(self, failure):
-        """Capture timeouts, transport failures, and HTTP 4xx/5xx errors into retrieval history."""
+    def extract_failure_details(self, failure) -> tuple[str, int | None, str]:
+        """Extract (url, http_status, error_reason) from a Twisted Failure."""
         request = getattr(failure, "request", None)
         url = request.url if request is not None else ""
         http_status: int | None = None
@@ -128,6 +175,11 @@ class BaseScholarshipSpider(scrapy.Spider):
             error_msg = failure.getErrorMessage() or "Request failed"
             error_reason = f"{exc_type}: {error_msg}"
 
+        return url, http_status, error_reason
+
+    def handle_request_error(self, failure):
+        """Capture timeouts, transport failures, and HTTP 4xx/5xx errors into retrieval history."""
+        url, http_status, error_reason = self.extract_failure_details(failure)
         self.logger.error(f"Retrieval failed for {url}: {error_reason}")
         yield self.build_failed_item(
             url=url,

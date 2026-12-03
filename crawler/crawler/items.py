@@ -14,6 +14,9 @@ class RawScholarshipItem(scrapy.Item):
     extracted_text = scrapy.Field()
     extracted_title = scrapy.Field()
     content_hash = scrapy.Field()
+    attachment_urls = scrapy.Field()
+    attachments = scrapy.Field()
+    attachment_warnings = scrapy.Field()
     crawled_at = scrapy.Field()
     http_status = scrapy.Field()
     freshness = scrapy.Field()  # "fresh" or "uncertain"
