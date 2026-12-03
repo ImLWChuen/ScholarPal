@@ -94,14 +94,26 @@
 
 /* Hero: Centered editorial copy + full-width bottom animated promenade */
 .landing-hero {
+  position: relative;
+  overflow: hidden;
   padding: 3.1rem 0 0;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 1.5rem;
+  background: linear-gradient(180deg, #FFF8EB 0%, #FFF2D6 62%, #FCE9BE 100%);
+}
+
+.landing-hero-decals {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
 }
 
 .landing-hero-copy {
+  position: relative;
+  z-index: 2;
   text-align: center;
   max-width: 720px;
   padding: 0 2.25rem;
@@ -152,6 +164,8 @@
 }
 
 .landing-hero-media {
+  position: relative;
+  z-index: 1;
   width: 100%;
 }
 
@@ -193,13 +207,13 @@
   background-color: var(--sp-soft-grey);
 }
 
-/* Full-width bottom animated promenade with subtle warm gradient */
+/* Full-width bottom animated promenade over unified hero gradient */
 .chibi-scene-card {
   position: relative;
   width: 100%;
   height: clamp(275px, 27vw, 345px);
   overflow: hidden;
-  background: linear-gradient(180deg, #FFF8EB 0%, #FFF2D6 58%, #FCE9BE 100%);
+  background: transparent;
   isolation: isolate;
 }
 
