@@ -193,13 +193,13 @@
   background-color: var(--sp-soft-grey);
 }
 
-/* Full-width bottom animated campus promenade */
+/* Full-width bottom animated promenade with subtle warm gradient */
 .chibi-scene-card {
   position: relative;
   width: 100%;
   height: clamp(275px, 27vw, 345px);
   overflow: hidden;
-  background: linear-gradient(180deg, rgba(255, 248, 235, 0) 0%, #FFF6E4 48%, #F3EAD4 100%);
+  background: linear-gradient(180deg, #FFF8EB 0%, #FFF2D6 58%, #FCE9BE 100%);
   isolation: isolate;
 }
 
@@ -943,23 +943,8 @@
     max-width: 175px;
   }
 
-  .hero-walker-outer--fg-coat {
-    height: 70%;
-  }
-
-  .hero-walker-outer--fg-backpack,
-  .hero-walker-outer--fg-jacket,
-  .hero-walker-outer--fg-hoodie,
-  .hero-walker-outer--fg-headphones {
-    height: 68%;
-  }
-
-  .hero-walker-outer--bg-scarf,
-  .hero-walker-outer--bg-walker,
-  .hero-walker-outer--bg-sweater,
-  .hero-walker-outer--bg-yellow-scarf,
-  .hero-walker-outer--bg-white-pack {
-    height: 58%;
+  .hero-walker-outer--mobile-trim {
+    display: none;
   }
 }
 

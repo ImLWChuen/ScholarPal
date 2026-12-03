@@ -12,7 +12,17 @@ type StudentId =
   | "yellowScarf"
   | "navyHoodie"
   | "headphones"
-  | "whitePack";
+  | "whitePack"
+  | "denim"
+  | "tote"
+  | "cardigan"
+  | "plaid"
+  | "trench"
+  | "skirtBag"
+  | "tealTee"
+  | "yellowCoat2"
+  | "bucket"
+  | "vestTote";
 
 interface Keyframe {
   t: number;
@@ -22,7 +32,6 @@ interface Keyframe {
 
 interface WalkerFrame {
   xPct: number;
-  /** Smoothly interpolated horizontal scale (-1..1) for natural turnarounds */
   flipX: number;
   bobPx: number;
 }
@@ -70,11 +79,13 @@ function evalTrack(
       const dist = b.x - a.x;
 
       if (Math.abs(dist) < 0.05) {
-        // Smoothly interpolate horizontal flip during turnarounds with a subtle pivot bob
         const startFlip = a.faceWorld === naturalDir ? 1 : -1;
         const endFlip = b.faceWorld === naturalDir ? 1 : -1;
         const turnProgress = easeInOutSine(p);
-        const flipX = startFlip === endFlip ? startFlip : startFlip + (endFlip - startFlip) * turnProgress;
+        const flipX =
+          startFlip === endFlip
+            ? startFlip
+            : startFlip + (endFlip - startFlip) * turnProgress;
         const turnBob = startFlip === endFlip ? 0 : -Math.sin(Math.PI * p) * 2.0;
         return {
           xPct: a.x,
@@ -86,7 +97,6 @@ function evalTrack(
       const xPct = a.x + dist * smoothCruise(p);
       const moveDir: 1 | -1 = dist > 0 ? 1 : -1;
       const envelope = Math.min(1, Math.sin(Math.PI * p) * 2.4);
-      // Silky sinusoidal bob (~3px) so walking feels smooth and gentle
       const steps = Math.max(2, Math.abs(dist) * 0.16 * stepRate);
       const bobPx = -((1 - Math.cos(p * Math.PI * steps * 2)) * 0.5) * 3.0 * envelope;
 
@@ -105,153 +115,57 @@ function evalTrack(
   };
 }
 
-/**
- * 72s calm stroll loop. Each character patrols its own non-overlapping horizontal
- * zone so characters on the same path never collide or walk through one another.
- */
-const TRACKS: Record<StudentId, { natural: 1 | -1; keys: Keyframe[] }> = {
-  // Foreground 5 (zones: 11-21, 30-41, 49-60, 69-79, 86-95)
-  jacket: {
-    natural: 1,
-    keys: [
-      { t: 0, x: 11, faceWorld: 1 },
-      { t: 16, x: 21, faceWorld: 1 },
-      { t: 24, x: 21, faceWorld: 1 },
-      { t: 24.45, x: 21, faceWorld: -1 },
-      { t: 44, x: 11, faceWorld: -1 },
-      { t: 54, x: 11, faceWorld: -1 },
-      { t: 54.45, x: 11, faceWorld: 1 },
-      { t: 66, x: 18, faceWorld: 1 },
-      { t: 66.45, x: 18, faceWorld: -1 },
-      { t: 71.55, x: 11, faceWorld: -1 },
-      { t: 72, x: 11, faceWorld: 1 },
-    ],
-  },
-  coat: {
-    natural: 1,
-    keys: [
-      { t: 0, x: 30, faceWorld: 1 },
-      { t: 14, x: 41, faceWorld: 1 },
-      { t: 23, x: 41, faceWorld: 1 },
-      { t: 23.45, x: 41, faceWorld: -1 },
-      { t: 42, x: 30, faceWorld: -1 },
-      { t: 52, x: 30, faceWorld: -1 },
-      { t: 52.45, x: 30, faceWorld: 1 },
-      { t: 64, x: 39, faceWorld: 1 },
-      { t: 64.45, x: 39, faceWorld: -1 },
-      { t: 71.55, x: 30, faceWorld: -1 },
-      { t: 72, x: 30, faceWorld: 1 },
-    ],
-  },
-  backpack: {
-    natural: -1,
-    keys: [
-      { t: 0, x: 60, faceWorld: -1 },
-      { t: 15, x: 49, faceWorld: -1 },
-      { t: 24, x: 49, faceWorld: -1 },
-      { t: 24.45, x: 49, faceWorld: 1 },
-      { t: 45, x: 60, faceWorld: 1 },
-      { t: 54, x: 60, faceWorld: 1 },
-      { t: 54.45, x: 60, faceWorld: -1 },
-      { t: 65, x: 51, faceWorld: -1 },
-      { t: 65.45, x: 51, faceWorld: 1 },
-      { t: 71.55, x: 60, faceWorld: 1 },
-      { t: 72, x: 60, faceWorld: -1 },
-    ],
-  },
-  navyHoodie: {
-    natural: 1,
-    keys: [
-      { t: 0, x: 69, faceWorld: 1 },
-      { t: 18, x: 79, faceWorld: 1 },
-      { t: 28, x: 79, faceWorld: 1 },
-      { t: 28.45, x: 79, faceWorld: -1 },
-      { t: 48, x: 69, faceWorld: -1 },
-      { t: 58, x: 69, faceWorld: -1 },
-      { t: 58.45, x: 69, faceWorld: 1 },
-      { t: 72, x: 69, faceWorld: 1 },
-    ],
-  },
-  headphones: {
-    natural: -1,
-    keys: [
-      { t: 0, x: 95, faceWorld: -1 },
-      { t: 17, x: 86, faceWorld: -1 },
-      { t: 29, x: 86, faceWorld: -1 },
-      { t: 29.45, x: 86, faceWorld: 1 },
-      { t: 50, x: 95, faceWorld: 1 },
-      { t: 60, x: 95, faceWorld: 1 },
-      { t: 60.45, x: 95, faceWorld: -1 },
-      { t: 72, x: 95, faceWorld: -1 },
-    ],
-  },
+/** Helper to generate a clean non-overlapping patrol track within [xMin, xMax] over 72s. */
+function makePatrolKeys(
+  xMin: number,
+  xMax: number,
+  startLeft: boolean,
+  phaseOffset: number,
+): Keyframe[] {
+  const a = startLeft ? xMin : xMax;
+  const b = startLeft ? xMax : xMin;
+  const dir1: 1 | -1 = startLeft ? 1 : -1;
+  const dir2: 1 | -1 = startLeft ? -1 : 1;
+  const t1 = 16 + phaseOffset;
+  const t2 = 24 + phaseOffset;
+  const t3 = 46 + phaseOffset;
+  const t4 = 55 + phaseOffset;
+  return [
+    { t: 0, x: a, faceWorld: dir1 },
+    { t: t1, x: b, faceWorld: dir1 },
+    { t: t2, x: b, faceWorld: dir1 },
+    { t: t2 + 0.45, x: b, faceWorld: dir2 },
+    { t: t3, x: a, faceWorld: dir2 },
+    { t: t4, x: a, faceWorld: dir2 },
+    { t: t4 + 0.45, x: a, faceWorld: dir1 },
+    { t: 72, x: a, faceWorld: dir1 },
+  ];
+}
 
-  // Background 5 (zones: 6-16, 25-36, 45-55, 64-74, 83-93)
-  yellowScarf: {
-    natural: -1,
-    keys: [
-      { t: 0, x: 6, faceWorld: 1 },
-      { t: 19, x: 16, faceWorld: 1 },
-      { t: 29, x: 16, faceWorld: 1 },
-      { t: 29.45, x: 16, faceWorld: -1 },
-      { t: 51, x: 6, faceWorld: -1 },
-      { t: 62, x: 6, faceWorld: -1 },
-      { t: 62.45, x: 6, faceWorld: 1 },
-      { t: 72, x: 6, faceWorld: 1 },
-    ],
-  },
-  walker: {
-    natural: -1,
-    keys: [
-      { t: 0, x: 36, faceWorld: -1 },
-      { t: 18, x: 25, faceWorld: -1 },
-      { t: 29, x: 25, faceWorld: -1 },
-      { t: 29.45, x: 25, faceWorld: 1 },
-      { t: 52, x: 36, faceWorld: 1 },
-      { t: 62, x: 36, faceWorld: 1 },
-      { t: 62.45, x: 36, faceWorld: -1 },
-      { t: 72, x: 36, faceWorld: -1 },
-    ],
-  },
-  whitePack: {
-    natural: -1,
-    keys: [
-      { t: 0, x: 45, faceWorld: 1 },
-      { t: 20, x: 55, faceWorld: 1 },
-      { t: 30, x: 55, faceWorld: 1 },
-      { t: 30.45, x: 55, faceWorld: -1 },
-      { t: 53, x: 45, faceWorld: -1 },
-      { t: 63, x: 45, faceWorld: -1 },
-      { t: 63.45, x: 45, faceWorld: 1 },
-      { t: 72, x: 45, faceWorld: 1 },
-    ],
-  },
-  sweater: {
-    natural: 1,
-    keys: [
-      { t: 0, x: 64, faceWorld: 1 },
-      { t: 16, x: 74, faceWorld: 1 },
-      { t: 26, x: 74, faceWorld: 1 },
-      { t: 26.45, x: 74, faceWorld: -1 },
-      { t: 47, x: 64, faceWorld: -1 },
-      { t: 58, x: 64, faceWorld: -1 },
-      { t: 58.45, x: 64, faceWorld: 1 },
-      { t: 72, x: 64, faceWorld: 1 },
-    ],
-  },
-  scarf: {
-    natural: -1,
-    keys: [
-      { t: 0, x: 93, faceWorld: -1 },
-      { t: 16, x: 83, faceWorld: -1 },
-      { t: 26, x: 83, faceWorld: -1 },
-      { t: 26.45, x: 83, faceWorld: 1 },
-      { t: 49, x: 93, faceWorld: 1 },
-      { t: 59, x: 93, faceWorld: 1 },
-      { t: 59.45, x: 93, faceWorld: -1 },
-      { t: 72, x: 93, faceWorld: -1 },
-    ],
-  },
+const TRACKS: Record<StudentId, { natural: 1 | -1; keys: Keyframe[] }> = {
+  // 10 Foreground characters across 5%..95% (9% slots, staggered phases)
+  jacket:      { natural: 1,  keys: makePatrolKeys(5, 11, true, 0) },
+  denim:       { natural: 1,  keys: makePatrolKeys(14, 21, false, 2) },
+  coat:        { natural: 1,  keys: makePatrolKeys(24, 31, true, 1) },
+  tote:        { natural: -1, keys: makePatrolKeys(34, 41, false, 3) },
+  backpack:    { natural: -1, keys: makePatrolKeys(44, 51, false, 0) },
+  cardigan:    { natural: 1,  keys: makePatrolKeys(54, 61, true, 2) },
+  navyHoodie:  { natural: 1,  keys: makePatrolKeys(64, 71, false, 1) },
+  plaid:       { natural: -1, keys: makePatrolKeys(74, 81, true, 3) },
+  bucket:      { natural: 1,  keys: makePatrolKeys(84, 90, false, 1) },
+  headphones:  { natural: -1, keys: makePatrolKeys(92, 97, false, 2) },
+
+  // 10 Background characters staggered in-between across 3%..96%
+  yellowScarf: { natural: -1, keys: makePatrolKeys(3, 9, true, 2) },
+  trench:      { natural: 1,  keys: makePatrolKeys(12, 18, false, 0) },
+  walker:      { natural: -1, keys: makePatrolKeys(21, 28, false, 3) },
+  skirtBag:    { natural: 1,  keys: makePatrolKeys(31, 38, true, 1) },
+  whitePack:   { natural: -1, keys: makePatrolKeys(41, 48, true, 2) },
+  tealTee:     { natural: -1, keys: makePatrolKeys(51, 58, false, 0) },
+  sweater:     { natural: 1,  keys: makePatrolKeys(61, 68, true, 3) },
+  yellowCoat2: { natural: -1, keys: makePatrolKeys(71, 78, false, 1) },
+  vestTote:    { natural: -1, keys: makePatrolKeys(81, 88, true, 2) },
+  scarf:       { natural: -1, keys: makePatrolKeys(90, 96, false, 0) },
 };
 
 interface BubbleWindow {
@@ -263,24 +177,29 @@ interface BubbleWindow {
 
 const BUBBLE_WINDOWS: BubbleWindow[] = [
   // Stream A (left & center)
-  { start: 1.0, end: 6.0, speaker: HERO_EXCHANGES[0].speakerA, text: HERO_EXCHANGES[0].question },
-  { start: 6.5, end: 11.5, speaker: HERO_EXCHANGES[0].speakerB, text: HERO_EXCHANGES[0].reply },
-  { start: 16.0, end: 21.0, speaker: HERO_EXCHANGES[3].speakerA, text: HERO_EXCHANGES[3].question },
-  { start: 21.5, end: 26.5, speaker: HERO_EXCHANGES[3].speakerB, text: HERO_EXCHANGES[3].reply },
-  { start: 34.0, end: 39.0, speaker: HERO_EXCHANGES[4].speakerA, text: HERO_EXCHANGES[4].question },
-  { start: 39.5, end: 44.5, speaker: HERO_EXCHANGES[4].speakerB, text: HERO_EXCHANGES[4].reply },
-  { start: 52.0, end: 57.0, speaker: HERO_EXCHANGES[0].speakerA, text: HERO_EXCHANGES[0].question },
-  { start: 57.5, end: 62.5, speaker: HERO_EXCHANGES[0].speakerB, text: HERO_EXCHANGES[0].reply },
+  { start: 0.8, end: 5.6, speaker: HERO_EXCHANGES[0].speakerA, text: HERO_EXCHANGES[0].question },
+  { start: 6.1, end: 10.9, speaker: HERO_EXCHANGES[0].speakerB, text: HERO_EXCHANGES[0].reply },
+  { start: 13.0, end: 17.8, speaker: "denim", text: "Is this open to first-year students?" },
+  { start: 18.3, end: 23.1, speaker: "tote", text: "Yes, check the eligibility tab." },
+  { start: 25.0, end: 29.8, speaker: HERO_EXCHANGES[3].speakerA, text: HERO_EXCHANGES[3].question },
+  { start: 30.3, end: 35.1, speaker: HERO_EXCHANGES[3].speakerB, text: HERO_EXCHANGES[3].reply },
+  { start: 38.0, end: 42.8, speaker: HERO_EXCHANGES[4].speakerA, text: HERO_EXCHANGES[4].question },
+  { start: 43.3, end: 48.1, speaker: HERO_EXCHANGES[4].speakerB, text: HERO_EXCHANGES[4].reply },
+  { start: 51.0, end: 55.8, speaker: "trench", text: "Can I apply for two at once?" },
+  { start: 56.3, end: 61.1, speaker: "cardigan", text: "Let’s compare the bond terms." },
 
   // Stream B (right side, staggered so bubbles never overlap)
-  { start: 3.0, end: 8.0, speaker: HERO_EXCHANGES[1].speakerA, text: HERO_EXCHANGES[1].question },
-  { start: 8.5, end: 13.5, speaker: HERO_EXCHANGES[1].speakerB, text: HERO_EXCHANGES[1].reply },
-  { start: 24.0, end: 29.0, speaker: HERO_EXCHANGES[2].speakerA, text: HERO_EXCHANGES[2].question },
-  { start: 29.5, end: 34.5, speaker: HERO_EXCHANGES[2].speakerB, text: HERO_EXCHANGES[2].reply },
-  { start: 46.0, end: 51.0, speaker: HERO_EXCHANGES[1].speakerA, text: HERO_EXCHANGES[1].question },
-  { start: 51.5, end: 56.5, speaker: HERO_EXCHANGES[1].speakerB, text: HERO_EXCHANGES[1].reply },
-  { start: 63.0, end: 68.0, speaker: HERO_EXCHANGES[2].speakerA, text: HERO_EXCHANGES[2].question },
-  { start: 68.5, end: 71.8, speaker: HERO_EXCHANGES[2].speakerB, text: HERO_EXCHANGES[2].reply },
+  { start: 2.5, end: 7.3, speaker: HERO_EXCHANGES[1].speakerA, text: HERO_EXCHANGES[1].question },
+  { start: 7.8, end: 12.6, speaker: HERO_EXCHANGES[1].speakerB, text: HERO_EXCHANGES[1].reply },
+  { start: 15.5, end: 20.3, speaker: "plaid", text: "Do I need a referee letter?" },
+  { start: 20.8, end: 25.6, speaker: "vestTote", text: "One academic reference is required." },
+  { start: 28.0, end: 32.8, speaker: HERO_EXCHANGES[2].speakerA, text: HERO_EXCHANGES[2].question },
+  { start: 33.3, end: 38.1, speaker: HERO_EXCHANGES[2].speakerB, text: HERO_EXCHANGES[2].reply },
+  { start: 41.0, end: 45.8, speaker: "yellowCoat2", text: "When are interviews held?" },
+  { start: 46.3, end: 51.1, speaker: "bucket", text: "Usually two weeks after closing." },
+  { start: 54.0, end: 58.8, speaker: "tealTee", text: "Does it cover hostel fees?" },
+  { start: 59.3, end: 64.1, speaker: "skirtBag", text: "Allowance details are listed." },
+  { start: 65.0, end: 69.8, speaker: HERO_EXCHANGES[0].speakerA, text: HERO_EXCHANGES[0].question },
 ];
 
 function sampleBubbles(t: number): BubbleFrame[] {
@@ -357,21 +276,36 @@ function getBubbleAnchorStyle(
 const STUDENT_LAYERS: Array<{
   id: StudentId;
   src: string;
-  layerClass: string;
+  aspect: string;
+  row: "fg" | "bg";
+  z: number;
+  bottomPct: number;
+  heightPct: number;
   bubbleBottomPct: number;
+  mobileTrim?: boolean;
 }> = [
-  // Background 5 (strictly behind foreground)
-  { id: "yellowScarf", src: "/sprites/student-yellow-scarf.svg", layerClass: "hero-walker-outer--bg-yellow-scarf", bubbleBottomPct: 77 },
-  { id: "walker", src: "/sprites/student-walker.svg", layerClass: "hero-walker-outer--bg-walker", bubbleBottomPct: 77 },
-  { id: "whitePack", src: "/sprites/student-white-pack.svg", layerClass: "hero-walker-outer--bg-white-pack", bubbleBottomPct: 77 },
-  { id: "sweater", src: "/sprites/student-sweater.svg", layerClass: "hero-walker-outer--bg-sweater", bubbleBottomPct: 75 },
-  { id: "scarf", src: "/sprites/student-scarf.svg", layerClass: "hero-walker-outer--bg-scarf", bubbleBottomPct: 77 },
-  // Foreground 5 (strictly in front)
-  { id: "jacket", src: "/sprites/student-jacket.svg", layerClass: "hero-walker-outer--fg-jacket", bubbleBottomPct: 75 },
-  { id: "coat", src: "/sprites/student-coat.svg", layerClass: "hero-walker-outer--fg-coat", bubbleBottomPct: 76 },
-  { id: "backpack", src: "/sprites/student-backpack.svg", layerClass: "hero-walker-outer--fg-backpack", bubbleBottomPct: 75 },
-  { id: "navyHoodie", src: "/sprites/student-navy-hoodie.svg", layerClass: "hero-walker-outer--fg-hoodie", bubbleBottomPct: 75 },
-  { id: "headphones", src: "/sprites/student-headphones.svg", layerClass: "hero-walker-outer--fg-headphones", bubbleBottomPct: 75 },
+  // Background 10
+  { id: "yellowScarf", src: "/sprites/student-yellow-scarf.svg", aspect: "145 / 363", row: "bg", z: 1,  bottomPct: 19, heightPct: 54, bubbleBottomPct: 75, mobileTrim: true },
+  { id: "trench",      src: "/sprites/student-trench.svg",       aspect: "159 / 420", row: "bg", z: 2,  bottomPct: 18, heightPct: 56, bubbleBottomPct: 76 },
+  { id: "walker",      src: "/sprites/student-walker.svg",       aspect: "227 / 383", row: "bg", z: 3,  bottomPct: 19, heightPct: 55, bubbleBottomPct: 76 },
+  { id: "skirtBag",    src: "/sprites/student-skirt-bag.svg",    aspect: "156 / 394", row: "bg", z: 4,  bottomPct: 18, heightPct: 55, bubbleBottomPct: 75, mobileTrim: true },
+  { id: "whitePack",   src: "/sprites/student-white-pack.svg",   aspect: "150 / 359", row: "bg", z: 5,  bottomPct: 19, heightPct: 54, bubbleBottomPct: 75 },
+  { id: "tealTee",     src: "/sprites/student-teal-tee.svg",     aspect: "160 / 421", row: "bg", z: 6,  bottomPct: 18, heightPct: 56, bubbleBottomPct: 76, mobileTrim: true },
+  { id: "sweater",     src: "/sprites/student-sweater.svg",      aspect: "103 / 334", row: "bg", z: 7,  bottomPct: 19, heightPct: 53, bubbleBottomPct: 74 },
+  { id: "yellowCoat2", src: "/sprites/student-yellow-coat2.svg", aspect: "146 / 387", row: "bg", z: 8,  bottomPct: 18, heightPct: 55, bubbleBottomPct: 75, mobileTrim: true },
+  { id: "vestTote",    src: "/sprites/student-vest-tote.svg",    aspect: "129 / 412", row: "bg", z: 9,  bottomPct: 19, heightPct: 55, bubbleBottomPct: 76 },
+  { id: "scarf",       src: "/sprites/student-scarf.svg",        aspect: "136 / 371", row: "bg", z: 10, bottomPct: 18, heightPct: 55, bubbleBottomPct: 75 },
+  // Foreground 10
+  { id: "jacket",      src: "/sprites/student-jacket.svg",       aspect: "111 / 376", row: "fg", z: 11, bottomPct: 6,  heightPct: 64, bubbleBottomPct: 72 },
+  { id: "denim",       src: "/sprites/student-denim.svg",        aspect: "151 / 422", row: "fg", z: 12, bottomPct: 5,  heightPct: 66, bubbleBottomPct: 73, mobileTrim: true },
+  { id: "coat",        src: "/sprites/student-coat.svg",         aspect: "135 / 371", row: "fg", z: 13, bottomPct: 6,  heightPct: 65, bubbleBottomPct: 73 },
+  { id: "tote",        src: "/sprites/student-tote.svg",         aspect: "133 / 391", row: "fg", z: 14, bottomPct: 5,  heightPct: 64, bubbleBottomPct: 72 },
+  { id: "backpack",    src: "/sprites/student-backpack.svg",     aspect: "157 / 361", row: "fg", z: 15, bottomPct: 6,  heightPct: 64, bubbleBottomPct: 72 },
+  { id: "cardigan",    src: "/sprites/student-cardigan.svg",     aspect: "156 / 395", row: "fg", z: 16, bottomPct: 5,  heightPct: 65, bubbleBottomPct: 72, mobileTrim: true },
+  { id: "navyHoodie",  src: "/sprites/student-navy-hoodie.svg",  aspect: "157 / 362", row: "fg", z: 17, bottomPct: 6,  heightPct: 64, bubbleBottomPct: 72 },
+  { id: "plaid",       src: "/sprites/student-plaid.svg",        aspect: "156 / 422", row: "fg", z: 18, bottomPct: 5,  heightPct: 66, bubbleBottomPct: 73 },
+  { id: "bucket",      src: "/sprites/student-bucket.svg",       aspect: "168 / 413", row: "fg", z: 19, bottomPct: 6,  heightPct: 64, bubbleBottomPct: 72, mobileTrim: true },
+  { id: "headphones",  src: "/sprites/student-headphones.svg",   aspect: "141 / 361", row: "fg", z: 20, bottomPct: 5,  heightPct: 65, bubbleBottomPct: 72 },
 ];
 
 export const HeroChibiScene: React.FC = () => {
@@ -429,27 +363,98 @@ export const HeroChibiScene: React.FC = () => {
       ref={containerRef}
       className={`chibi-scene-card${!isAnimating ? " is-paused" : ""}`}
       role="region"
-      aria-label="Animated campus promenade showing ten students strolling along two paths and discussing scholarship deadlines, living costs, eligibility, and funding"
+      aria-label="Animated campus promenade showing twenty students strolling and discussing scholarship deadlines, eligibility, living costs, and funding"
     >
-      {/* Colour-matched ScholarPal campus backdrop from 2628802_384310-PBZSQ4-133.eps */}
+      {/* Subtle warm ivory-to-gold gradient with faint student/scholarship line-art decals */}
       <div className="chibi-layer-sky" aria-hidden="true">
-        <img
-          className="chibi-backdrop-svg"
-          src="/sprites/campus-backdrop.svg"
-          alt=""
-          draggable={false}
-        />
+        <svg className="chibi-backdrop-svg" width="100%" height="100%">
+          <defs>
+            <linearGradient id="spSubtleGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#FFF8EB" />
+              <stop offset="55%" stopColor="#FFF2D6" />
+              <stop offset="100%" stopColor="#FCE9BE" />
+            </linearGradient>
+            <pattern
+              id="spDecalsPattern"
+              width="240"
+              height="180"
+              patternUnits="userSpaceOnUse"
+            >
+              <g
+                fill="none"
+                stroke="#C99616"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                opacity="0.16"
+              >
+                {/* Backpack with star */}
+                <g transform="translate(22 24) rotate(-8)">
+                  <rect x="0" y="6" width="28" height="34" rx="10" />
+                  <path d="M8 6 V 2 A 6 6 0 0 1 20 2 V 6" />
+                  <rect x="6" y="23" width="16" height="12" rx="3" />
+                  <polygon points="14,10 15.6,13.4 19.3,13.9 16.6,16.5 17.3,20.2 14,18.4 10.7,20.2 11.4,16.5 8.7,13.9 12.4,13.4" />
+                </g>
+                {/* Spiral notebook */}
+                <g transform="translate(88 18) rotate(14)">
+                  <rect x="0" y="0" width="24" height="30" rx="3" />
+                  <path d="M5 7 H 19 M5 13 H 19 M5 19 H 14" />
+                  <path d="M-2 5 H 2 M-2 11 H 2 M-2 17 H 2 M-2 23 H 2" />
+                </g>
+                {/* Award ribbon */}
+                <g transform="translate(154 22) rotate(-12)">
+                  <circle cx="12" cy="12" r="10" />
+                  <path d="M12 7 V 17 M10 9 L 12 7" />
+                  <path d="M7 20 L 4 32 L 10 28 L 12 33 M17 20 L 20 32 L 14 28 L 12 33" />
+                </g>
+                {/* Pen */}
+                <g transform="translate(204 34) rotate(32)">
+                  <rect x="0" y="0" width="7" height="28" rx="2" />
+                  <polygon points="0,28 7,28 3.5,35" />
+                </g>
+                {/* Graduation cap */}
+                <g transform="translate(46 98) rotate(10)">
+                  <polygon points="18,0 36,9 18,18 0,9" />
+                  <path d="M7 13 V 22 Q 18 27 29 22 V 13" />
+                  <path d="M33 11 V 22" />
+                </g>
+                {/* Envelope */}
+                <g transform="translate(116 96) rotate(-14)">
+                  <rect x="0" y="0" width="30" height="20" rx="3" />
+                  <path d="M1 2 L 15 12 L 29 2" />
+                </g>
+                {/* Open book */}
+                <g transform="translate(178 102) rotate(16)">
+                  <path d="M0 4 Q 9 0 18 5 Q 27 0 36 4 V 24 Q 27 20 18 25 Q 9 20 0 24 Z" />
+                  <path d="M18 5 V 25" />
+                </g>
+                {/* Paperclips & tiny stars */}
+                <path d="M16 142 A 4 4 0 0 1 24 142 V 154 A 3 3 0 0 1 18 154 V 144" />
+                <path d="M94 148 L 96 153 L 101 153 L 97 156 L 98 161 L 94 158 L 90 161 L 91 156 L 87 153 L 92 153 Z" />
+                <path d="M214 146 A 4 4 0 0 1 222 146 V 158 A 3 3 0 0 1 216 158 V 148" />
+              </g>
+            </pattern>
+          </defs>
+          <rect width="100%" height="100%" fill="url(#spSubtleGrad)" />
+          <rect width="100%" height="100%" fill="url(#spDecalsPattern)" />
+        </svg>
       </div>
 
-      {/* Ten students across two depth-ordered paths (never overlapping) */}
+      {/* Twenty students across two depth-ordered paths */}
       <div className="chibi-actors-layer">
         {STUDENT_LAYERS.map((s) => {
           const pose = frame.poses[s.id];
           return (
             <div
               key={s.id}
-              className={`hero-walker-outer ${s.layerClass}`}
-              style={{ left: `${pose.xPct.toFixed(2)}%` }}
+              className={`hero-walker-outer${s.mobileTrim ? " hero-walker-outer--mobile-trim" : ""}`}
+              style={{
+                left: `${pose.xPct.toFixed(2)}%`,
+                bottom: `${s.bottomPct}%`,
+                height: `${s.heightPct}%`,
+                aspectRatio: s.aspect,
+                zIndex: s.z,
+              }}
             >
               <span className="hero-walker-shadow" aria-hidden="true" />
               <div
@@ -471,7 +476,7 @@ export const HeroChibiScene: React.FC = () => {
         })}
       </div>
 
-      {/* Dedicated top speech-bubble overlay layer so bubbles never collide with depth sorting */}
+      {/* Dedicated top speech-bubble overlay layer */}
       <div className="hero-bubbles-layer" aria-live="polite">
         {frame.bubbles.map((b) => {
           const meta = STUDENT_LAYERS.find((s) => s.id === b.speaker);
