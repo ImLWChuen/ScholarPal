@@ -13,8 +13,19 @@ from app.domain.scholarship_discovery.models import (
     Scholarship,
     ScholarshipVersion,
     Source,
+    VersionStatus,
 )
 from app.repositories.base import BaseRepository
+
+
+class ClaimLostError(RuntimeError):
+    """Raised when an active processing claim lease is lost or reclaimed before completion."""
+
+
+def _normalized_title_key(title: str | None) -> str:
+    if not title:
+        return ""
+    return " ".join(title.split()).casefold()
 
 
 class RetrievalRepository(BaseRepository[Retrieval]):
@@ -141,19 +152,39 @@ class RetrievalRepository(BaseRepository[Retrieval]):
     async def mark_claim_processed(
         self,
         db: AsyncSession,
-        claim: RetrievalProcessingClaim,
+        claim_id: str,
+        *,
+        expected_claimed_at: datetime,
         processed_at: datetime | None = None,
-    ) -> RetrievalProcessingClaim:
-        claim.processed_at = processed_at or datetime.now(UTC)
-        await db.flush()
-        return claim
+    ) -> None:
+        now_processed = processed_at or datetime.now(UTC)
+        res = await db.execute(
+            update(RetrievalProcessingClaim)
+            .where(
+                RetrievalProcessingClaim.id == claim_id,
+                RetrievalProcessingClaim.processed_at.is_(None),
+                RetrievalProcessingClaim.claimed_at == expected_claimed_at,
+            )
+            .values(processed_at=now_processed)
+        )
+        if res.rowcount != 1:
+            raise ClaimLostError(
+                f"Processing claim '{claim_id}' was reclaimed or released before commit."
+            )
 
-    async def release_unfinished_claim(self, db: AsyncSession, claim_id: str) -> None:
-        """Delete an unfinished claim so interrupted processing can be retried."""
+    async def release_unfinished_claim(
+        self,
+        db: AsyncSession,
+        claim_id: str,
+        *,
+        expected_claimed_at: datetime,
+    ) -> None:
+        """Delete an unfinished claim only if our claim generation still owns it."""
         await db.execute(
             delete(RetrievalProcessingClaim).where(
                 RetrievalProcessingClaim.id == claim_id,
                 RetrievalProcessingClaim.processed_at.is_(None),
+                RetrievalProcessingClaim.claimed_at == expected_claimed_at,
             )
         )
         await db.commit()
@@ -169,7 +200,7 @@ class RetrievalRepository(BaseRepository[Retrieval]):
     ) -> Scholarship | None:
         """
         Match a Scholarship using stable provider + programme_key first,
-        then portal URL (or title when sharing one provider URL).
+        then portal URL (only adopting a legacy unkeyed row when title also matches).
         """
         if programme_key:
             stmt = select(Scholarship).where(
@@ -180,14 +211,18 @@ class RetrievalRepository(BaseRepository[Retrieval]):
             if matched is not None:
                 return matched
 
-            if official_portal_url:
+            if official_portal_url and title:
                 legacy_stmt = select(Scholarship).where(
                     Scholarship.provider == provider,
                     Scholarship.official_portal_url == official_portal_url,
                     Scholarship.programme_key.is_(None),
                 )
                 legacy_matches = list((await db.execute(legacy_stmt)).scalars().all())
-                if len(legacy_matches) == 1:
+                candidate_title_key = _normalized_title_key(title)
+                if (
+                    len(legacy_matches) == 1
+                    and _normalized_title_key(legacy_matches[0].title) == candidate_title_key
+                ):
                     legacy_matches[0].programme_key = programme_key
                     return legacy_matches[0]
             return None
@@ -214,6 +249,58 @@ class RetrievalRepository(BaseRepository[Retrieval]):
 
         return None
 
+    async def get_or_create_scholarship(
+        self,
+        db: AsyncSession,
+        *,
+        source_id: str,
+        title: str,
+        provider: str,
+        programme_key: str | None,
+        official_portal_url: str,
+        deadline: datetime | None,
+        last_verified_at: datetime | None,
+    ) -> Scholarship:
+        """Atomically resolve or create a Scholarship record for (provider, programme_key)."""
+        existing = await self.find_scholarship(
+            db,
+            provider=provider,
+            programme_key=programme_key,
+            official_portal_url=official_portal_url,
+            title=title,
+        )
+        if existing is not None:
+            return existing
+
+        scholarship = Scholarship(
+            id=f"sch_{uuid.uuid4().hex[:12]}",
+            source_id=source_id,
+            title=title,
+            provider=provider,
+            programme_key=programme_key,
+            official_portal_url=official_portal_url,
+            deadline=deadline,
+            status="open",
+            freshness="fresh",
+            last_verified_at=last_verified_at,
+        )
+        try:
+            async with db.begin_nested():
+                db.add(scholarship)
+                await db.flush()
+            return scholarship
+        except IntegrityError:
+            matched = await self.find_scholarship(
+                db,
+                provider=provider,
+                programme_key=programme_key,
+                official_portal_url=official_portal_url,
+                title=title,
+            )
+            if matched is not None:
+                return matched
+            raise
+
     async def get_next_version_number(
         self,
         db: AsyncSession,
@@ -227,6 +314,65 @@ class RetrievalRepository(BaseRepository[Retrieval]):
         )
         current_max = (await db.execute(stmt)).scalar_one()
         return int(current_max) + 1
+
+    async def create_next_version(
+        self,
+        db: AsyncSession,
+        *,
+        scholarship_id: str,
+        retrieval_id: str,
+        application_cycle: str,
+        title: str,
+        description: str | None,
+        coverage_details: dict | None,
+        deadline: datetime | None,
+        raw_extracted_data: dict | None,
+        max_attempts: int = 5,
+    ) -> ScholarshipVersion:
+        """Allocate and persist the next cycle version number safely under concurrency."""
+        bind = db.get_bind()
+        if bind is not None and bind.dialect.name == "sqlite":
+            # Acquire SQLite's write lock before reading max(version_number) to avoid
+            # snapshot-upgrade deadlocks between concurrent writers.
+            await db.execute(
+                update(Scholarship)
+                .where(Scholarship.id == scholarship_id)
+                .values(freshness=Scholarship.freshness)
+            )
+        elif bind is not None:
+            await db.execute(
+                select(Scholarship.id).where(Scholarship.id == scholarship_id).with_for_update()
+            )
+
+        last_error: IntegrityError | None = None
+        for _ in range(max_attempts):
+            try:
+                async with db.begin_nested():
+                    next_version = await self.get_next_version_number(
+                        db,
+                        scholarship_id=scholarship_id,
+                        application_cycle=application_cycle,
+                    )
+                    version = ScholarshipVersion(
+                        id=f"ver_{uuid.uuid4().hex[:12]}",
+                        scholarship_id=scholarship_id,
+                        retrieval_id=retrieval_id,
+                        application_cycle=application_cycle,
+                        version_number=next_version,
+                        title=title,
+                        description=description,
+                        coverage_details=coverage_details,
+                        deadline=deadline,
+                        status=VersionStatus.DRAFT.value,
+                        raw_extracted_data=raw_extracted_data,
+                    )
+                    db.add(version)
+                    await db.flush()
+                    return version
+            except IntegrityError as exc:
+                last_error = exc
+        assert last_error is not None
+        raise last_error
 
 
 retrieval_repository = RetrievalRepository()

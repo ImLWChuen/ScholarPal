@@ -23,6 +23,7 @@ from app.domain.scholarship_discovery.models import (
     VersionStatus,
 )
 from app.domain.scholarship_discovery.schemas import RetrievalIngestRequest, RetrievalStatus
+from app.repositories.retrieval_repository import ClaimLostError, retrieval_repository
 from app.services.ingestion import (
     ExtractedProgrammeCandidate,
     compute_content_hash,
@@ -439,3 +440,256 @@ def test_alembic_0006_scholarship_programme_key_migration(tmp_path: Path):
     command.downgrade(cfg, "0005_retrieval_cleaned_snapshot")
     cols_after = {col["name"] for col in inspect(engine).get_columns("scholarships")}
     assert "programme_key" not in cols_after
+
+
+def test_extract_application_cycle_disambiguation_and_closed_filtering():
+    assert (
+        extract_application_cycle(
+            "Application for 2026 Intake is now closed. 2027 Intake is open until March 2027."
+        )
+        == "2027"
+    )
+    assert (
+        extract_application_cycle("Permohonan sesi 2025/2026 ditutup. Sesi 2026/2027 kini dibuka.")
+        == "2026/2027"
+    )
+    assert extract_application_cycle("2025 intake is closed.") is None
+    assert extract_application_cycle("2026 intake for diploma and 2027 intake for degree.") is None
+
+
+@pytest.mark.asyncio
+async def test_stale_lease_rejected_and_release_preserves_reclaimed_claim(async_db):
+    await _seed_khazanah_source(async_db)
+    detail_url = (
+        "https://www.yayasankhazanah.com.my/scholarship-programmes/"
+        "khazanah-global-scholarship-programme"
+    )
+    digest = compute_content_hash("# Global\n\n2027 intake")
+
+    async with async_db() as db:
+        claim_one, acquired_one = await retrieval_repository.try_acquire_claim(
+            db,
+            source_id="src-yayasan-khazanah",
+            url=detail_url,
+            content_hash=digest,
+        )
+        assert acquired_one is True
+        assert claim_one is not None
+        lease_one = claim_one.claimed_at
+
+        # Backdate lease_one slightly so lease_two gets a strictly newer claimed_at timestamp
+        claim_one.claimed_at = lease_one - timedelta(minutes=10)
+        await db.commit()
+        stale_lease = claim_one.claimed_at
+
+        claim_two, acquired_two = await retrieval_repository.try_acquire_claim(
+            db,
+            source_id="src-yayasan-khazanah",
+            url=detail_url,
+            content_hash=digest,
+            stale_after_seconds=0,
+        )
+        assert acquired_two is True
+        assert claim_two is not None
+        lease_two = claim_two.claimed_at
+        assert lease_two != stale_lease
+
+        with pytest.raises(ClaimLostError):
+            await retrieval_repository.mark_claim_processed(
+                db,
+                claim_two.id,
+                expected_claimed_at=stale_lease,
+            )
+
+        await retrieval_repository.release_unfinished_claim(
+            db,
+            claim_two.id,
+            expected_claimed_at=stale_lease,
+        )
+        reloaded = await db.get(RetrievalProcessingClaim, claim_two.id)
+        assert reloaded is not None
+        assert reloaded.processed_at is None
+
+        await retrieval_repository.mark_claim_processed(
+            db,
+            claim_two.id,
+            expected_claimed_at=lease_two,
+        )
+        await db.commit()
+        final_row = await db.get(RetrievalProcessingClaim, claim_two.id)
+        assert final_row is not None
+        assert final_row.processed_at is not None
+
+
+@pytest.mark.asyncio
+async def test_legacy_unkeyed_scholarship_not_adopted_on_title_mismatch(async_db):
+    await _seed_khazanah_source(async_db)
+    shared_url = "https://www.yayasankhazanah.com.my/scholarship-programmes/portal"
+
+    async with async_db() as db:
+        legacy = Scholarship(
+            id="sch-legacy-unkeyed",
+            source_id="src-yayasan-khazanah",
+            title="Legacy Fund",
+            provider="Yayasan Khazanah",
+            programme_key=None,
+            official_portal_url=shared_url,
+            status="open",
+            freshness="fresh",
+        )
+        db.add(legacy)
+        await db.commit()
+
+        ret = await ingestion_service.record_retrieval(
+            db,
+            RetrievalIngestRequest(
+                source_id="src-yayasan-khazanah",
+                url=shared_url,
+                status=RetrievalStatus.SUCCESS,
+                http_status_code=200,
+                cleaned_snapshot="# Different Programme\n\n2027 intake is open.",
+            ),
+        )
+        res = await ingestion_service.process_retrieval(
+            db,
+            ret.id,
+            programmes=[
+                ExtractedProgrammeCandidate(
+                    title="Different Programme",
+                    provider="Yayasan Khazanah",
+                    official_portal_url=shared_url,
+                    programme_key="different-programme",
+                    application_cycle="2027",
+                )
+            ],
+        )
+        assert len(res.created_versions) == 1
+        assert res.created_versions[0].scholarship_id != "sch-legacy-unkeyed"
+
+        legacy_after = await db.get(Scholarship, "sch-legacy-unkeyed")
+        assert legacy_after is not None
+        assert legacy_after.programme_key is None
+
+
+@pytest.mark.asyncio
+async def test_shared_page_requires_section_cycle_and_serializes_concurrent_versions(
+    async_db,
+    tmp_path: Path,
+):
+    await _seed_khazanah_source(async_db)
+    portal_url = "https://www.yayasankhazanah.com.my/scholarship-programmes"
+    async with async_db() as db:
+        ret = await ingestion_service.record_retrieval(
+            db,
+            RetrievalIngestRequest(
+                source_id="src-yayasan-khazanah",
+                url=portal_url,
+                status=RetrievalStatus.SUCCESS,
+                http_status_code=200,
+                cleaned_snapshot="2027 intake open for Programme Alpha only.",
+            ),
+        )
+        res = await ingestion_service.process_retrieval(
+            db,
+            ret.id,
+            programmes=[
+                ExtractedProgrammeCandidate(
+                    title="Programme Alpha",
+                    provider="Yayasan Khazanah",
+                    official_portal_url=portal_url,
+                    programme_key="programme-alpha",
+                    section_text="Programme Alpha: 2027 intake open.",
+                ),
+                ExtractedProgrammeCandidate(
+                    title="Programme Beta",
+                    provider="Yayasan Khazanah",
+                    official_portal_url=portal_url,
+                    programme_key="programme-beta",
+                    section_text=None,
+                    application_cycle=None,
+                ),
+            ],
+        )
+        assert len(res.created_versions) == 1
+        assert res.created_versions[0].title == "Programme Alpha"
+        assert len(res.clarifications) == 1
+        assert res.clarifications[0].extracted_data["title"] == "Programme Beta"
+
+    # Verify concurrent version allocation across two independent DB sessions
+    db_file = tmp_path / "concurrent_versions.db"
+    engine = create_async_engine(
+        f"sqlite+aiosqlite:///{db_file.as_posix()}",
+        connect_args={"timeout": 30},
+    )
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    session_factory = async_sessionmaker(
+        bind=engine,
+        class_=AsyncSession,
+        expire_on_commit=False,
+        autoflush=False,
+    )
+
+    try:
+        async with session_factory() as db:
+            db.add(
+                Source(
+                    id="src-yayasan-khazanah",
+                    name="Yayasan Khazanah",
+                    base_url="https://www.yayasankhazanah.com.my",
+                    config={"spider_name": "yayasan_khazanah"},
+                    schedule="0 2 * * *",
+                    is_active=True,
+                )
+            )
+            db.add(
+                Scholarship(
+                    id="sch-concurrent",
+                    source_id="src-yayasan-khazanah",
+                    title="Concurrent Programme",
+                    provider="Yayasan Khazanah",
+                    programme_key="concurrent-programme",
+                    official_portal_url=f"{portal_url}/concurrent",
+                    status="open",
+                    freshness="fresh",
+                )
+            )
+            r1 = Retrieval(
+                id="ret-c1",
+                source_id="src-yayasan-khazanah",
+                url=f"{portal_url}/concurrent",
+                status=RetrievalStatus.SUCCESS.value,
+                cleaned_snapshot="Snapshot 1 - 2027 intake",
+                content_hash=compute_content_hash("Snapshot 1 - 2027 intake"),
+            )
+            r2 = Retrieval(
+                id="ret-c2",
+                source_id="src-yayasan-khazanah",
+                url=f"{portal_url}/concurrent",
+                status=RetrievalStatus.SUCCESS.value,
+                cleaned_snapshot="Snapshot 2 - 2027 intake",
+                content_hash=compute_content_hash("Snapshot 2 - 2027 intake"),
+            )
+            db.add_all([r1, r2])
+            await db.commit()
+
+        async def allocate_worker(ret_id: str) -> int:
+            async with session_factory() as session:
+                ver = await retrieval_repository.create_next_version(
+                    session,
+                    scholarship_id="sch-concurrent",
+                    retrieval_id=ret_id,
+                    application_cycle="2027",
+                    title="Concurrent Programme",
+                    description=None,
+                    coverage_details=None,
+                    deadline=None,
+                    raw_extracted_data=None,
+                )
+                await session.commit()
+                return ver.version_number
+
+        v1, v2 = await asyncio.gather(allocate_worker("ret-c1"), allocate_worker("ret-c2"))
+        assert sorted([v1, v2]) == [1, 2]
+    finally:
+        await engine.dispose()

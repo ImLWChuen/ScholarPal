@@ -546,9 +546,19 @@ def test_production_secret_key_validation() -> None:
         )
     assert "SECRET_KEY must be a deployment-specific secret" in str(exc.value)
 
-    # In production, custom secure key of >= 32 chars succeeds
+    # In production, default INGESTION_API_KEY placeholder must raise ValueError
+    with pytest.raises(ValueError) as ingestion_exc:
+        Settings(
+            ENVIRONMENT="production",
+            SECRET_KEY="secure-production-random-key-at-least-32-characters-long",
+        )
+    assert "INGESTION_API_KEY must be a deployment-specific secret" in str(ingestion_exc.value)
+
+    # In production, custom secure keys of >= 32 chars succeed
     prod_settings = Settings(
         ENVIRONMENT="production",
         SECRET_KEY="secure-production-random-key-at-least-32-characters-long",
+        INGESTION_API_KEY="secure-production-ingestion-key-at-least-32-chars",
     )
     assert prod_settings.SECRET_KEY.startswith("secure-production")
+    assert prod_settings.INGESTION_API_KEY.startswith("secure-production")

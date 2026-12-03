@@ -7,13 +7,21 @@ from datetime import UTC, datetime
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import select
 
+from app.core.config import settings
 from app.core.security import create_access_token
 from app.domain.profile_preparation.models import User
-from app.domain.scholarship_discovery.models import Source
+from app.domain.scholarship_discovery.models import (
+    Retrieval,
+    Scholarship,
+    ScholarshipVersion,
+    Source,
+)
 from app.domain.shared_enums import UserRole
 from app.jobs.scheduler import (
     CrawlLaunchResult,
+    _in_flight_sources,
     discover_registered_spiders,
     is_source_due,
     trigger_crawler_sync_job,
@@ -221,12 +229,14 @@ async def test_ingestion_endpoints_record_and_enforce_admin_on_history(
     student_token = create_access_token(subject="usr-student-1", role=UserRole.STUDENT.value)
     admin_token = create_access_token(subject="usr-admin-1", role=UserRole.ADMINISTRATOR.value)
 
+    service_headers = {"X-Ingestion-Token": settings.INGESTION_API_KEY}
     detail_url = (
         "https://www.yayasankhazanah.com.my/scholarship-programmes/"
         "khazanah-global-scholarship-programme"
     )
     ok_resp = await async_client.post(
         "/api/v1/ingestion/retrievals",
+        headers=service_headers,
         json={
             "source_id": "src-yayasan-khazanah",
             "url": detail_url,
@@ -240,6 +250,7 @@ async def test_ingestion_endpoints_record_and_enforce_admin_on_history(
 
     timeout_resp = await async_client.post(
         "/api/v1/ingestion/retrievals",
+        headers=service_headers,
         json={
             "source_id": "src-yayasan-khazanah",
             "url": detail_url,
@@ -275,6 +286,7 @@ async def test_ingestion_endpoints_record_and_enforce_admin_on_history(
 
     missing_src_resp = await async_client.post(
         "/api/v1/ingestion/retrievals",
+        headers=service_headers,
         json={
             "source_id": "src-unknown",
             "url": detail_url,
@@ -358,8 +370,10 @@ async def test_ingestion_persists_cleaned_snapshot_and_rejects_empty_snapshot(
     )
     snapshot_text = "## Eligibility\n| Minimum CGPA | 3.50 |"
 
+    service_headers = {"X-Ingestion-Token": settings.INGESTION_API_KEY}
     snap_resp = await async_client.post(
         "/api/v1/ingestion/retrievals",
+        headers=service_headers,
         json={
             "source_id": "src-yayasan-khazanah",
             "url": detail_url,
@@ -375,6 +389,7 @@ async def test_ingestion_persists_cleaned_snapshot_and_rejects_empty_snapshot(
 
     empty_resp = await async_client.post(
         "/api/v1/ingestion/retrievals",
+        headers=service_headers,
         json={
             "source_id": "src-yayasan-khazanah",
             "url": detail_url,
@@ -420,3 +435,144 @@ def test_alembic_0005_retrieval_cleaned_snapshot_migration(tmp_path):
     command.downgrade(cfg, "0004_terms_acceptance")
     cols_after = {col["name"] for col in inspect(engine).get_columns("retrievals")}
     assert "cleaned_snapshot" not in cols_after
+
+
+@pytest.mark.asyncio
+async def test_ingestion_endpoint_auth_hash_check_idempotency_and_e2e_version(
+    async_client: AsyncClient,
+    async_db,
+):
+    async with async_db() as db:
+        db.add(
+            Source(
+                id="src-yayasan-khazanah",
+                name="Yayasan Khazanah",
+                base_url="https://www.yayasankhazanah.com.my",
+                config={"spider_name": "yayasan_khazanah"},
+                schedule="0 2 * * *",
+                is_active=True,
+            )
+        )
+        await db.commit()
+
+    detail_url = (
+        "https://www.yayasankhazanah.com.my/scholarship-programmes/"
+        "khazanah-global-scholarship-programme"
+    )
+    snapshot = "# Khazanah Global Scholarship Programme\n\n2027 intake is now open."
+
+    missing_token = await async_client.post(
+        "/api/v1/ingestion/retrievals",
+        json={
+            "source_id": "src-yayasan-khazanah",
+            "url": detail_url,
+            "status": "success",
+            "http_status_code": 200,
+            "cleaned_snapshot": snapshot,
+        },
+    )
+    assert missing_token.status_code == 401
+
+    bad_token = await async_client.post(
+        "/api/v1/ingestion/retrievals",
+        headers={"X-Ingestion-Token": "wrong-token"},
+        json={
+            "source_id": "src-yayasan-khazanah",
+            "url": detail_url,
+            "status": "success",
+            "http_status_code": 200,
+            "cleaned_snapshot": snapshot,
+        },
+    )
+    assert bad_token.status_code == 401
+
+    service_headers = {"X-Ingestion-Token": settings.INGESTION_API_KEY}
+    bad_hash = await async_client.post(
+        "/api/v1/ingestion/retrievals",
+        headers=service_headers,
+        json={
+            "source_id": "src-yayasan-khazanah",
+            "url": detail_url,
+            "status": "success",
+            "http_status_code": 200,
+            "cleaned_snapshot": snapshot,
+            "content_hash": "0" * 64,
+        },
+    )
+    assert bad_hash.status_code == 422
+
+    payload = {
+        "source_id": "src-yayasan-khazanah",
+        "url": detail_url,
+        "status": "success",
+        "http_status_code": 200,
+        "cleaned_snapshot": snapshot,
+        "idempotency_key": "crawl-item-key-1",
+        "title": "Khazanah Global Scholarship Programme",
+        "programme_key": "khazanah-global-scholarship-programme",
+    }
+    first = await async_client.post(
+        "/api/v1/ingestion/retrievals",
+        headers=service_headers,
+        json=payload,
+    )
+    assert first.status_code == 201
+    replay = await async_client.post(
+        "/api/v1/ingestion/retrievals",
+        headers=service_headers,
+        json=payload,
+    )
+    assert replay.status_code == 201
+    assert replay.json()["id"] == first.json()["id"]
+
+    async with async_db() as db:
+        retrievals = list((await db.execute(select(Retrieval))).scalars().all())
+        scholarships = list((await db.execute(select(Scholarship))).scalars().all())
+        versions = list((await db.execute(select(ScholarshipVersion))).scalars().all())
+        assert len(retrievals) == 1
+        assert len(scholarships) == 1
+        assert scholarships[0].programme_key == "khazanah-global-scholarship-programme"
+        assert len(versions) == 1
+        assert versions[0].application_cycle == "2027"
+        assert versions[0].version_number == 1
+
+
+@pytest.mark.asyncio
+async def test_scheduler_multi_source_handles_partial_exception(async_db):
+    async with async_db() as db:
+        db.add_all(
+            [
+                Source(
+                    id="src-fail-exc",
+                    name="Failing Source",
+                    base_url="https://fail.example.my",
+                    config={"spider_name": "yayasan_khazanah"},
+                    schedule="0 * * * *",
+                    is_active=True,
+                ),
+                Source(
+                    id="src-ok-sibling",
+                    name="Healthy Source",
+                    base_url="https://ok.example.my",
+                    config={"spider_name": "yayasan_khazanah"},
+                    schedule="0 * * * *",
+                    is_active=True,
+                ),
+            ]
+        )
+        await db.commit()
+
+    async def mixed_launcher(source: Source) -> CrawlLaunchResult:
+        if source.id == "src-fail-exc":
+            raise RuntimeError("Simulated launcher crash")
+        return CrawlLaunchResult(exit_code=0)
+
+    launched = await trigger_crawler_sync_job(
+        session_factory=async_db,
+        spider_launcher=mixed_launcher,
+        available_spiders={"yayasan_khazanah"},
+        now=datetime(2026, 12, 3, 12, 0, tzinfo=UTC),
+    )
+    assert launched == ["src-ok-sibling"]
+    assert "src-fail-exc" not in _in_flight_sources
+    assert "src-ok-sibling" not in _in_flight_sources

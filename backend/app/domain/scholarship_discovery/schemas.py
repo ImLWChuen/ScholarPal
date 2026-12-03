@@ -73,6 +73,10 @@ class RetrievalCreate(RetrievalBase):
 
 class RetrievalIngestRequest(RetrievalBase):
     retrieved_at: datetime | None = None
+    idempotency_key: str | None = Field(default=None, max_length=128)
+    title: str | None = None
+    programme_key: str | None = None
+    application_cycle: str | None = None
 
 
 class RetrievalRead(RetrievalBase):

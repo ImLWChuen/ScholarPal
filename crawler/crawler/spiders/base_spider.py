@@ -30,8 +30,8 @@ class BaseScholarshipSpider(scrapy.Spider):
         if listing_url:
             self.start_urls = [listing_url]
 
-    async def start(self):
-        """Issue initial start URL requests with the shared error handler attached."""
+    def _iter_initial_requests(self):
+        """Build initial start URL requests with the shared error handler attached."""
         for url in self.start_urls:
             yield scrapy.Request(
                 url=url,
@@ -39,6 +39,17 @@ class BaseScholarshipSpider(scrapy.Spider):
                 errback=self.handle_request_error,
                 dont_filter=True,
             )
+
+    async def start(self):
+        """Issue initial start URL requests with the shared error handler attached."""
+        for request in self._iter_initial_requests():
+            yield request
+
+    if not hasattr(scrapy.Spider, "start"):
+
+        def start_requests(self):
+            """Fallback entrypoint for Scrapy versions prior to 2.13."""
+            return self._iter_initial_requests()
 
     def extract_title_from_response(self, response) -> str:
         """Return a cleaned page title from common HTML title elements."""

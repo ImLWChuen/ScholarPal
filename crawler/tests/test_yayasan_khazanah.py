@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import datetime
 from pathlib import Path
 
 import httpx
-from crawler.pipelines import BackendSyncPipeline, ContentCleaningPipeline
+from crawler.pipelines import BackendSyncPipeline, ContentCleaningPipeline, compute_content_hash
 from crawler.spiders.yayasan_khazanah import YayasanKhazanahSpider
 from scrapy.http import HtmlResponse, Request
 from scrapy.spidermiddlewares.httperror import HttpError
@@ -226,3 +227,91 @@ def test_cleaning_and_backend_sync_pipeline_posts_success_and_failure():
     assert recorded_payloads[1]["error"] == "TimeoutError: simulated timeout"
     assert recorded_payloads[1]["http_status_code"] is None
     assert "cleaned_snapshot" not in recorded_payloads[1]
+
+
+class _DummyStats:
+    def __init__(self) -> None:
+        self.values: dict[str, object] = {}
+
+    def inc_value(self, key: str, count: int = 1) -> None:
+        self.values[key] = int(self.values.get(key, 0)) + count
+
+    def set_value(self, key: str, value: object) -> None:
+        self.values[key] = value
+
+
+class _DummyCrawler:
+    def __init__(self) -> None:
+        self.stats = _DummyStats()
+
+
+def test_backend_sync_pipeline_sends_token_idempotency_and_replays_spool(tmp_path: Path):
+    spider = YayasanKhazanahSpider(source_id="src-yayasan-khazanah")
+    fixture_html = (FIXTURES_DIR / "yayasan_khazanah_global.html").read_text(encoding="utf-8")
+    raw_item = next(spider.parse_programme(_html_response(GLOBAL_DETAIL_URL, fixture_html)))
+    cleaned = ContentCleaningPipeline().process_item(raw_item)
+    assert cleaned["content_hash"] == compute_content_hash(cleaned["extracted_text"])
+
+    captured_headers: list[str | None] = []
+    captured_payloads: list[dict[str, object]] = []
+    should_fail = True
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured_headers.append(request.headers.get("X-Ingestion-Token"))
+        if should_fail:
+            return httpx.Response(503, json={"detail": "temporarily unavailable"})
+        captured_payloads.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(201, json={"id": "ret-spooled"})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    crawler = _DummyCrawler()
+    spool_file = tmp_path / "sync_spool.jsonl"
+    syncer = BackendSyncPipeline(
+        ingestion_url="http://testserver/api/v1/ingestion/retrievals",
+        http_client=client,
+        ingestion_token="secret-sync-token",
+        spool_path=spool_file,
+        max_retries=1,
+        retry_backoff_seconds=0.0,
+        crawler=crawler,
+    )
+
+    syncer.process_item(cleaned)
+    syncer.close_spider()
+    assert len(captured_headers) == 2
+    assert all(hdr == "secret-sync-token" for hdr in captured_headers)
+    assert syncer.failed_deliveries == 1
+    assert crawler.stats.values["finish_reason_error"] is True
+    assert spool_file.exists()
+
+    # Backend recovers; open_spider replays spooled payload idempotently and clears spool
+    should_fail = False
+    replay_syncer = BackendSyncPipeline(
+        ingestion_url="http://testserver/api/v1/ingestion/retrievals",
+        http_client=client,
+        ingestion_token="secret-sync-token",
+        spool_path=spool_file,
+        max_retries=0,
+        retry_backoff_seconds=0.0,
+        crawler=_DummyCrawler(),
+    )
+    replay_syncer.open_spider()
+    assert not spool_file.exists()
+    assert len(captured_payloads) == 1
+    assert captured_payloads[0]["title"] == "Khazanah Global Scholarship Programme"
+    assert captured_payloads[0]["programme_key"] == "khazanah-global-scholarship-programme"
+    assert len(str(captured_payloads[0]["idempotency_key"])) == 64
+
+
+def test_base_spider_start_helpers_yield_requests_with_errback():
+    spider = YayasanKhazanahSpider(source_id="src-yayasan-khazanah")
+    sync_reqs = list(spider._iter_initial_requests())
+    assert len(sync_reqs) == 1
+    assert sync_reqs[0].url == spider.start_urls[0]
+    assert sync_reqs[0].errback == spider.handle_request_error
+
+    async def collect_start():
+        return [req async for req in spider.start()]
+
+    async_reqs = asyncio.run(collect_start())
+    assert [req.url for req in async_reqs] == spider.start_urls

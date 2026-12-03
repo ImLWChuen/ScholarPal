@@ -8,9 +8,14 @@ it never marks a scholarship closed.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import re
+import tempfile
+import time
+from contextlib import nullcontext
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -42,6 +47,11 @@ def _normalize_text(text: str) -> str:
     lines = [line.rstrip() for line in text.replace("\r\n", "\n").splitlines()]
     joined = "\n".join(lines).strip()
     return _MULTI_BLANK_RE.sub("\n\n", joined)
+
+
+def compute_content_hash(cleaned_text: str) -> str:
+    """Compute canonical SHA-256 hash matching backend ingestion canonicalization."""
+    return hashlib.sha256(_normalize_text(cleaned_text).encode("utf-8")).hexdigest()
 
 
 def _sanitize_html_to_soup(raw_html: str) -> BeautifulSoup:
@@ -157,34 +167,79 @@ class ContentCleaningPipeline:
             self._mark_parsing_failure(item, "Parsing failed: empty or menu-only content")
             return item
 
-        item["extracted_text"] = cleaned
-        item["content_hash"] = hashlib.sha256(cleaned.encode("utf-8")).hexdigest()
+        item["extracted_text"] = _normalize_text(cleaned)
+        item["content_hash"] = compute_content_hash(item["extracted_text"])
         return item
 
 
 class BackendSyncPipeline:
-    """Persists retrieval attempt outcomes (success and failure) to backend ingestion API."""
+    """
+    Persists retrieval attempt outcomes to the backend ingestion API with service auth,
+    transient retries, local JSONL spool replay, and non-zero failure signaling.
+    """
 
     def __init__(
         self,
         ingestion_url: str | None = None,
         http_client: httpx.Client | None = None,
+        *,
+        ingestion_token: str | None = None,
+        spool_path: str | Path | None = None,
+        max_retries: int = 2,
+        retry_backoff_seconds: float = 0.5,
+        crawler: Any = None,
     ) -> None:
         self.ingestion_url = (
             ingestion_url if ingestion_url is not None else os.getenv("BACKEND_INGESTION_URL")
         )
+        resolved_token = (
+            ingestion_token
+            if ingestion_token is not None
+            else (os.getenv("BACKEND_INGESTION_TOKEN") or os.getenv("INGESTION_API_KEY"))
+        )
+        self.ingestion_token = resolved_token or None
         self._http_client = http_client
+        default_spool = os.getenv("BACKEND_SYNC_SPOOL_PATH") or str(
+            Path(tempfile.gettempdir()) / "scholarpal_ingestion_spool.jsonl"
+        )
+        self.spool_path = Path(spool_path) if spool_path is not None else Path(default_spool)
+        self.max_retries = max(0, max_retries)
+        self.retry_backoff_seconds = max(0.0, retry_backoff_seconds)
+        self._crawler = crawler
+        self.failed_deliveries = 0
 
     @classmethod
     def from_crawler(cls, crawler) -> BackendSyncPipeline:
-        ingestion_url = crawler.settings.get("BACKEND_INGESTION_URL") or os.getenv(
-            "BACKEND_INGESTION_URL"
+        return cls(
+            ingestion_url=crawler.settings.get("BACKEND_INGESTION_URL"),
+            ingestion_token=crawler.settings.get("BACKEND_INGESTION_TOKEN"),
+            spool_path=crawler.settings.get("BACKEND_SYNC_SPOOL_PATH"),
+            crawler=crawler,
         )
-        return cls(ingestion_url=ingestion_url)
+
+    def open_spider(self) -> None:
+        """Replay previously spooled failed deliveries when backend sync is configured."""
+        if self.ingestion_url:
+            self.replay_spool()
+
+    def close_spider(self) -> None:
+        """Mark Scrapy run failed if any delivery remained unsynced."""
+        if self._crawler is not None and self.failed_deliveries > 0:
+            self._crawler.stats.set_value("finish_reason_error", True)
 
     def build_retrieval_payload(self, item) -> dict[str, Any]:
         """Build the backend RetrievalIngestRequest JSON payload from a scraped item."""
         status = item.get("retrieval_status") or ("failed" if item.get("error") else "success")
+        idempotency_raw = "|".join(
+            [
+                str(item.get("source_id") or ""),
+                str(item.get("source_url") or ""),
+                status,
+                str(item.get("crawled_at") or ""),
+                str(item.get("content_hash") or ""),
+                str(item.get("error") or ""),
+            ]
+        )
         payload: dict[str, Any] = {
             "source_id": item.get("source_id"),
             "url": item.get("source_url"),
@@ -192,23 +247,130 @@ class BackendSyncPipeline:
             "http_status_code": item.get("http_status"),
             "error": item.get("error"),
             "retrieved_at": item.get("crawled_at"),
+            "idempotency_key": hashlib.sha256(idempotency_raw.encode("utf-8")).hexdigest(),
         }
         if item.get("content_hash"):
             payload["content_hash"] = item["content_hash"]
         if item.get("extracted_text"):
             payload["cleaned_snapshot"] = item["extracted_text"]
+        if item.get("extracted_title"):
+            payload["title"] = item["extracted_title"]
+        if item.get("programme_id"):
+            payload["programme_key"] = item["programme_id"]
         return payload
+
+    def _request_headers(self) -> dict[str, str]:
+        if self.ingestion_token:
+            return {"X-Ingestion-Token": self.ingestion_token}
+        return {}
 
     def _post_payload(self, payload: dict[str, Any]) -> None:
         assert self.ingestion_url is not None
-        if self._http_client is not None:
-            response = self._http_client.post(self.ingestion_url, json=payload)
+        client_cm = (
+            nullcontext(self._http_client)
+            if self._http_client is not None
+            else httpx.Client(timeout=10.0)
+        )
+        with client_cm as client:
+            response = client.post(
+                self.ingestion_url,
+                json=payload,
+                headers=self._request_headers() or None,
+            )
             response.raise_for_status()
-            return
 
-        with httpx.Client(timeout=10.0) as client:
-            response = client.post(self.ingestion_url, json=payload)
-            response.raise_for_status()
+    @staticmethod
+    def _is_retryable_error(exc: httpx.HTTPError) -> bool:
+        if isinstance(exc, httpx.HTTPStatusError):
+            code = exc.response.status_code
+            return code == 429 or code >= 500
+        return True
+
+    def _post_with_retry(self, payload: dict[str, Any]) -> tuple[bool, bool]:
+        """
+        Attempt delivery with bounded backoff on transient failures.
+        Returns (succeeded, retryable_failure).
+        """
+        last_retryable = False
+        for attempt in range(self.max_retries + 1):
+            try:
+                self._post_payload(payload)
+                return True, False
+            except httpx.HTTPError as exc:
+                last_retryable = self._is_retryable_error(exc)
+                if not last_retryable or attempt >= self.max_retries:
+                    logger.error(
+                        f"Failed to sync retrieval for {payload.get('url')} "
+                        f"to {self.ingestion_url}: {exc}"
+                    )
+                    return False, last_retryable
+                if self.retry_backoff_seconds > 0:
+                    time.sleep(self.retry_backoff_seconds * (2**attempt))
+        return False, last_retryable
+
+    def _load_spool(self) -> list[dict[str, Any]]:
+        if not self.spool_path.exists():
+            return []
+        records: list[dict[str, Any]] = []
+        for line in self.spool_path.read_text(encoding="utf-8").splitlines():
+            stripped = line.strip()
+            if not stripped:
+                continue
+            try:
+                parsed = json.loads(stripped)
+            except json.JSONDecodeError:
+                logger.warning(f"Ignoring corrupt spool entry in {self.spool_path}")
+                continue
+            if isinstance(parsed, dict):
+                records.append(parsed)
+        return records
+
+    def _write_spool(self, records: list[dict[str, Any]]) -> None:
+        if not records:
+            if self.spool_path.exists():
+                self.spool_path.unlink()
+            return
+        self.spool_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = self.spool_path.with_name(f"{self.spool_path.name}.tmp")
+        tmp_path.write_text(
+            "\n".join(json.dumps(rec, sort_keys=True) for rec in records) + "\n",
+            encoding="utf-8",
+        )
+        tmp_path.replace(self.spool_path)
+
+    def _append_spool(self, payload: dict[str, Any]) -> None:
+        existing = self._load_spool()
+        key = payload.get("idempotency_key")
+        if key and any(rec.get("idempotency_key") == key for rec in existing):
+            return
+        existing.append(payload)
+        self._write_spool(existing)
+
+    def replay_spool(self) -> tuple[int, int]:
+        """Replay spooled retrieval payloads; returns (replayed_count, remaining_count)."""
+        pending = self._load_spool()
+        if not pending or not self.ingestion_url:
+            return 0, len(pending)
+
+        replayed = 0
+        remaining: list[dict[str, Any]] = []
+        for idx, record in enumerate(pending):
+            ok, _retryable = self._post_with_retry(record)
+            if ok:
+                replayed += 1
+            else:
+                remaining.extend(pending[idx:])
+                break
+        self._write_spool(remaining)
+        if remaining:
+            self._record_delivery_failure()
+        return replayed, len(remaining)
+
+    def _record_delivery_failure(self) -> None:
+        self.failed_deliveries += 1
+        if self._crawler is not None:
+            self._crawler.stats.inc_value("backend_sync/failed_deliveries", 1)
+            self._crawler.stats.set_value("finish_reason_error", True)
 
     def process_item(self, item):
         source_url = item.get("source_url")
@@ -223,10 +385,9 @@ class BackendSyncPipeline:
             return item
 
         payload = self.build_retrieval_payload(item)
-        try:
-            self._post_payload(payload)
-        except httpx.HTTPError as exc:
-            logger.error(
-                f"Failed to sync retrieval for {source_url} to {self.ingestion_url}: {exc}"
-            )
+        ok, retryable = self._post_with_retry(payload)
+        if not ok:
+            if retryable:
+                self._append_spool(payload)
+            self._record_delivery_failure()
         return item
