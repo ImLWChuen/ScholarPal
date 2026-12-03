@@ -78,6 +78,7 @@ class Retrieval(Base):
     http_status_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    cleaned_snapshot: Mapped[str | None] = mapped_column(Text, nullable=True)
     retrieved_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
     )
@@ -130,6 +131,7 @@ class Scholarship(Base):
     )
     title: Mapped[str] = mapped_column(String, nullable=False, index=True)
     provider: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    programme_key: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
     official_portal_url: Mapped[str] = mapped_column(String, nullable=False)
     deadline: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     status: Mapped[str] = mapped_column(String, default="open", nullable=False, index=True)
@@ -149,6 +151,15 @@ class Scholarship(Base):
     source: Mapped[Source | None] = relationship("Source", back_populates="scholarships")
     versions: Mapped[list[ScholarshipVersion]] = relationship(
         "ScholarshipVersion", back_populates="scholarship", cascade="all, delete-orphan"
+    )
+
+    __table_args__ = (
+        Index(
+            "uq_scholarships_provider_programme_key",
+            "provider",
+            "programme_key",
+            unique=True,
+        ),
     )
 
 

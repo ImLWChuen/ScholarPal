@@ -40,6 +40,8 @@ class Settings(BaseSettings):
     RUN_MIGRATIONS: bool = False
     SEED_DATA: bool = False
     SCHEDULER_INTERVAL_SECONDS: int = Field(default=60, ge=1)
+    CRAWLER_WORKDIR: str = str(ROOT_DIR / "crawler")
+    BACKEND_INGESTION_URL: str | None = None
 
     # CORS
     BACKEND_CORS_ORIGINS: list[str] = [

@@ -1,0 +1,355 @@
+from __future__ import annotations
+
+import hashlib
+import re
+import uuid
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any
+from urllib.parse import unquote, urlparse
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.domain.extraction_review.models import ExtractionReview
+from app.domain.scholarship_discovery.models import (
+    Retrieval,
+    Scholarship,
+    ScholarshipVersion,
+    VersionStatus,
+)
+from app.domain.scholarship_discovery.schemas import RetrievalIngestRequest, RetrievalStatus
+from app.repositories.retrieval_repository import RetrievalRepository, retrieval_repository
+from app.services.base import BaseService
+
+_MULTI_BLANK_RE = re.compile(r"\n{3,}")
+_EXPLICIT_INTAKE_PATTERNS = (
+    re.compile(
+        r"\b(20\d{2}(?:\s*/\s*20\d{2})?)\s+(?:intake|session|cycle|ambilan|sesi)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:intake|application\s+cycle|session|ambilan|sesi)\s*[:\-]?\s*(20\d{2}(?:\s*/\s*20\d{2})?)\b",
+        re.IGNORECASE,
+    ),
+)
+_PLACEHOLDER_CYCLES = {"", "tbd", "unknown", "n/a", "na", "none", "unspecified", "null"}
+
+
+class SourceNotFoundError(LookupError):
+    """Raised when a retrieval references a non-existent Source ID."""
+
+
+class RetrievalNotFoundError(LookupError):
+    """Raised when a retrieval ID does not exist."""
+
+
+@dataclass(frozen=True)
+class ExtractedProgrammeCandidate:
+    """Programme-level payload passed into deduplication and cycle versioning."""
+
+    title: str
+    provider: str
+    official_portal_url: str
+    programme_key: str | None = None
+    application_cycle: str | None = None
+    section_text: str | None = None
+    deadline: datetime | None = None
+    description: str | None = None
+    coverage_details: dict[str, Any] | None = None
+    raw_extracted_data: dict[str, Any] | None = None
+
+
+@dataclass
+class ProcessRetrievalResult:
+    """Result summary from processing a cleaned retrieval snapshot."""
+
+    retrieval_id: str
+    claim_status: str  # "processed" | "reclaimed" | "duplicate_skipped"
+    content_hash: str
+    created_versions: list[ScholarshipVersion] = field(default_factory=list)
+    clarifications: list[ExtractionReview] = field(default_factory=list)
+
+
+def normalize_cleaned_content(text: str) -> str:
+    """Normalize line endings and excess blank lines before hashing."""
+    lines = [line.rstrip() for line in text.replace("\r\n", "\n").splitlines()]
+    return _MULTI_BLANK_RE.sub("\n\n", "\n".join(lines).strip())
+
+
+def compute_content_hash(
+    cleaned_text: str,
+    *,
+    attachment_texts: Sequence[str] | None = None,
+) -> str:
+    """Compute a deterministic SHA-256 hash over cleaned content and optional attachments."""
+    parts = [normalize_cleaned_content(cleaned_text)]
+    if attachment_texts:
+        normalized_attachments = [
+            normalize_cleaned_content(att) for att in attachment_texts if att and att.strip()
+        ]
+        parts.extend(normalized_attachments)
+    canonical_payload = "\n\n---ATTACHMENT---\n\n".join(parts)
+    return hashlib.sha256(canonical_payload.encode("utf-8")).hexdigest()
+
+
+def extract_application_cycle(
+    text: str,
+    explicit_cycle: str | None = None,
+) -> str | None:
+    """
+    Resolve an explicit intake/application cycle (e.g. '2027' or '2026/2027').
+    Returns None when the source does not clearly specify an intake.
+    """
+    if explicit_cycle is not None:
+        normalized = " ".join(explicit_cycle.split()).strip()
+        if normalized.lower() in _PLACEHOLDER_CYCLES:
+            return None
+        return re.sub(r"\s*/\s*", "/", normalized)
+
+    for pattern in _EXPLICIT_INTAKE_PATTERNS:
+        match = pattern.search(text)
+        if match:
+            return re.sub(r"\s*/\s*", "/", match.group(1).strip())
+    return None
+
+
+def _derive_programme_key_from_url(url: str) -> str | None:
+    path = urlparse(url).path.strip("/")
+    if not path:
+        return None
+    slug = unquote(path.rsplit("/", 1)[-1]).strip().lower()
+    return slug or None
+
+
+def _derive_title_from_snapshot(snapshot: str, fallback_url: str) -> str:
+    for line in snapshot.splitlines():
+        cleaned = line.lstrip("#").strip()
+        if cleaned:
+            return cleaned[:255]
+    return fallback_url
+
+
+class IngestionService(BaseService[RetrievalRepository]):
+    """Application service for retrieval persistence, deduplication, and cycle versioning."""
+
+    def __init__(self, repository: RetrievalRepository = retrieval_repository) -> None:
+        super().__init__(repository=repository)
+
+    async def record_retrieval(
+        self, db: AsyncSession, payload: RetrievalIngestRequest
+    ) -> Retrieval:
+        source = await self.repository.get_source_by_id(db, payload.source_id)
+        if source is None:
+            raise SourceNotFoundError(f"Source '{payload.source_id}' does not exist.")
+
+        status_value = (
+            payload.status.value if hasattr(payload.status, "value") else str(payload.status)
+        )
+        error_message = payload.error
+        cleaned_snapshot = payload.cleaned_snapshot
+        content_hash = payload.content_hash
+
+        if cleaned_snapshot is not None:
+            if not cleaned_snapshot.strip():
+                cleaned_snapshot = None
+                content_hash = None
+                if status_value == RetrievalStatus.SUCCESS.value:
+                    status_value = RetrievalStatus.FAILED.value
+                    error_message = error_message or "Parsing failed: empty cleaned snapshot"
+            elif content_hash is None:
+                content_hash = compute_content_hash(cleaned_snapshot)
+
+        retrieved_at = payload.retrieved_at or datetime.now(UTC)
+        entry = Retrieval(
+            id=f"ret_{uuid.uuid4().hex[:12]}",
+            source_id=payload.source_id,
+            url=payload.url,
+            status=status_value,
+            http_status_code=payload.http_status_code,
+            error=error_message,
+            content_hash=content_hash,
+            cleaned_snapshot=cleaned_snapshot,
+            retrieved_at=retrieved_at,
+        )
+        return await self.repository.create(db, entry)
+
+    async def list_retrieval_history(
+        self,
+        db: AsyncSession,
+        *,
+        source_id: str | None = None,
+        status: str | None = None,
+        skip: int = 0,
+        limit: int = 100,
+    ) -> list[Retrieval]:
+        return await self.repository.list_history(
+            db,
+            source_id=source_id,
+            status=status,
+            skip=skip,
+            limit=limit,
+        )
+
+    async def process_retrieval(
+        self,
+        db: AsyncSession,
+        retrieval_id: str,
+        *,
+        programmes: Sequence[ExtractedProgrammeCandidate] | None = None,
+        attachment_texts: Sequence[str] | None = None,
+        stale_after_seconds: int = 300,
+    ) -> ProcessRetrievalResult:
+        """
+        Process a successful retrieval with atomic claim deduplication,
+        stable scholarship matching, and cycle-aware draft versioning.
+        """
+        retrieval = await self.repository.get_by_id(db, retrieval_id)
+        if retrieval is None:
+            raise RetrievalNotFoundError(f"Retrieval '{retrieval_id}' does not exist.")
+        if retrieval.status != RetrievalStatus.SUCCESS.value:
+            raise ValueError(
+                f"Cannot process retrieval '{retrieval_id}' with status '{retrieval.status}'."
+            )
+        if not retrieval.cleaned_snapshot or not retrieval.cleaned_snapshot.strip():
+            raise ValueError(f"Retrieval '{retrieval_id}' has no cleaned snapshot to process.")
+
+        content_hash = (
+            compute_content_hash(retrieval.cleaned_snapshot, attachment_texts=attachment_texts)
+            if (attachment_texts or not retrieval.content_hash)
+            else retrieval.content_hash
+        )
+        if retrieval.content_hash != content_hash:
+            retrieval.content_hash = content_hash
+
+        # Check whether an unfinished claim already existed before acquiring
+        claim, acquired = await self.repository.try_acquire_claim(
+            db,
+            source_id=retrieval.source_id,
+            url=retrieval.url,
+            content_hash=content_hash,
+            stale_after_seconds=stale_after_seconds,
+        )
+        if not acquired or claim is None:
+            return ProcessRetrievalResult(
+                retrieval_id=retrieval.id,
+                claim_status="duplicate_skipped",
+                content_hash=content_hash,
+            )
+
+        source = await self.repository.get_source_by_id(db, retrieval.source_id)
+        default_provider = source.name if source else retrieval.source_id
+
+        candidates = (
+            list(programmes)
+            if programmes is not None
+            else [
+                ExtractedProgrammeCandidate(
+                    title=_derive_title_from_snapshot(retrieval.cleaned_snapshot, retrieval.url),
+                    provider=default_provider,
+                    official_portal_url=retrieval.url,
+                    programme_key=_derive_programme_key_from_url(retrieval.url),
+                )
+            ]
+        )
+
+        created_versions: list[ScholarshipVersion] = []
+        clarifications: list[ExtractionReview] = []
+        claim_id = claim.id
+
+        try:
+            for cand in candidates:
+                scholarship = await self.repository.find_scholarship(
+                    db,
+                    provider=cand.provider,
+                    programme_key=cand.programme_key,
+                    official_portal_url=cand.official_portal_url,
+                    title=cand.title if not cand.programme_key else None,
+                )
+                if scholarship is None:
+                    scholarship = Scholarship(
+                        id=f"sch_{uuid.uuid4().hex[:12]}",
+                        source_id=retrieval.source_id,
+                        title=cand.title,
+                        provider=cand.provider,
+                        programme_key=cand.programme_key,
+                        official_portal_url=cand.official_portal_url,
+                        deadline=cand.deadline,
+                        status="open",
+                        freshness="fresh",
+                        last_verified_at=retrieval.retrieved_at,
+                    )
+                    db.add(scholarship)
+                    await db.flush()
+
+                cycle = extract_application_cycle(
+                    cand.section_text
+                    if cand.section_text is not None
+                    else retrieval.cleaned_snapshot,
+                    explicit_cycle=cand.application_cycle,
+                )
+                if cycle is None:
+                    clarification = ExtractionReview(
+                        id=f"rev_{uuid.uuid4().hex[:12]}",
+                        scholarship_id=scholarship.id,
+                        source_url=retrieval.url,
+                        extracted_data={
+                            "retrieval_id": retrieval.id,
+                            "source_id": retrieval.source_id,
+                            "programme_key": cand.programme_key,
+                            "title": cand.title,
+                            "provider": cand.provider,
+                            "deadline": cand.deadline.isoformat() if cand.deadline else None,
+                            "cleaned_snapshot": retrieval.cleaned_snapshot,
+                            "clarification_reason": "application_cycle_missing",
+                            "raw_extracted_data": cand.raw_extracted_data,
+                        },
+                        review_status="needs_clarification",
+                        admin_notes="Source did not clearly identify an application cycle.",
+                    )
+                    db.add(clarification)
+                    clarifications.append(clarification)
+                    continue
+
+                next_version = await self.repository.get_next_version_number(
+                    db,
+                    scholarship_id=scholarship.id,
+                    application_cycle=cycle,
+                )
+                version = ScholarshipVersion(
+                    id=f"ver_{uuid.uuid4().hex[:12]}",
+                    scholarship_id=scholarship.id,
+                    retrieval_id=retrieval.id,
+                    application_cycle=cycle,
+                    version_number=next_version,
+                    title=cand.title,
+                    description=cand.description,
+                    coverage_details=cand.coverage_details,
+                    deadline=cand.deadline,
+                    status=VersionStatus.DRAFT.value,
+                    raw_extracted_data=cand.raw_extracted_data,
+                )
+                db.add(version)
+                created_versions.append(version)
+
+            await self.repository.mark_claim_processed(db, claim)
+            await db.commit()
+            for ver in created_versions:
+                await db.refresh(ver)
+            for rev in clarifications:
+                await db.refresh(rev)
+        except Exception:
+            await db.rollback()
+            await self.repository.release_unfinished_claim(db, claim_id)
+            raise
+
+        return ProcessRetrievalResult(
+            retrieval_id=retrieval.id,
+            claim_status="processed",
+            content_hash=content_hash,
+            created_versions=created_versions,
+            clarifications=clarifications,
+        )
+
+
+ingestion_service = IngestionService()

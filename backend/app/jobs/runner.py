@@ -26,6 +26,7 @@ class SchedulerRunner:
     def __init__(self, interval_seconds: int = 60):
         self.interval = interval_seconds
         self.running = True
+        self._sync_task: asyncio.Task[list[str]] | None = None
 
     def touch_heartbeat(self) -> None:
         try:
@@ -33,6 +34,21 @@ class SchedulerRunner:
                 f.write(str(time.time()))
         except Exception as e:
             logger.warning(f"Could not touch heartbeat file: {e}")
+
+    def _on_sync_done(self, task: asyncio.Task[list[str]]) -> None:
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is not None:
+            logger.error(f"Background crawler sync task failed: {exc}", exc_info=exc)
+
+    def _dispatch_crawler_sync(self) -> None:
+        """Launch crawler sync without blocking the runner heartbeat if a crawl is active."""
+        if self._sync_task is not None and not self._sync_task.done():
+            logger.info("Previous crawler sync tick is still running; heartbeat continues.")
+            return
+        self._sync_task = asyncio.create_task(trigger_crawler_sync_job())
+        self._sync_task.add_done_callback(self._on_sync_done)
 
     async def run(self) -> None:
         logger.info(f"ScholarPal Scheduler daemon started. Interval: {self.interval} seconds.")
@@ -54,8 +70,8 @@ class SchedulerRunner:
                 # 1. Audit freshness of known scholarships (Rule 4)
                 await audit_freshness_job()
 
-                # 2. Trigger crawler sync
-                await trigger_crawler_sync_job()
+                # 2. Trigger crawler sync without blocking heartbeat
+                self._dispatch_crawler_sync()
 
                 self.touch_heartbeat()
                 logger.info(f"--- Scheduler iteration #{iteration} completed ---")
@@ -67,6 +83,9 @@ class SchedulerRunner:
                 if not self.running:
                     break
                 await asyncio.sleep(1)
+
+        if self._sync_task is not None and not self._sync_task.done():
+            await asyncio.gather(self._sync_task, return_exceptions=True)
 
         logger.info("Scheduler daemon shut down cleanly.")
 

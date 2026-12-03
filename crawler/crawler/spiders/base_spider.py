@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from typing import ClassVar
 
 import scrapy
+from scrapy.spidermiddlewares.httperror import HttpError
 
 from crawler.items import RawScholarshipItem
 
@@ -15,6 +16,29 @@ class BaseScholarshipSpider(scrapy.Spider):
     allowed_domains: ClassVar[list[str]] = ["example.com.my"]
     start_urls: ClassVar[list[str]] = ["https://example.com.my/scholarships"]
     provider_name = "Example Provider"
+    default_source_id: str | None = None
+
+    def __init__(
+        self,
+        source_id: str | None = None,
+        listing_url: str | None = None,
+        *args,
+        **kwargs,
+    ) -> None:
+        super().__init__(*args, **kwargs)
+        self.source_id = source_id or self.default_source_id
+        if listing_url:
+            self.start_urls = [listing_url]
+
+    async def start(self):
+        """Issue initial start URL requests with the shared error handler attached."""
+        for url in self.start_urls:
+            yield scrapy.Request(
+                url=url,
+                callback=self.parse,
+                errback=self.handle_request_error,
+                dont_filter=True,
+            )
 
     def extract_title_from_response(self, response) -> str:
         """Return a cleaned page title from common HTML title elements."""
@@ -39,6 +63,7 @@ class BaseScholarshipSpider(scrapy.Spider):
     ) -> RawScholarshipItem:
         """Assemble a common RawScholarshipItem payload from a Scrapy response."""
         item = RawScholarshipItem()
+        item["source_id"] = self.source_id
         item["source_url"] = response.url
         item["provider_name"] = self.provider_name
         item["programme_id"] = programme_id
@@ -49,7 +74,55 @@ class BaseScholarshipSpider(scrapy.Spider):
         item["crawled_at"] = datetime.now(UTC).isoformat()
         item["http_status"] = response.status
         item["freshness"] = freshness
+        item["retrieval_status"] = "success"
+        item["error"] = None
         return item
+
+    def build_failed_item(
+        self,
+        *,
+        url: str,
+        error: str,
+        http_status: int | None = None,
+    ) -> RawScholarshipItem:
+        """Assemble a failed retrieval item for timeouts, DNS failures, or HTTP errors."""
+        item = RawScholarshipItem()
+        item["source_id"] = self.source_id
+        item["source_url"] = url
+        item["provider_name"] = self.provider_name
+        item["programme_id"] = None
+        item["raw_html"] = ""
+        item["extracted_text"] = ""
+        item["extracted_title"] = ""
+        item["crawled_at"] = datetime.now(UTC).isoformat()
+        item["http_status"] = http_status
+        item["freshness"] = "uncertain"
+        item["retrieval_status"] = "failed"
+        item["error"] = error
+        return item
+
+    def handle_request_error(self, failure):
+        """Capture timeouts, transport failures, and HTTP 4xx/5xx errors into retrieval history."""
+        request = getattr(failure, "request", None)
+        url = request.url if request is not None else ""
+        http_status: int | None = None
+
+        if failure.check(HttpError):
+            response = failure.value.response
+            url = response.url
+            http_status = response.status
+            error_reason = f"HTTP {http_status} error for {url}"
+        else:
+            exc_type = failure.type.__name__ if getattr(failure, "type", None) else "RequestError"
+            error_msg = failure.getErrorMessage() or "Request failed"
+            error_reason = f"{exc_type}: {error_msg}"
+
+        self.logger.error(f"Retrieval failed for {url}: {error_reason}")
+        yield self.build_failed_item(
+            url=url,
+            error=error_reason,
+            http_status=http_status,
+        )
 
     def parse(self, response):
         yield self.build_raw_item(response)
