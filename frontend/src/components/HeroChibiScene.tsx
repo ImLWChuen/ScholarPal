@@ -117,11 +117,14 @@ const TRACKS: Record<StudentId, { natural: 1 | -1; keys: Keyframe[] }> = {
       { t: 0, x: 11, faceWorld: 1 },
       { t: 16, x: 21, faceWorld: 1 },
       { t: 24, x: 21, faceWorld: 1 },
-      { t: 25.5, x: 21, faceWorld: -1 },
+      { t: 24.45, x: 21, faceWorld: -1 },
       { t: 44, x: 11, faceWorld: -1 },
-      { t: 54, x: 11, faceWorld: 1 },
+      { t: 54, x: 11, faceWorld: -1 },
+      { t: 54.45, x: 11, faceWorld: 1 },
       { t: 66, x: 18, faceWorld: 1 },
-      { t: 72, x: 11, faceWorld: -1 },
+      { t: 66.45, x: 18, faceWorld: -1 },
+      { t: 71.55, x: 11, faceWorld: -1 },
+      { t: 72, x: 11, faceWorld: 1 },
     ],
   },
   coat: {
@@ -130,11 +133,14 @@ const TRACKS: Record<StudentId, { natural: 1 | -1; keys: Keyframe[] }> = {
       { t: 0, x: 30, faceWorld: 1 },
       { t: 14, x: 41, faceWorld: 1 },
       { t: 23, x: 41, faceWorld: 1 },
-      { t: 24.5, x: 41, faceWorld: -1 },
+      { t: 23.45, x: 41, faceWorld: -1 },
       { t: 42, x: 30, faceWorld: -1 },
-      { t: 52, x: 30, faceWorld: 1 },
+      { t: 52, x: 30, faceWorld: -1 },
+      { t: 52.45, x: 30, faceWorld: 1 },
       { t: 64, x: 39, faceWorld: 1 },
-      { t: 72, x: 30, faceWorld: -1 },
+      { t: 64.45, x: 39, faceWorld: -1 },
+      { t: 71.55, x: 30, faceWorld: -1 },
+      { t: 72, x: 30, faceWorld: 1 },
     ],
   },
   backpack: {
@@ -143,11 +149,14 @@ const TRACKS: Record<StudentId, { natural: 1 | -1; keys: Keyframe[] }> = {
       { t: 0, x: 60, faceWorld: -1 },
       { t: 15, x: 49, faceWorld: -1 },
       { t: 24, x: 49, faceWorld: -1 },
-      { t: 25.5, x: 49, faceWorld: 1 },
+      { t: 24.45, x: 49, faceWorld: 1 },
       { t: 45, x: 60, faceWorld: 1 },
-      { t: 54, x: 60, faceWorld: -1 },
+      { t: 54, x: 60, faceWorld: 1 },
+      { t: 54.45, x: 60, faceWorld: -1 },
       { t: 65, x: 51, faceWorld: -1 },
-      { t: 72, x: 60, faceWorld: 1 },
+      { t: 65.45, x: 51, faceWorld: 1 },
+      { t: 71.55, x: 60, faceWorld: 1 },
+      { t: 72, x: 60, faceWorld: -1 },
     ],
   },
   navyHoodie: {
@@ -156,10 +165,11 @@ const TRACKS: Record<StudentId, { natural: 1 | -1; keys: Keyframe[] }> = {
       { t: 0, x: 69, faceWorld: 1 },
       { t: 18, x: 79, faceWorld: 1 },
       { t: 28, x: 79, faceWorld: 1 },
-      { t: 29.5, x: 79, faceWorld: -1 },
+      { t: 28.45, x: 79, faceWorld: -1 },
       { t: 48, x: 69, faceWorld: -1 },
-      { t: 58, x: 69, faceWorld: 1 },
-      { t: 72, x: 69, faceWorld: -1 },
+      { t: 58, x: 69, faceWorld: -1 },
+      { t: 58.45, x: 69, faceWorld: 1 },
+      { t: 72, x: 69, faceWorld: 1 },
     ],
   },
   headphones: {
@@ -168,9 +178,10 @@ const TRACKS: Record<StudentId, { natural: 1 | -1; keys: Keyframe[] }> = {
       { t: 0, x: 95, faceWorld: -1 },
       { t: 17, x: 86, faceWorld: -1 },
       { t: 29, x: 86, faceWorld: -1 },
-      { t: 30.5, x: 86, faceWorld: 1 },
+      { t: 29.45, x: 86, faceWorld: 1 },
       { t: 50, x: 95, faceWorld: 1 },
-      { t: 60, x: 95, faceWorld: -1 },
+      { t: 60, x: 95, faceWorld: 1 },
+      { t: 60.45, x: 95, faceWorld: -1 },
       { t: 72, x: 95, faceWorld: -1 },
     ],
   },
@@ -182,9 +193,10 @@ const TRACKS: Record<StudentId, { natural: 1 | -1; keys: Keyframe[] }> = {
       { t: 0, x: 6, faceWorld: 1 },
       { t: 19, x: 16, faceWorld: 1 },
       { t: 29, x: 16, faceWorld: 1 },
-      { t: 30.5, x: 16, faceWorld: -1 },
+      { t: 29.45, x: 16, faceWorld: -1 },
       { t: 51, x: 6, faceWorld: -1 },
-      { t: 62, x: 6, faceWorld: 1 },
+      { t: 62, x: 6, faceWorld: -1 },
+      { t: 62.45, x: 6, faceWorld: 1 },
       { t: 72, x: 6, faceWorld: 1 },
     ],
   },
@@ -194,9 +206,10 @@ const TRACKS: Record<StudentId, { natural: 1 | -1; keys: Keyframe[] }> = {
       { t: 0, x: 36, faceWorld: -1 },
       { t: 18, x: 25, faceWorld: -1 },
       { t: 29, x: 25, faceWorld: -1 },
-      { t: 30.5, x: 25, faceWorld: 1 },
+      { t: 29.45, x: 25, faceWorld: 1 },
       { t: 52, x: 36, faceWorld: 1 },
-      { t: 62, x: 36, faceWorld: -1 },
+      { t: 62, x: 36, faceWorld: 1 },
+      { t: 62.45, x: 36, faceWorld: -1 },
       { t: 72, x: 36, faceWorld: -1 },
     ],
   },
@@ -205,9 +218,11 @@ const TRACKS: Record<StudentId, { natural: 1 | -1; keys: Keyframe[] }> = {
     keys: [
       { t: 0, x: 45, faceWorld: 1 },
       { t: 20, x: 55, faceWorld: 1 },
-      { t: 31, x: 55, faceWorld: -1 },
+      { t: 30, x: 55, faceWorld: 1 },
+      { t: 30.45, x: 55, faceWorld: -1 },
       { t: 53, x: 45, faceWorld: -1 },
-      { t: 63, x: 45, faceWorld: 1 },
+      { t: 63, x: 45, faceWorld: -1 },
+      { t: 63.45, x: 45, faceWorld: 1 },
       { t: 72, x: 45, faceWorld: 1 },
     ],
   },
@@ -217,9 +232,10 @@ const TRACKS: Record<StudentId, { natural: 1 | -1; keys: Keyframe[] }> = {
       { t: 0, x: 64, faceWorld: 1 },
       { t: 16, x: 74, faceWorld: 1 },
       { t: 26, x: 74, faceWorld: 1 },
-      { t: 27.5, x: 74, faceWorld: -1 },
+      { t: 26.45, x: 74, faceWorld: -1 },
       { t: 47, x: 64, faceWorld: -1 },
-      { t: 58, x: 64, faceWorld: 1 },
+      { t: 58, x: 64, faceWorld: -1 },
+      { t: 58.45, x: 64, faceWorld: 1 },
       { t: 72, x: 64, faceWorld: 1 },
     ],
   },
@@ -229,9 +245,10 @@ const TRACKS: Record<StudentId, { natural: 1 | -1; keys: Keyframe[] }> = {
       { t: 0, x: 93, faceWorld: -1 },
       { t: 16, x: 83, faceWorld: -1 },
       { t: 26, x: 83, faceWorld: -1 },
-      { t: 27.5, x: 83, faceWorld: 1 },
+      { t: 26.45, x: 83, faceWorld: 1 },
       { t: 49, x: 93, faceWorld: 1 },
-      { t: 59, x: 93, faceWorld: -1 },
+      { t: 59, x: 93, faceWorld: 1 },
+      { t: 59.45, x: 93, faceWorld: -1 },
       { t: 72, x: 93, faceWorld: -1 },
     ],
   },
@@ -414,7 +431,7 @@ export const HeroChibiScene: React.FC = () => {
       role="region"
       aria-label="Animated campus promenade showing ten students strolling along two paths and discussing scholarship deadlines, living costs, eligibility, and funding"
     >
-      {/* Warm autumn-inspired illustrated landscape backdrop */}
+      {/* Custom ScholarPal university campus backdrop (ivory, soft grey, sage-olive, golden yellow — no orange) */}
       <div className="chibi-layer-sky" aria-hidden="true">
         <svg
           className="chibi-backdrop-svg"
@@ -422,88 +439,103 @@ export const HeroChibiScene: React.FC = () => {
           preserveAspectRatio="xMidYMid slice"
         >
           <defs>
-            <linearGradient id="spAutumnSky" x1="0" y1="0" x2="0" y2="1">
+            <linearGradient id="spCampusSky" x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor="#FFF8EB" />
-              <stop offset="35%" stopColor="#FCE4C8" />
-              <stop offset="100%" stopColor="#F9D5AE" />
+              <stop offset="55%" stopColor="#FAF1DC" />
+              <stop offset="100%" stopColor="#F2E5C6" />
             </linearGradient>
-            <linearGradient id="spLakeGrad" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#ECF9F9" />
-              <stop offset="100%" stopColor="#BEE8EA" />
-            </linearGradient>
-            <linearGradient id="spBankGrad" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#F19819" />
-              <stop offset="100%" stopColor="#DC7C0A" />
+            <linearGradient id="spCourtyardPath" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#FFFDF8" />
+              <stop offset="100%" stopColor="#F5ECD7" />
             </linearGradient>
           </defs>
 
-          {/* Warm apricot sky blending from hero ivory */}
-          <rect width="1280" height="340" fill="url(#spAutumnSky)" />
+          {/* Soft ivory sky */}
+          <rect width="1280" height="340" fill="url(#spCampusSky)" />
 
-          {/* Soft cream clouds */}
-          <g fill="#FFF5E6" opacity="0.85">
-            <path d="M55 82 Q 80 56 122 66 Q 152 46 188 68 Q 214 68 220 86 Z" />
-            <path d="M840 94 Q 866 72 902 80 Q 928 62 958 82 Q 982 84 986 98 Z" />
-            <path d="M1130 56 Q 1154 38 1188 46 Q 1212 34 1236 56 Z" />
+          {/* Subtle cream clouds */}
+          <g fill="#FFFDF8" opacity="0.88">
+            <path d="M190 66 Q 214 44 252 54 Q 278 36 312 56 Q 336 58 340 72 Z" />
+            <path d="M890 74 Q 914 54 948 62 Q 974 44 1004 64 Q 1028 66 1032 78 Z" />
           </g>
 
-          {/* Distant rolling hills */}
-          <path d="M0 175 Q 190 112 390 164 Q 640 206 890 144 Q 1100 104 1280 156 L 1280 225 L 0 225 Z" fill="#F4C79A" opacity="0.72" />
+          {/* Distant rolling campus lawn hills in soft sage-grey */}
+          <path d="M0 196 Q 280 148 560 184 Q 920 210 1280 162 L 1280 232 L 0 232 Z" fill="#E3E6D8" />
 
-          {/* Left trees: bare dark-brown trunk + golden-amber tree */}
+          {/* Central University Hall & Clock Tower (soft grey, ivory, stone, golden clock) */}
           <g>
-            {/* Bare tree */}
-            <path d="M132 204 L 138 68 L 146 68 L 152 204 Z" fill="#7D3B0A" />
-            <path d="M138 122 L 98 86 L 104 82 L 140 114 Z" fill="#7D3B0A" />
-            <path d="M144 134 L 178 104 L 182 108 L 146 142 Z" fill="#7D3B0A" />
-            {/* Golden-amber canopy tree */}
-            <path d="M220 112 C 254 106 266 138 256 164 C 248 184 218 186 206 172 C 194 156 198 118 220 112 Z" fill="#F39A0F" />
-            <path d="M226 204 L 228 134 L 234 134 L 236 204 Z" fill="#7D3B0A" />
-            <path d="M229 156 L 214 142 L 217 139 L 230 151 Z" fill="#7D3B0A" />
+            {/* Left & Right academic wings */}
+            <rect x="332" y="126" width="196" height="96" rx="4" fill="#E6E3DC" />
+            <polygon points="322,128 430,92 538,128" fill="#C9C3B4" />
+            <rect x="752" y="126" width="196" height="96" rx="4" fill="#E6E3DC" />
+            <polygon points="742,128 850,92 958,128" fill="#C9C3B4" />
+
+            {/* Central university portico & clock tower */}
+            <rect x="520" y="96" width="240" height="126" rx="4" fill="#ECE9E2" />
+            <rect x="606" y="42" width="68" height="62" rx="4" fill="#DFDBD2" />
+            <polygon points="596,44 640,14 684,44" fill="#9E937D" />
+            {/* Pediment */}
+            <polygon points="508,98 640,56 772,98" fill="#B5AC98" />
+            {/* Golden clock / crest medallion */}
+            <circle cx="640" cy="66" r="11" fill="#FFC72C" stroke="#5A4E38" strokeWidth="2" />
+            <path d="M640 60 V 66 H 645" stroke="#0C0B08" strokeWidth="1.8" strokeLinecap="round" fill="none" />
+
+            {/* University arched & tall windows */}
+            <g fill="#FFFDF8" stroke="#D1CCC0" strokeWidth="1.5">
+              <rect x="358" y="146" width="24" height="38" rx="12" />
+              <rect x="404" y="146" width="24" height="38" rx="12" />
+              <rect x="450" y="146" width="24" height="38" rx="12" />
+              <rect x="786" y="146" width="24" height="38" rx="12" />
+              <rect x="832" y="146" width="24" height="38" rx="12" />
+              <rect x="878" y="146" width="24" height="38" rx="12" />
+              <rect x="546" y="124" width="24" height="42" rx="12" />
+              <rect x="590" y="124" width="24" height="42" rx="12" />
+              <rect x="666" y="124" width="24" height="42" rx="12" />
+              <rect x="710" y="124" width="24" height="42" rx="12" />
+            </g>
+            {/* Entrance archway */}
+            <path d="M622 222 V 172 A 18 18 0 0 1 658 172 V 222 Z" fill="#7D725D" />
           </g>
 
-          {/* Right layered amber & deep-orange trees + golden bushes */}
+          {/* Left-side campus trees (sage-olive & golden yellow) */}
           <g>
-            <path d="M1110 52 C 1188 42 1226 104 1204 156 C 1186 196 1118 198 1086 166 C 1054 132 1066 60 1110 52 Z" fill="#F56B04" />
-            <path d="M1134 204 L 1138 106 L 1148 106 L 1152 204 Z" fill="#7D3B0A" />
-            <path d="M1032 82 C 1094 74 1124 122 1106 168 C 1090 198 1036 200 1006 174 C 982 150 990 88 1032 82 Z" fill="#F39E12" />
-            <path d="M1046 204 L 1050 124 L 1058 124 L 1062 204 Z" fill="#7D3B0A" />
-            <path d="M1050 152 L 1024 130 L 1028 126 L 1052 146 Z" fill="#7D3B0A" />
-            <path d="M1056 146 L 1080 126 L 1084 130 L 1058 152 Z" fill="#7D3B0A" />
-            {/* Right golden bushes */}
-            <path d="M970 206 Q 992 174 1026 188 Q 1052 162 1092 184 Q 1124 158 1170 182 Q 1210 176 1236 206 Z" fill="#F5A623" />
+            <rect x="86" y="140" width="12" height="86" rx="4" fill="#6E5D44" />
+            <ellipse cx="92" cy="112" rx="54" ry="44" fill="#B6C38E" />
+            <ellipse cx="70" cy="126" rx="34" ry="28" fill="#C9D3A6" />
+
+            <rect x="174" y="154" width="10" height="72" rx="4" fill="#6E5D44" />
+            <ellipse cx="179" cy="134" rx="40" ry="34" fill="#F2C84B" opacity="0.9" />
+            <ellipse cx="194" cy="144" rx="26" ry="22" fill="#FFD65A" opacity="0.85" />
           </g>
 
-          {/* Midground brown semi-circular shrubs */}
-          <g fill="#9E520B">
-            <path d="M322 198 A 26 24 0 0 1 374 198 Z" />
-            <path d="M412 198 A 24 22 0 0 1 460 198 Z" />
-            <path d="M446 198 A 18 16 0 0 1 482 198 Z" />
-            <path d="M808 198 A 26 24 0 0 1 860 198 Z" />
-          </g>
-
-          {/* Warm ochre/brown far shoreline */}
-          <path d="M0 192 Q 360 184 580 198 Q 620 202 580 212 Q 340 220 0 216 Z" fill="#A6550B" />
-          <path d="M1280 192 Q 920 184 700 198 Q 660 202 700 212 Q 940 220 1280 216 Z" fill="#A6550B" />
-
-          {/* Calm pale-aqua lake/water band */}
-          <path d="M0 212 Q 340 204 640 208 Q 940 204 1280 212 L 1280 264 Q 900 282 640 284 Q 380 282 0 264 Z" fill="url(#spLakeGrad)" />
-
-          {/* Foreground warm golden-amber promenade bank */}
-          <path d="M0 256 Q 380 284 640 284 Q 900 284 1280 256 L 1280 340 L 0 340 Z" fill="url(#spBankGrad)" />
-
-          {/* Bottom corner autumn leaf accents */}
+          {/* Right-side campus trees (sage-olive & golden yellow) */}
           <g>
-            {/* Bottom-left leaves */}
-            <path d="M-10 340 Q 28 286 76 312 Q 112 296 144 340 Z" fill="#8C4208" />
-            <ellipse cx="42" cy="316" rx="34" ry="14" transform="rotate(-32 42 316)" fill="#F36D10" />
-            <ellipse cx="88" cy="326" rx="30" ry="13" transform="rotate(18 88 326)" fill="#BD341D" />
-            <ellipse cx="14" cy="296" rx="22" ry="9" transform="rotate(-64 14 296)" fill="#F39C12" />
-            {/* Bottom-right leaves */}
-            <path d="M1290 340 Q 1246 286 1196 312 Q 1156 296 1120 340 Z" fill="#8C4208" />
-            <ellipse cx="1234" cy="316" rx="34" ry="14" transform="rotate(32 1234 316)" fill="#F36D10" />
-            <ellipse cx="1184" cy="326" rx="30" ry="13" transform="rotate(-18 1184 326)" fill="#BD341D" />
-            <ellipse cx="1262" cy="296" rx="22" ry="9" transform="rotate(64 1262 296)" fill="#F39C12" />
+            <rect x="1182" y="138" width="12" height="88" rx="4" fill="#6E5D44" />
+            <ellipse cx="1188" cy="110" rx="56" ry="46" fill="#B6C38E" />
+            <ellipse cx="1210" cy="126" rx="34" ry="28" fill="#9FAD74" />
+
+            <rect x="1096" y="156" width="10" height="70" rx="4" fill="#6E5D44" />
+            <ellipse cx="1101" cy="136" rx="42" ry="34" fill="#F2C84B" opacity="0.9" />
+            <ellipse cx="1084" cy="146" rx="26" ry="22" fill="#C7D2A2" />
+          </g>
+
+          {/* Background courtyard terrace */}
+          <rect x="0" y="218" width="1280" height="122" fill="#EFE6D2" />
+          <rect x="0" y="218" width="1280" height="5" fill="#DDD0B4" />
+
+          {/* Foreground ivory courtyard promenade */}
+          <path d="M0 264 Q 640 250 1280 264 L 1280 340 L 0 340 Z" fill="url(#spCourtyardPath)" />
+          <path d="M0 264 Q 640 250 1280 264" stroke="#DDD0B4" strokeWidth="2.5" fill="none" />
+
+          {/* Side framing leaves in ScholarPal sage-olive, warm gold, and stone */}
+          <g>
+            <ellipse cx="28" cy="318" rx="36" ry="14" transform="rotate(-28 28 318)" fill="#9FAD74" />
+            <ellipse cx="74" cy="328" rx="28" ry="12" transform="rotate(16 74 328)" fill="#F2C84B" />
+            <ellipse cx="8" cy="296" rx="22" ry="9" transform="rotate(-60 8 296)" fill="#B6C38E" />
+
+            <ellipse cx="1252" cy="318" rx="36" ry="14" transform="rotate(28 1252 318)" fill="#9FAD74" />
+            <ellipse cx="1206" cy="328" rx="28" ry="12" transform="rotate(-16 1206 328)" fill="#F2C84B" />
+            <ellipse cx="1272" cy="296" rx="22" ry="9" transform="rotate(60 1272 296)" fill="#B6C38E" />
           </g>
         </svg>
       </div>
