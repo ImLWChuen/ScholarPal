@@ -666,6 +666,7 @@
 /* 3. Three-Column Feature Previews */
 .landing-benefits {
   background: linear-gradient(180deg, #FFFDF8 0%, #FFF6E0 55%, #FCEFC9 100%);
+  padding: 3.5rem 2.5rem;
 }
 
 .landing-section-head {
@@ -684,28 +685,27 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  background-color: var(--sp-shell-bg);
-  border: 1.5px solid var(--sp-outline);
-  border-radius: 18px;
+  background: linear-gradient(180deg, #FFFDF8 0%, #FFF7DC 100%);
+  border: 1px solid #E7D28B;
+  border-radius: 20px;
   overflow: hidden;
   cursor: default;
-  box-shadow: 0 10px 24px -18px rgba(12, 11, 8, 0.16);
+  box-shadow:
+    0 4px 12px rgba(12, 11, 8, 0.06),
+    0 14px 32px -8px rgba(12, 11, 8, 0.12);
   transition:
     transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
     box-shadow 220ms cubic-bezier(0.22, 1, 0.36, 1),
     border-color 220ms ease-out;
 }
 
-.landing-benefit-card--warm {
-  background: linear-gradient(180deg, #FFFDF8 0%, #FFF7DC 100%);
-  border-color: #E7D28B;
-}
-
 .landing-benefit-card:hover,
 .landing-benefit-card:focus-within {
-  transform: translateY(-6px) scale(1.045);
+  transform: translateY(-6px) scale(1.035);
   border-color: var(--sp-gold-hover);
-  box-shadow: 0 22px 44px -14px rgba(12, 11, 8, 0.24);
+  box-shadow:
+    0 10px 24px rgba(12, 11, 8, 0.08),
+    0 26px 52px -12px rgba(12, 11, 8, 0.22);
   z-index: 5;
 }
 
@@ -713,7 +713,7 @@
   width: 100%;
   aspect-ratio: 16 / 10;
   overflow: hidden;
-  border-bottom: 1px solid var(--sp-outline);
+  border-bottom: 1px solid #EFE3BA;
   background-color: var(--sp-ivory);
 }
 
@@ -733,24 +733,14 @@
   display: inline-flex;
   align-items: center;
   height: 24px;
-  padding: 0 0.65rem;
+  padding: 0 0.7rem;
   border-radius: 999px;
-  background-color: rgba(253, 196, 8, 0.22);
+  background-color: var(--sp-gold);
   color: var(--sp-ink);
   font-size: 0.72rem;
   font-weight: 700;
   letter-spacing: 0.03em;
   margin-bottom: 0.65rem;
-}
-
-.landing-benefit-tag--gold {
-  background-color: var(--sp-gold);
-  color: var(--sp-ink);
-}
-
-.landing-benefit-tag--ink {
-  background-color: var(--sp-ink);
-  color: var(--sp-gold);
 }
 
 .landing-benefit-card h3 {
@@ -1083,9 +1073,7 @@
 
   .landing-benefit-card:hover,
   .landing-benefit-card:focus-within {
-    transform: none;
-    box-shadow: none;
-    border-color: #B2A894;
+    border-color: var(--sp-gold-hover);
   }
 
   .landing-primary-btn:hover {

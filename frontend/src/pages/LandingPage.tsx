@@ -208,7 +208,7 @@ export function LandingPage() {
                 </div>
               </article>
 
-              <article className="landing-benefit-card landing-benefit-card--warm">
+              <article className="landing-benefit-card">
                 <div className="landing-benefit-preview">
                   <img
                     src="/images/register-library-discussion.jpg"
@@ -216,7 +216,7 @@ export function LandingPage() {
                   />
                 </div>
                 <div className="landing-benefit-body">
-                  <span className="landing-benefit-tag landing-benefit-tag--gold">Eligibility</span>
+                  <span className="landing-benefit-tag">Eligibility</span>
                   <h3>Understand requirements</h3>
                   <p>
                     See which criteria you meet and what you still need to confirm.
@@ -232,7 +232,7 @@ export function LandingPage() {
                   />
                 </div>
                 <div className="landing-benefit-body">
-                  <span className="landing-benefit-tag landing-benefit-tag--ink">Checklist</span>
+                  <span className="landing-benefit-tag">Checklist</span>
                   <h3>Track applications</h3>
                   <p>
                     Keep your documents, deadlines, and interview details together.
