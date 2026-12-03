@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal
@@ -17,6 +18,7 @@ from app.domain.eligibility_impact.schemas import (
     EligibilityEvaluationBatch,
     EligibilityEvaluationResult,
     EligibilityImpactItem,
+    EligibilityUnchangedItem,
     EligibilityWhatIfRequest,
     EligibilityWhatIfResponse,
     RequirementImpactChange,
@@ -29,6 +31,7 @@ from app.domain.shared_enums import OverallEligibility, UnresolvedReason
 EligibilityScope = Literal["saved", "all"]
 WHAT_IF_SCOPE_LIMIT = 100
 WHAT_IF_RESULT_LIMIT = 10
+WHAT_IF_UNCHANGED_LIMIT = 20
 
 
 @dataclass(frozen=True)
@@ -43,6 +46,15 @@ class ScholarshipContext:
     requirements: tuple[RequirementView, ...]
 
 
+@dataclass(frozen=True)
+class VersionDrift:
+    """A scholarship whose approved version changed since the student last saw a result."""
+
+    scholarship_id: str
+    previous_version_id: str | None
+    current_version_id: str | None
+
+
 async def get_profile_view(db: AsyncSession, user_id: str) -> ProfileView | None:
     profile = await db.scalar(select(StudentProfile).where(StudentProfile.user_id == user_id))
     if profile is None:
@@ -53,16 +65,18 @@ async def get_profile_view(db: AsyncSession, user_id: str) -> ProfileView | None
 async def load_scholarship_contexts(
     db: AsyncSession, scholarship_ids: list[str]
 ) -> dict[str, ScholarshipContext]:
-    """Load all scholarship data in three batched queries, independent of batch size."""
+    """Load all scholarship data in three batched queries, independent of batch size.
+
+    Nothing is cached between calls: every request reads the latest approved version, so a
+    version approved after a crawler update is picked up on the very next evaluation.
+    """
 
     ids = list(dict.fromkeys(scholarship_ids))
     if not ids:
         return {}
 
     scholarships = list(
-        (
-            await db.scalars(select(Scholarship).where(Scholarship.id.in_(ids)))
-        ).all()
+        (await db.scalars(select(Scholarship).where(Scholarship.id.in_(ids)))).all()
     )
     scholarship_by_id = {row.id: row for row in scholarships}
     versions = list(
@@ -70,7 +84,7 @@ async def load_scholarship_contexts(
             await db.scalars(
                 select(ScholarshipVersion)
                 .where(
-                    ScholarshipVersion.scholarship_id.in_(scholarship_by_id),
+                    ScholarshipVersion.scholarship_id.in_(list(scholarship_by_id)),
                     ScholarshipVersion.status == VersionStatus.APPROVED.value,
                 )
                 .order_by(
@@ -176,15 +190,21 @@ async def evaluate_many(
     profile: ProfileView,
     scope: EligibilityScope,
     limit: int = 100,
+    *,
+    now: datetime | None = None,
 ) -> EligibilityEvaluationBatch:
-    """Evaluate saved or published scholarships with bounded, batched database reads."""
+    """Evaluate saved or published scholarships with bounded, batched database reads.
+
+    Results are ordered best first (*Meets*, then *Needs clarification*, then *Does not meet*),
+    then by soonest non-expired deadline. Pass ``now`` to make the ordering deterministic.
+    """
 
     if not 1 <= limit <= 100:
         raise ValueError("limit must be between 1 and 100")
     ids, source_truncated = await _resolve_scope_ids(db, user_id, scope, limit)
     contexts = await load_scholarship_contexts(db, ids)
     results = [evaluate_context(contexts[id_], profile, user_id) for id_ in ids if id_ in contexts]
-    at = datetime.now(UTC)
+    at = now or datetime.now(UTC)
     results.sort(key=lambda item: _evaluation_sort_key(item, at))
     return EligibilityEvaluationBatch(
         scope=scope,
@@ -202,8 +222,14 @@ async def what_if(
     request: EligibilityWhatIfRequest,
     now: datetime | None = None,
 ) -> EligibilityWhatIfResponse:
-    """Evaluate before and after using one immutable set of scholarship contexts."""
+    """Evaluate before and after using one immutable set of scholarship contexts.
 
+    For ``saved`` and ``all`` scopes, scholarships whose result does not change are not in
+    ``items`` but are summarised in ``unchanged`` so a caller can still say "X is unaffected
+    and remains Meets". ``evaluated_count == changed_count + unchanged_count`` for those scopes.
+    """
+
+    at = now or datetime.now(UTC)
     if request.scope == "named":
         scholarship_ids = request.scholarship_ids
         source_truncated = False
@@ -218,6 +244,7 @@ async def what_if(
 
     simulated = apply_overrides(profile, request.overrides)
     items: list[EligibilityImpactItem] = []
+    unchanged: list[EligibilityUnchangedItem] = []
     for scholarship_id in scholarship_ids:
         context = contexts[scholarship_id]
         before = evaluate_context(context, profile, user_id)
@@ -235,16 +262,55 @@ async def what_if(
                     changed=changed,
                 )
             )
+        else:
+            unchanged.append(
+                EligibilityUnchangedItem(
+                    scholarship_id=scholarship_id,
+                    scholarship_title=context.scholarship_title,
+                    overall_result=before.overall_result,
+                    version_id=before.version_id,
+                    freshness=before.freshness,
+                    scholarship_status=before.scholarship_status,
+                    deadline=before.deadline,
+                )
+            )
 
-    at = now or datetime.now(UTC)
     items.sort(key=lambda item: _impact_sort_key(item, at))
-    result_truncated = len(items) > WHAT_IF_RESULT_LIMIT
+    unchanged.sort(key=lambda item: _unchanged_sort_key(item, at))
     return EligibilityWhatIfResponse(
         scope=request.scope,
         items=items[:WHAT_IF_RESULT_LIMIT],
         evaluated_count=len(scholarship_ids),
-        truncated=source_truncated or result_truncated,
+        truncated=source_truncated or len(items) > WHAT_IF_RESULT_LIMIT,
+        changed_count=sum(1 for item in items if item.changed),
+        unchanged=unchanged[:WHAT_IF_UNCHANGED_LIMIT],
+        unchanged_count=len(unchanged),
+        unchanged_truncated=len(unchanged) > WHAT_IF_UNCHANGED_LIMIT,
+        evaluated_at=at,
     )
+
+
+def detect_version_drift(
+    previous_versions: Mapping[str, str | None],
+    results: Iterable[EligibilityEvaluationResult],
+) -> list[VersionDrift]:
+    """Report scholarships whose approved version changed since a result was shown.
+
+    The assistant keeps only ``{scholarship_id: version_id}`` for the cards it displayed (never
+    the verdicts), re-evaluates on every turn, and uses this to say "this scholarship was updated
+    since you last checked" instead of repeating a stale answer.
+    """
+
+    return [
+        VersionDrift(
+            scholarship_id=result.scholarship_id,
+            previous_version_id=previous_versions[result.scholarship_id],
+            current_version_id=result.version_id,
+        )
+        for result in results
+        if result.scholarship_id in previous_versions
+        and previous_versions[result.scholarship_id] != result.version_id
+    ]
 
 
 async def _resolve_scope_ids(
@@ -318,11 +384,20 @@ def _impact_sort_key(item: EligibilityImpactItem, now: datetime) -> tuple[object
     return category, *deadline_key, title, item.scholarship_id
 
 
-def _evaluation_sort_key(
-    item: EligibilityEvaluationResult, now: datetime
-) -> tuple[object, ...]:
+def _evaluation_sort_key(item: EligibilityEvaluationResult, now: datetime) -> tuple[object, ...]:
+    """Best verdict first, then soonest non-expired deadline."""
+
     return (
-        -_verdict_rank(item.overall_result),
+        _verdict_rank(item.overall_result),
+        *_deadline_sort_key(item.deadline, now),
+        (item.scholarship_title or "").casefold(),
+        item.scholarship_id,
+    )
+
+
+def _unchanged_sort_key(item: EligibilityUnchangedItem, now: datetime) -> tuple[object, ...]:
+    return (
+        _verdict_rank(item.overall_result),
         *_deadline_sort_key(item.deadline, now),
         (item.scholarship_title or "").casefold(),
         item.scholarship_id,
@@ -330,6 +405,8 @@ def _evaluation_sort_key(
 
 
 def _verdict_rank(result: OverallEligibility) -> int:
+    """Lower is better: Meets 0, Needs clarification 1, Does not meet 2."""
+
     return {
         OverallEligibility.MEETS_REQUIREMENTS: 0,
         OverallEligibility.NEEDS_CLARIFICATION: 1,
@@ -337,9 +414,7 @@ def _verdict_rank(result: OverallEligibility) -> int:
     }[result]
 
 
-def _deadline_sort_key(
-    deadline: datetime | None, now: datetime
-) -> tuple[int, datetime]:
+def _deadline_sort_key(deadline: datetime | None, now: datetime) -> tuple[int, datetime]:
     if deadline is None:
         return 1, datetime.max.replace(tzinfo=UTC)
     normalized_deadline = _as_utc(deadline)

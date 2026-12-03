@@ -40,7 +40,10 @@ class RequirementBase(BaseModel):
         ...,
         description="Requirement dimension e.g. academic_cgpa, nationality, study_level",
     )
-    operator: str = Field(..., description="Comparison operator: eq, gte, lte, in, contains")
+    operator: str = Field(
+        ...,
+        description="Comparison operator: eq, gte, lte, lt, gt, in, contains",
+    )
     value: Any = Field(..., description="Target threshold or qualifying criterion")
     is_mandatory: bool = True
     source_excerpt: str | None = None
@@ -208,10 +211,25 @@ class EligibilityImpactItem(BaseModel):
     changed: bool
 
 
+class EligibilityUnchangedItem(BaseModel):
+    scholarship_id: str
+    scholarship_title: str | None = None
+    overall_result: OverallEligibility
+    version_id: str | None = None
+    freshness: str | None = None
+    scholarship_status: str | None = None
+    deadline: datetime | None = None
+
+
 class EligibilityWhatIfResponse(BaseModel):
     scope: Literal["named", "saved", "all"]
     items: list[EligibilityImpactItem]
+    unchanged: list[EligibilityUnchangedItem] = Field(default_factory=list)
     evaluated_count: int = Field(ge=0)
+    changed_count: int = Field(ge=0)
+    unchanged_count: int = Field(ge=0)
+    unchanged_truncated: bool = False
+    evaluated_at: datetime
     truncated: bool
 
 
