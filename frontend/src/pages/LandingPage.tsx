@@ -1,12 +1,6 @@
 import {
-  AlertCircle,
   ArrowRight,
-  ArrowUpRight,
-  CheckCircle2,
   GraduationCap,
-  HelpCircle,
-  KanbanSquare,
-  Search,
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { HeroChibiScene } from "../components/HeroChibiScene";
@@ -153,135 +147,113 @@ export function LandingPage() {
 
           {/* 2. Student Problem */}
           <section className="landing-section landing-problem" aria-labelledby="problem-heading">
-            <div className="landing-collage" aria-hidden="true">
-              <div className="landing-collage-tile">
-                <img src="/images/login-library-books.jpg" alt="" />
+            <div className="landing-collage">
+              <div className="landing-collage-tile landing-collage-lead">
+                <img
+                  src="/images/register-library-group.jpg"
+                  alt="Three students sitting together looking down at an open book"
+                />
               </div>
-              <div className="landing-collage-tile">
-                <img src="/images/register-library-group.jpg" alt="" />
+              <div className="landing-collage-tile landing-collage-side">
+                <img
+                  src="/images/login-library-books.jpg"
+                  alt="Students studying beside stacks of books in a library"
+                />
               </div>
-              <div className="landing-collage-tile">
-                <img src="/images/login-students-studying.jpg" alt="" />
+              <div className="landing-collage-tile landing-collage-side-bottom">
+                <img
+                  src="/images/login-students-studying.jpg"
+                  alt="Students celebrating together around a laptop in the library"
+                />
               </div>
-              <Link to="/scholarships" className="landing-collage-note">
-                <span>Compare requirements and deadlines in one place</span>
-                <ArrowUpRight size={18} aria-hidden="true" />
-              </Link>
             </div>
 
-            <div className="landing-section-copy">
-              <p className="landing-eyebrow">The challenge</p>
-              <h2 id="problem-heading">Scholarship details are scattered.</h2>
+            <div className="landing-section-copy landing-problem-copy">
+              <h2 id="problem-heading">One scholarship. Several places to check.</h2>
               <p>
-                Malaysian scholarship providers publish rules, allowances, and closing dates
-                across separate PDFs and portals. Students end up juggling browser tabs,
-                guessing whether they meet minimum grades, or missing document deadlines.
+                The minimum CGPA might be in a PDF, the allowance on a provider’s website,
+                and the deadline in an application portal. ScholarPal brings those details
+                together so you can decide what’s worth applying for.
               </p>
               <Link className="landing-text-link" to="/scholarships">
-                <span>Browse the scholarship catalogue</span>
+                <span>Explore Scholarships</span>
                 <ArrowRight size={16} aria-hidden="true" />
               </Link>
             </div>
           </section>
 
-          {/* 3. How ScholarPal Helps */}
+          {/* 3. From Scholarship Search to Interview Day */}
           <section className="landing-section landing-benefits" aria-labelledby="benefits-heading">
             <div className="landing-section-head">
-              <p className="landing-eyebrow">How ScholarPal helps</p>
-              <h2 id="benefits-heading">Clear tools from discovery to interview day</h2>
+              <h2 id="benefits-heading">From scholarship search to interview day</h2>
             </div>
 
             <div className="landing-benefits-grid">
               <article className="landing-benefit-card">
-                <div className="landing-benefit-icon" aria-hidden="true">
-                  <Search size={20} />
+                <div className="landing-benefit-preview">
+                  <img
+                    src="/images/campus-library-students.jpg"
+                    alt="University students browsing scholarship options together on campus"
+                  />
                 </div>
-                <h3>Discover scholarships</h3>
-                <p>
-                  Search undergraduate and postgraduate awards in Malaysia by provider, study
-                  level, and closing date in Malaysian time.
-                </p>
+                <div className="landing-benefit-body">
+                  <span className="landing-benefit-tag">Catalogue</span>
+                  <h3>Discover scholarships</h3>
+                  <p>
+                    Find Malaysian scholarships by provider, study level, and closing date.
+                  </p>
+                </div>
               </article>
 
               <article className="landing-benefit-card">
-                <div className="landing-benefit-icon" aria-hidden="true">
-                  <CheckCircle2 size={20} />
+                <div className="landing-benefit-preview">
+                  <img
+                    src="/images/register-library-discussion.jpg"
+                    alt="Students reviewing scholarship eligibility requirements together"
+                  />
                 </div>
-                <h3>Understand requirements</h3>
-                <p>
-                  See which criteria you meet, which ones need clarification, and run what-if
-                  checks without changing your saved profile.
-                </p>
+                <div className="landing-benefit-body">
+                  <span className="landing-benefit-tag">Eligibility</span>
+                  <h3>Understand requirements</h3>
+                  <p>
+                    See which criteria you meet and what you still need to confirm.
+                  </p>
+                </div>
               </article>
 
               <article className="landing-benefit-card">
-                <div className="landing-benefit-icon" aria-hidden="true">
-                  <KanbanSquare size={20} />
+                <div className="landing-benefit-preview">
+                  <img
+                    src="/images/register-library-shelves.jpg"
+                    alt="Students organizing documents and deadlines in the library"
+                  />
                 </div>
-                <h3>Track applications</h3>
-                <p>
-                  Prepare document checklists, spot overlapping interview slots early, and
-                  compare scholarship offers side by side.
-                </p>
+                <div className="landing-benefit-body">
+                  <span className="landing-benefit-tag">Checklist</span>
+                  <h3>Track applications</h3>
+                  <p>
+                    Keep your documents, deadlines, and interview details together.
+                  </p>
+                </div>
               </article>
             </div>
           </section>
 
-          {/* 4. Product in Practice */}
+          {/* 4. Award Coverage & Eligibility Decision */}
           <section className="landing-section landing-preview" aria-labelledby="preview-heading">
             <div className="landing-section-copy">
-              <p className="landing-eyebrow">Product in practice</p>
               <h2 id="preview-heading">Know what an award covers before you apply</h2>
               <p>
-                Every scholarship page brings together funding coverage, official closing dates,
-                and requirement-by-requirement checks so you can decide quickly where to focus.
+                See what a scholarship pays for, when applications close, and which requirements
+                you meet before you decide to apply.
               </p>
-              <Link className="landing-primary-btn" to="/scholarships">
-                <span>Explore scholarships</span>
-                <ArrowRight size={18} aria-hidden="true" />
-              </Link>
             </div>
 
-            <div className="landing-preview-card" aria-label="Illustrative scholarship preview">
-              <div className="landing-preview-badge">Illustrative example</div>
-              <div className="landing-preview-header">
-                <div>
-                  <h3>Yayasan Khazanah Global Scholarship</h3>
-                  <p>Yayasan Khazanah · Full tuition + monthly allowance</p>
-                </div>
-                <span className="landing-preview-date">Closes 16 Dec (MYT)</span>
-              </div>
-
-              <ul className="landing-preview-list">
-                <li>
-                  <span className="landing-req-name">Minimum CGPA 3.50</span>
-                  <span className="landing-req-pill is-met">
-                    <CheckCircle2 size={14} aria-hidden="true" />
-                    <span>Meets requirement</span>
-                  </span>
-                </li>
-                <li>
-                  <span className="landing-req-name">Malaysian citizenship</span>
-                  <span className="landing-req-pill is-met">
-                    <CheckCircle2 size={14} aria-hidden="true" />
-                    <span>Meets requirement</span>
-                  </span>
-                </li>
-                <li>
-                  <span className="landing-req-name">Household income check</span>
-                  <span className="landing-req-pill is-clarify">
-                    <HelpCircle size={14} aria-hidden="true" />
-                    <span>Needs clarification</span>
-                  </span>
-                </li>
-                <li>
-                  <span className="landing-req-name">Application stage</span>
-                  <span className="landing-req-pill is-prep">
-                    <AlertCircle size={14} aria-hidden="true" />
-                    <span>3 of 5 documents ready</span>
-                  </span>
-                </li>
-              </ul>
+            <div className="landing-preview-media">
+              <img
+                src="/images/student-reviewing-papers.jpg"
+                alt="University student reviewing handwritten notes and paperwork beside a laptop on a desk"
+              />
             </div>
           </section>
 

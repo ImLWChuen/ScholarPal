@@ -45,4 +45,5 @@
 - **Register slide 3 (`frontend/public/images/register-library-group.jpg`):** Pexels `16420457` — https://www.pexels.com/photo/a-group-of-students-sitting-in-a-library-and-studying-16420457/
 - **Hero animated student vector characters (`frontend/public/sprites/student-*.svg`):** 20 tightly cropped transparent student SVGs extracted from supplied Freepik EPS packs (`5629602_2940480.eps`, `5648415_2963571.eps`, `5528706_2867732.eps`, `5802886_3015610.eps`, `5802885_3015614.eps`, `9456975_4171298.eps`, `9456978_4171301.eps`, `9471261_4188790.eps`, `designed by freepik`).
 - **Hero backdrop:** Warm ScholarPal ivory-to-gold gradient with faint line-art study & scholarship decals (`HeroChibiScene.tsx`).
-- **License:** Pexels License (photos) and Freepik License (vector character artwork).
+- **Landing-page decision section photo (`frontend/public/images/student-reviewing-papers.jpg`):** *Woman studies at a desk with a laptop notebook and drink in a bright room*, Shixart1985 — https://commons.wikimedia.org/wiki/File:Woman_studies_at_a_desk_with_a_laptop_notebook_and_drink_in_a_bright_room.jpg (CC BY 2.0).
+- **License:** Pexels License (photos), CC BY 2.0 (Wikimedia Commons photo), and Freepik License (vector character artwork).

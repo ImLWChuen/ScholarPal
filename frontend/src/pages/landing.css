@@ -589,33 +589,58 @@
   font-size: 0.92rem;
   font-weight: 600;
   color: var(--sp-ink);
-  text-decoration: underline;
+  text-decoration: none;
   text-underline-offset: 3px;
+  transition: color 150ms ease;
 }
 
 .landing-text-link:hover {
-  color: #825C00;
+  color: var(--sp-gold-hover);
+  text-decoration: underline;
 }
 
-/* 2. Student Problem Collage */
+.landing-text-link:focus-visible {
+  color: var(--sp-gold-hover);
+  outline: 1.5px solid var(--sp-ink);
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+
+/* 2. Student Problem Asymmetric Collage */
 .landing-problem {
   display: grid;
-  grid-template-columns: minmax(0, 5fr) minmax(0, 5fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   align-items: center;
-  gap: clamp(1.75rem, 3.5vw, 3.5rem);
-  background-color: var(--sp-shell-bg);
+  gap: clamp(2.5rem, 4vw, 4rem);
+  background-color: var(--sp-ivory);
+}
+
+.landing-problem-copy p {
+  max-width: 50ch;
 }
 
 .landing-collage {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.85rem;
+  grid-template-columns: minmax(0, 1.18fr) minmax(0, 0.82fr);
+  grid-template-rows: auto auto;
+  gap: 0.9rem;
 }
 
 .landing-collage-tile {
   border-radius: 16px;
   overflow: hidden;
   border: 1px solid var(--sp-outline);
+  background-color: var(--sp-shell-bg);
+}
+
+.landing-collage-lead {
+  grid-row: 1 / span 2;
+  height: 100%;
+  min-height: 0;
+}
+
+.landing-collage-side,
+.landing-collage-side-bottom {
   aspect-ratio: 4 / 3;
 }
 
@@ -626,57 +651,104 @@
   display: block;
 }
 
-.landing-collage-note {
-  border-radius: 16px;
-  background-color: var(--sp-gold);
-  color: var(--sp-ink);
-  padding: 1.15rem;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  font-size: 0.92rem;
-  font-weight: 600;
-  line-height: 1.35;
+.landing-collage-lead img {
+  object-position: 52% 28%;
 }
 
-.landing-collage-note:hover {
-  background-color: var(--sp-gold-hover);
+.landing-collage-side img {
+  object-position: center 26%;
 }
 
-/* 3. Three-Column Benefits */
+.landing-collage-side-bottom img {
+  object-position: center 35%;
+}
+
+/* 3. Three-Column Feature Previews */
+.landing-benefits {
+  background: linear-gradient(180deg, #FFFDF8 0%, #FFF6E0 55%, #FCEFC9 100%);
+  padding: 3.5rem 2.5rem;
+}
+
 .landing-section-head {
   text-align: center;
-  max-width: 600px;
-  margin: 0 auto 2rem;
+  max-width: 780px;
+  margin: 0 auto 2.15rem;
+}
+
+.landing-section-head h2 {
+  text-wrap: balance;
 }
 
 .landing-benefits-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 1.15rem;
+  gap: clamp(1.5rem, 2.2vw, 2rem);
 }
 
 .landing-benefit-card {
-  background-color: var(--sp-shell-bg);
-  border: 1px solid var(--sp-outline);
-  border-radius: 16px;
-  padding: 1.35rem 1.4rem;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  background: linear-gradient(180deg, #FFFDF8 0%, #FFF7DC 100%);
+  border: 1px solid #E7D28B;
+  border-radius: 20px;
+  overflow: hidden;
+  cursor: default;
+  box-shadow:
+    0 4px 12px rgba(12, 11, 8, 0.06),
+    0 14px 32px -8px rgba(12, 11, 8, 0.12);
+  transition:
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 220ms ease-out;
 }
 
-.landing-benefit-icon {
-  width: 40px;
-  height: 40px;
-  border-radius: 10px;
-  background-color: rgba(253, 196, 8, 0.24);
-  color: var(--sp-ink);
+.landing-benefit-card:hover,
+.landing-benefit-card:focus-within {
+  transform: translateY(-6px) scale(1.035);
+  border-color: var(--sp-gold-hover);
+  box-shadow:
+    0 10px 24px rgba(12, 11, 8, 0.08),
+    0 26px 52px -12px rgba(12, 11, 8, 0.22);
+  z-index: 5;
+}
+
+.landing-benefit-preview {
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  border-bottom: 1px solid #EFE3BA;
+  background-color: var(--sp-ivory);
+}
+
+.landing-benefit-preview img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 25%;
+  display: block;
+}
+
+.landing-benefit-body {
+  padding: 1.2rem 1.35rem 1.45rem;
+}
+
+.landing-benefit-tag {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  margin-bottom: 0.85rem;
+  height: 24px;
+  padding: 0 0.7rem;
+  border-radius: 999px;
+  background-color: var(--sp-gold);
+  color: var(--sp-ink);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  margin-bottom: 0.65rem;
 }
 
 .landing-benefit-card h3 {
-  font-size: 1.02rem;
+  font-size: 1.05rem;
   font-weight: 600;
   color: var(--sp-ink);
   margin: 0 0 0.45rem;
@@ -689,116 +761,34 @@
   margin: 0;
 }
 
-/* 4. Product in Practice */
+/* 4. Award Coverage & Decision Photo */
 .landing-preview {
   display: grid;
-  grid-template-columns: minmax(0, 4.6fr) minmax(0, 5.4fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
   align-items: center;
-  gap: clamp(1.75rem, 3.5vw, 3.25rem);
-  background-color: var(--sp-shell-bg);
-}
-
-.landing-preview-card {
+  gap: clamp(2rem, 4vw, 3.75rem);
   background-color: var(--sp-ivory);
+}
+
+.landing-preview .landing-section-copy p {
+  margin-bottom: 0;
+}
+
+.landing-preview-media {
+  width: 100%;
+  aspect-ratio: 3 / 2;
+  border-radius: 16px;
+  overflow: hidden;
   border: 1px solid var(--sp-outline);
-  border-radius: 18px;
-  padding: 1.35rem;
-  display: flex;
-  flex-direction: column;
-  gap: 1rem;
-}
-
-.landing-preview-badge {
-  align-self: flex-start;
-  font-size: 0.72rem;
-  font-weight: 600;
-  padding: 0.22rem 0.6rem;
-  border-radius: 999px;
-  background-color: var(--sp-soft-grey);
-  color: #4E493F;
-}
-
-.landing-preview-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 0.75rem;
-  flex-wrap: wrap;
-}
-
-.landing-preview-header h3 {
-  font-size: 1rem;
-  font-weight: 700;
-  color: var(--sp-ink);
-  margin: 0;
-}
-
-.landing-preview-header p {
-  margin: 0.2rem 0 0;
-  font-size: 0.82rem;
-  color: #5C574E;
-}
-
-.landing-preview-date {
-  font-size: 0.78rem;
-  font-weight: 600;
-  padding: 0.28rem 0.65rem;
-  border-radius: 8px;
   background-color: var(--sp-shell-bg);
-  border: 1px solid var(--sp-outline);
-  color: var(--sp-ink);
 }
 
-.landing-preview-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 0.55rem;
-}
-
-.landing-preview-list li {
-  background-color: var(--sp-shell-bg);
-  border: 1px solid var(--sp-outline);
-  border-radius: 10px;
-  padding: 0.6rem 0.8rem;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.65rem;
-  flex-wrap: wrap;
-}
-
-.landing-req-name {
-  font-size: 0.85rem;
-  font-weight: 600;
-  color: var(--sp-ink);
-}
-
-.landing-req-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  font-size: 0.76rem;
-  font-weight: 600;
-  padding: 0.2rem 0.55rem;
-  border-radius: 999px;
-}
-
-.landing-req-pill.is-met {
-  background-color: #E7F3EA;
-  color: #1B5E2E;
-}
-
-.landing-req-pill.is-clarify {
-  background-color: #EBEEF2;
-  color: #3B495B;
-}
-
-.landing-req-pill.is-prep {
-  background-color: #FDF3D6;
-  color: #7A5400;
+.landing-preview-media img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 45%;
+  display: block;
 }
 
 /* 5. Closing Action & Footer */
@@ -872,8 +862,38 @@
     grid-template-columns: 1fr;
   }
 
+  .landing-problem-copy {
+    order: -1;
+  }
+
+  .landing-collage-lead {
+    min-height: 260px;
+  }
+
+  .landing-collage-lead img {
+    object-position: 50% 24%;
+  }
+
   .landing-benefits-grid {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 540px) {
+  .landing-collage {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: auto auto;
+  }
+
+  .landing-collage-lead {
+    grid-column: 1 / -1;
+    grid-row: auto;
+    min-height: 0;
+    aspect-ratio: 16 / 10;
+  }
+
+  .landing-collage-lead img {
+    object-position: 50% 22%;
   }
 }
 
@@ -967,6 +987,15 @@
 
   .landing-primary-btn {
     transition: none;
+  }
+
+  .landing-benefit-card {
+    transition: none;
+  }
+
+  .landing-benefit-card:hover,
+  .landing-benefit-card:focus-within {
+    border-color: var(--sp-gold-hover);
   }
 
   .landing-primary-btn:hover {

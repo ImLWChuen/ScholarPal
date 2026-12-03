@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 400" fill="none">
+  <rect width="640" height="400" fill="#FFF8EB"/>
+  <rect x="28" y="28" width="584" height="344" rx="18" fill="#FFFDF8" stroke="#DFD8CA" stroke-width="1.5"/>
+
+  <!-- Application Header -->
+  <text x="54" y="66" font-family="Montserrat, 'Segoe UI', Arial, sans-serif" font-size="13" font-weight="700" letter-spacing="0.5" fill="#6B5620">BANK NEGARA MALAYSIA</text>
+  <text x="54" y="94" font-family="Montserrat, 'Segoe UI', Arial, sans-serif" font-size="20" font-weight="700" fill="#0C0B08">Kijang Scholarship Application</text>
+  <rect x="444" y="48" width="142" height="32" rx="16" fill="#0C0B08"/>
+  <text x="515" y="69" text-anchor="middle" font-family="Montserrat, 'Segoe UI', Arial, sans-serif" font-size="13" font-weight="700" fill="#FDC408">In Progress · 2/3</text>
+
+  <!-- Readiness Bar -->
+  <rect x="54" y="114" width="532" height="10" rx="5" fill="#E7E6E4"/>
+  <rect x="54" y="114" width="356" height="10" rx="5" fill="#FDC408"/>
+
+  <!-- Checklist Items -->
+  <rect x="54" y="142" width="532" height="58" rx="12" fill="#FFF8EB" stroke="#E8E1D3" stroke-width="1.2"/>
+  <rect x="72" y="160" width="22" height="22" rx="6" fill="#137333"/>
+  <path d="M78 171 L82 175 L89 167" stroke="#FFFDF8" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="108" y="176" font-family="Montserrat, 'Segoe UI', Arial, sans-serif" font-size="15" font-weight="600" fill="#0C0B08">Certified Academic Transcript</text>
+  <rect x="486" y="156" width="82" height="28" rx="14" fill="#E6F4EA"/>
+  <text x="527" y="175" text-anchor="middle" font-family="Montserrat, 'Segoe UI', Arial, sans-serif" font-size="12.5" font-weight="700" fill="#137333">Ready</text>
+
+  <rect x="54" y="212" width="532" height="58" rx="12" fill="#FFF8EB" stroke="#E8E1D3" stroke-width="1.2"/>
+  <rect x="72" y="230" width="22" height="22" rx="6" fill="#137333"/>
+  <path d="M78 241 L82 245 L89 237" stroke="#FFFDF8" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="108" y="246" font-family="Montserrat, 'Segoe UI', Arial, sans-serif" font-size="15" font-weight="600" fill="#0C0B08">Personal Statement Essay</text>
+  <rect x="486" y="226" width="82" height="28" rx="14" fill="#E6F4EA"/>
+  <text x="527" y="245" text-anchor="middle" font-family="Montserrat, 'Segoe UI', Arial, sans-serif" font-size="12.5" font-weight="700" fill="#137333">Ready</text>
+
+  <rect x="54" y="282" width="532" height="64" rx="12" fill="#FFFDF8" stroke="#F2B800" stroke-width="1.5"/>
+  <rect x="72" y="303" width="22" height="22" rx="6" fill="#FFFDF8" stroke="#C9BFA9" stroke-width="2"/>
+  <text x="108" y="313" font-family="Montserrat, 'Segoe UI', Arial, sans-serif" font-size="15" font-weight="700" fill="#0C0B08">Academic Referee Letter</text>
+  <text x="108" y="333" font-family="Montserrat, 'Segoe UI', Arial, sans-serif" font-size="12.5" font-weight="500" fill="#5C574E">Due 28 Mar 2026 · Interview slot: 14 Apr, 10:00 MYT</text>
+  <rect x="476" y="299" width="92" height="28" rx="14" fill="#FFF3C4"/>
+  <text x="522" y="318" text-anchor="middle" font-family="Montserrat, 'Segoe UI', Arial, sans-serif" font-size="12.5" font-weight="700" fill="#7A5200">Pending</text>
+</svg>
