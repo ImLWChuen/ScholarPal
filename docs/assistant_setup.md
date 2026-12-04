@@ -1,12 +1,18 @@
 # ScholarPal Assistant Setup
 
-This setup follows the implementation blueprint through Phase 1b. It prepares a deterministic eligibility service for a later chat layer; it does not add chat, LLM providers, proposals, or profile-write paths.
+This setup follows the implementation blueprint through Phase 2. It provides a deterministic eligibility service and durable, confirmed profile-change proposals for a later chat layer. Chat and LLM providers are still separate work.
 
 ## Current backend slice
 
 - `POST /api/v1/eligibility/evaluate` checks the authenticated student's profile against the latest approved scholarship version.
 - `POST /api/v1/eligibility/what-if` evaluates current and hypothetical profile views against the same loaded scholarship contexts. It performs no writes.
 - `evaluate_many` provides a bounded service for `saved` and `all` scopes without adding a separate endpoint.
+- `POST /api/v1/eligibility/profile-changes` stores a 15-minute proposal and returns a read-only impact preview. A student can have one pending proposal; creating a new proposal cancels the prior one.
+- `GET /api/v1/eligibility/profile-changes/{id}`, `POST .../{id}/confirm`, and `POST .../{id}/cancel` are scoped to the authenticated student. Confirmation is atomic and idempotent; it is the only profile-field write path. Direct profile PUT/PATCH routes return `409 profile_change_proposal_required`.
+- A proposal can update every `StudentProfile` field, including demographic fields and academic results. Creating the first profile remains a separate operation; the current frontend profile form is still a dummy prototype and is not connected to these endpoints.
+- Explicit `null` is allowed in a proposal to clear a field to unknown. It is stored as `NULL`, never converted to zero.
+- Confirmed profile changes compare the saved profile before and after, create deterministic preparation tasks only where an application verdict or requirement state changes, and preserve application stages, submission timestamps, completed tasks, and reminders.
+- Administrator approval triggers scholarship-version reassessment. Student groups are isolated so one failure does not block others; a `version_reassessed` audit row is written only after every group succeeds. The scheduler retries approved versions that have no marker. Failed crawls and unapproved versions do not trigger reassessment.
 - The legacy `EligibilityRule` table is not used. Missing approved requirements, empty requirement sets, unsupported requirement types, and subjective rules cannot produce a positive result.
 
 ## Decisions and safe comparisons
@@ -25,6 +31,9 @@ This setup follows the implementation blueprint through Phase 1b. It prepares a 
 | Ordering | What-if regressions sort before improvements, then other requirement changes. Within a group, results sort by soonest non-expired deadline, title, and ID. |
 | Demo data | The `all` scope excludes scholarships whose status is `demo`. Saved records and explicitly named demo records can still be evaluated. |
 | Deadlines | The eligibility engine does not alter scholarship status or decide whether an application window has passed. A later renderer should compute `deadline_passed` using an injectable clock. |
+| Proposal expiry | Proposal expiry is 15 minutes and checked with an injectable clock. A changed profile fingerprint expires the proposal and returns `409 profile_changed`. Confirm replay returns the stored result without repeating audit or task writes. |
+| Proposal writes | The proposal row is durable in the database. A partial unique index enforces at most one pending proposal per student. Explicit `null` means the field is unknown and is allowed. |
+| Reassessment retry | Successful student groups may commit while failed groups remain retryable. The version audit marker is written only when all groups complete; task keys and notification uniqueness prevent duplicates on repair. |
 
 ## Findings from the seed data
 
@@ -32,10 +41,10 @@ Petronas has legacy eligibility rules but no approved version with canonical req
 
 Some fixture requirement types exceed the first attribute registry. `academic_spm` and `academic_cgpa_or_spm` remain unresolved until the profile data and rule semantics are specified. Subjective requirements remain unresolved even if a profile value exists.
 
-The three non-demo sample scholarships have deadlines in May, June, and July 2026 but retain status `open`. As of December 3, 2026, those records should be reviewed before being presented as current opportunities. The eligibility result exposes status, freshness, last verification time, and deadline separately from its verdict.
+The three non-demo sample scholarships have deadlines in May, June, and July 2026 but retain status `open`. As of December 4, 2026, those records should be reviewed before being presented as current opportunities. The eligibility result exposes status, freshness, last verification time, and deadline separately from its verdict.
 
-## Phase 1b acceptance coverage
+## Phase 1b and Phase 2 acceptance coverage
 
-`backend/tests/test_eligibility_impact.py` covers free-text safety, controlled aliases, blank values, reason codes, Rule 2, explicit-null overrides, the Ahmad seed cases, no-write behavior, fixed query count, demo filtering, ordering, truncation, and request identity fields.
+`backend/tests/test_eligibility_impact.py` covers free-text safety, controlled aliases, blank values, reason codes, Rule 2, explicit-null overrides, the Ahmad seed cases, no-write behavior, fixed query count, demo filtering, ordering, truncation, and request identity fields. `backend/tests/test_profile_change_phase2.py` covers proposal expiry/replacement, preview non-mutation, explicit-null confirmation, fingerprint conflict, ownership, cancel, rollback after reassessment failure, idempotent confirmation, preserved application work, approved-version reassessment, repair, and migration up/down.
 
-OpenAPI and frontend TypeScript types should be regenerated after the backend environment has FastAPI installed. The conversational adapter can then build on these API contracts. Proposal storage and confirmation remain a separate next phase.
+The conversational adapter can build on the generated OpenAPI and TypeScript contracts. Its Confirm button must call the same profile-change confirmation endpoint; it must not write profile fields directly.

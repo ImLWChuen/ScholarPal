@@ -138,6 +138,11 @@ class SimulationOverrides(BaseModel):
     intended_field: str | None = Field(default=None, min_length=1, max_length=200)
     field_of_study: str | None = Field(default=None, min_length=1, max_length=200)
     study_level: str | None = None
+    education_level: str | None = None
+    nationality: str | None = Field(default=None, max_length=100)
+    citizenship: str | None = Field(default=None, max_length=100)
+    state_of_origin: str | None = Field(default=None, max_length=100)
+    academic_results: dict[str, Any] | None = None
 
     @field_validator("cgpa", mode="before")
     @classmethod
@@ -167,12 +172,6 @@ class SimulationOverrides(BaseModel):
     def validate_fields(self) -> SimulationOverrides:
         if not self.model_fields_set:
             raise ValueError("At least one profile field must be overridden")
-        if (
-            self.intended_field is not None
-            and self.field_of_study is not None
-            and self.intended_field.casefold() != self.field_of_study.casefold()
-        ):
-            raise ValueError("intended_field and field_of_study cannot conflict")
         return self
 
 
@@ -238,6 +237,50 @@ class EligibilityEvaluationBatch(BaseModel):
     items: list[EligibilityEvaluationResult]
     evaluated_count: int = Field(ge=0)
     truncated: bool
+
+
+class ProfileChangeProposalRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    overrides: SimulationOverrides
+
+
+class ProfileChangeField(BaseModel):
+    field: str
+    label: str
+    unit: str | None = None
+    before: Any = None
+    after: Any = None
+
+
+class ProfileChangeProposalResponse(BaseModel):
+    proposal_id: str
+    status: Literal["pending", "confirmed", "cancelled", "expired"]
+    expires_at: datetime
+    changes: list[ProfileChangeField]
+    impact: EligibilityWhatIfResponse
+
+
+class ProfileChangeProposalRead(BaseModel):
+    proposal_id: str
+    status: Literal["pending", "confirmed", "cancelled", "expired"]
+    changes: list[ProfileChangeField]
+    created_at: datetime
+    expires_at: datetime
+    resolved_at: datetime | None = None
+    result: dict[str, Any] | None = None
+
+
+class ProfileChangeConfirmResponse(BaseModel):
+    proposal_id: str
+    applied_changes: list[ProfileChangeField]
+    impact: EligibilityWhatIfResponse
+    tasks_created: int = Field(ge=0)
+
+
+class ProfileChangeCancelResponse(BaseModel):
+    proposal_id: str
+    status: Literal["cancelled"]
 
 
 # ---------------------------------------------------------------------------

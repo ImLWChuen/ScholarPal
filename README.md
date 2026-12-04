@@ -12,8 +12,11 @@ ScholarPal/
 ├── docker-compose.yml        # Multi-container stack (db, backend, scheduler, frontend)
 ├── backend/                  # FastAPI + SQLAlchemy 2.0 + Alembic + Pydantic v2
 │   ├── alembic/              # Database migration scripts & environments
+│   │   └── versions/0007_profile_change_proposals.py # Proposal and reassessment indexes
 │   ├── app/
 │   │   ├── api/              # API routers, v1 endpoints, and dependencies
+│   │   │   └── v1/endpoints/
+│   │   │       └── profile_changes.py # Profile proposal, confirm, cancel, and read API
 │   │   ├── core/             # Config (pydantic-settings), async DB engine, security & seed
 │   │   │   ├── config.py     # Environment-driven settings (DATABASE_URL assembly, flags)
 │   │   │   ├── seed.py       # Seed data entrypoint (rules, scholarships, profiles)
@@ -25,14 +28,17 @@ ScholarPal/
 │   │   │   ├── eligibility_impact/
 │   │   │   │   ├── engine.py       # Pure, deterministic requirement evaluation
 │   │   │   │   ├── registry.py     # Profile fields and safe comparison vocabularies
-│   │   │   │   ├── schemas.py      # Evaluation and what-if API contracts
+│   │   │   │   ├── schemas.py      # Evaluation, what-if, and proposal API contracts
+│   │   │   │   ├── models.py       # Requirements and durable profile proposals
 │   │   │   │   ├── whatif.py       # Non-persistent profile override application
 │   │   │   │   └── income_bands.py # Versioned DOSM reference data (not used by engine)
 │   │   │   ├── applications_interviews/
 │   │   │   └── comparison/
 │   │   ├── repositories/     # Generic async database repository patterns
 │   │   ├── services/         # Application service layer
-│   │   │   └── eligibility_service.py # Batched eligibility and what-if orchestration
+│   │   │   ├── eligibility_service.py # Batched eligibility and what-if orchestration
+│   │   │   ├── profile_change_service.py # Proposal lifecycle and atomic confirmation
+│   │   │   └── reassessment_service.py   # Profile/version impact tasks and repair hook
 │   │   ├── clients/          # External AI clients (LLM extraction & Jev evidence check)
 │   │   └── jobs/             # Scheduled background jobs & runner daemon
 │   │       ├── runner.py     # Scheduler container loop with healthcheck heartbeat

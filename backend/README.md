@@ -7,16 +7,20 @@ FastAPI, SQLAlchemy 2.0, Alembic, Pydantic v2, pytest, and ruff service for Scho
 ```
 app/
 ├── api/                  # API routers, v1 endpoints, and dependencies
+│   └── v1/endpoints/profile_changes.py # Proposal, confirm, cancel, and read API
 ├── core/                 # Config, database engine, and security/ownership
 ├── domain/               # Business modules (models & schemas)
 │   ├── profile_preparation/
 │   ├── scholarship_discovery/
 │   ├── extraction_review/
-│   ├── eligibility_impact/
+│   ├── eligibility_impact/ # Eligibility engine, schemas, requirements, and profile proposals
 │   ├── applications_interviews/
 │   └── comparison/
 ├── repositories/         # Database persistence abstractions
 ├── services/             # Application services
+│   ├── eligibility_service.py    # Batched eligibility and what-if orchestration
+│   ├── profile_change_service.py # Durable proposals and transactional confirmation
+│   └── reassessment_service.py   # Post-change tasks, version notifications, repair job
 ├── clients/              # External clients (LLM structured extraction, Jev Choice)
 └── jobs/                 # Scheduled background jobs and change orchestration
 ```

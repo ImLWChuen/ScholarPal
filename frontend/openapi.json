@@ -682,38 +682,21 @@
           "Profiles"
         ],
         "summary": "Update My Profile",
-        "description": "Update current student's own profile and record an audit log entry.",
+        "description": "Require proposal creation and confirmation for every profile change.",
         "operationId": "update_my_profile_api_v1_profiles_me_put",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/StudentProfileUpdate"
-              }
-            }
-          },
-          "required": true
-        },
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/StudentProfileRead"
+                  "title": "Response Update My Profile Api V1 Profiles Me Put"
                 }
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
+          "409": {
+            "description": "Profile changes require a confirmation proposal"
           }
         },
         "security": [
@@ -752,38 +735,21 @@
           "Profiles"
         ],
         "summary": "Update My Profile",
-        "description": "Update current student's own profile and record an audit log entry.",
+        "description": "Require proposal creation and confirmation for every profile change.",
         "operationId": "update_my_profile_api_v1_profiles_me_patch",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/StudentProfileUpdate"
-              }
-            }
-          },
-          "required": true
-        },
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/StudentProfileRead"
+                  "title": "Response Update My Profile Api V1 Profiles Me Patch"
                 }
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
+          "409": {
+            "description": "Profile changes require a confirmation proposal"
           }
         },
         "security": [
@@ -863,26 +829,19 @@
             }
           }
         ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/StudentProfileUpdate"
-              }
-            }
-          }
-        },
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/StudentProfileRead"
+                  "title": "Response Update Profile Api V1 Profiles  Id  Patch"
                 }
               }
             }
+          },
+          "409": {
+            "description": "Profile changes require a confirmation proposal"
           },
           "422": {
             "description": "Validation Error",
@@ -919,26 +878,19 @@
             }
           }
         ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/StudentProfileUpdate"
-              }
-            }
-          }
-        },
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/StudentProfileRead"
+                  "title": "Response Update Profile Api V1 Profiles  Id  Put"
                 }
               }
             }
+          },
+          "409": {
+            "description": "Profile changes require a confirmation proposal"
           },
           "422": {
             "description": "Validation Error",
@@ -1077,38 +1029,21 @@
           "Profiles"
         ],
         "summary": "Update My Profile",
-        "description": "Update current student's own profile and record an audit log entry.",
+        "description": "Require proposal creation and confirmation for every profile change.",
         "operationId": "update_my_profile_api_v1_profile_me_put",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/StudentProfileUpdate"
-              }
-            }
-          },
-          "required": true
-        },
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/StudentProfileRead"
+                  "title": "Response Update My Profile Api V1 Profile Me Put"
                 }
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
+          "409": {
+            "description": "Profile changes require a confirmation proposal"
           }
         },
         "security": [
@@ -1147,38 +1082,21 @@
           "Profiles"
         ],
         "summary": "Update My Profile",
-        "description": "Update current student's own profile and record an audit log entry.",
+        "description": "Require proposal creation and confirmation for every profile change.",
         "operationId": "update_my_profile_api_v1_profile_me_patch",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/StudentProfileUpdate"
-              }
-            }
-          },
-          "required": true
-        },
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/StudentProfileRead"
+                  "title": "Response Update My Profile Api V1 Profile Me Patch"
                 }
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
+          "409": {
+            "description": "Profile changes require a confirmation proposal"
           }
         },
         "security": [
@@ -1258,26 +1176,19 @@
             }
           }
         ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/StudentProfileUpdate"
-              }
-            }
-          }
-        },
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/StudentProfileRead"
+                  "title": "Response Update Profile Api V1 Profile  Id  Patch"
                 }
               }
             }
+          },
+          "409": {
+            "description": "Profile changes require a confirmation proposal"
           },
           "422": {
             "description": "Validation Error",
@@ -1314,26 +1225,19 @@
             }
           }
         ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/StudentProfileUpdate"
-              }
-            }
-          }
-        },
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/StudentProfileRead"
+                  "title": "Response Update Profile Api V1 Profile  Id  Put"
                 }
               }
             }
+          },
+          "409": {
+            "description": "Profile changes require a confirmation proposal"
           },
           "422": {
             "description": "Validation Error",
@@ -1486,6 +1390,193 @@
             "OAuth2PasswordBearer": []
           }
         ]
+      }
+    },
+    "/api/v1/eligibility/profile-changes": {
+      "post": {
+        "tags": [
+          "Profile Change Proposals"
+        ],
+        "summary": "Create Profile Change Proposal",
+        "operationId": "create_profile_change_proposal_api_v1_eligibility_profile_changes_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProfileChangeProposalRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProfileChangeProposalResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/eligibility/profile-changes/{proposal_id}": {
+      "get": {
+        "tags": [
+          "Profile Change Proposals"
+        ],
+        "summary": "Read Profile Change Proposal",
+        "operationId": "read_profile_change_proposal_api_v1_eligibility_profile_changes__proposal_id__get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "proposal_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Proposal Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProfileChangeProposalRead"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/eligibility/profile-changes/{proposal_id}/confirm": {
+      "post": {
+        "tags": [
+          "Profile Change Proposals"
+        ],
+        "summary": "Confirm Profile Change Proposal",
+        "operationId": "confirm_profile_change_proposal_api_v1_eligibility_profile_changes__proposal_id__confirm_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "proposal_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Proposal Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProfileChangeConfirmResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/eligibility/profile-changes/{proposal_id}/cancel": {
+      "post": {
+        "tags": [
+          "Profile Change Proposals"
+        ],
+        "summary": "Cancel Profile Change Proposal",
+        "operationId": "cancel_profile_change_proposal_api_v1_eligibility_profile_changes__proposal_id__cancel_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "proposal_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Proposal Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProfileChangeCancelResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/applications": {
@@ -6377,6 +6468,214 @@
           "Meets recorded requirements"
         ]
       },
+      "ProfileChangeCancelResponse": {
+        "properties": {
+          "proposal_id": {
+            "type": "string",
+            "title": "Proposal Id"
+          },
+          "status": {
+            "type": "string",
+            "const": "cancelled",
+            "title": "Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "proposal_id",
+          "status"
+        ],
+        "title": "ProfileChangeCancelResponse"
+      },
+      "ProfileChangeConfirmResponse": {
+        "properties": {
+          "proposal_id": {
+            "type": "string",
+            "title": "Proposal Id"
+          },
+          "applied_changes": {
+            "items": {
+              "$ref": "#/components/schemas/ProfileChangeField"
+            },
+            "type": "array",
+            "title": "Applied Changes"
+          },
+          "impact": {
+            "$ref": "#/components/schemas/EligibilityWhatIfResponse"
+          },
+          "tasks_created": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Tasks Created"
+          }
+        },
+        "type": "object",
+        "required": [
+          "proposal_id",
+          "applied_changes",
+          "impact",
+          "tasks_created"
+        ],
+        "title": "ProfileChangeConfirmResponse"
+      },
+      "ProfileChangeField": {
+        "properties": {
+          "field": {
+            "type": "string",
+            "title": "Field"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit"
+          },
+          "before": {
+            "title": "Before"
+          },
+          "after": {
+            "title": "After"
+          }
+        },
+        "type": "object",
+        "required": [
+          "field",
+          "label"
+        ],
+        "title": "ProfileChangeField"
+      },
+      "ProfileChangeProposalRead": {
+        "properties": {
+          "proposal_id": {
+            "type": "string",
+            "title": "Proposal Id"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "confirmed",
+              "cancelled",
+              "expired"
+            ],
+            "title": "Status"
+          },
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/ProfileChangeField"
+            },
+            "type": "array",
+            "title": "Changes"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Expires At"
+          },
+          "resolved_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved At"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result"
+          }
+        },
+        "type": "object",
+        "required": [
+          "proposal_id",
+          "status",
+          "changes",
+          "created_at",
+          "expires_at"
+        ],
+        "title": "ProfileChangeProposalRead"
+      },
+      "ProfileChangeProposalRequest": {
+        "properties": {
+          "overrides": {
+            "$ref": "#/components/schemas/SimulationOverrides"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "overrides"
+        ],
+        "title": "ProfileChangeProposalRequest"
+      },
+      "ProfileChangeProposalResponse": {
+        "properties": {
+          "proposal_id": {
+            "type": "string",
+            "title": "Proposal Id"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "confirmed",
+              "cancelled",
+              "expired"
+            ],
+            "title": "Status"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Expires At"
+          },
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/ProfileChangeField"
+            },
+            "type": "array",
+            "title": "Changes"
+          },
+          "impact": {
+            "$ref": "#/components/schemas/EligibilityWhatIfResponse"
+          }
+        },
+        "type": "object",
+        "required": [
+          "proposal_id",
+          "status",
+          "expires_at",
+          "changes",
+          "impact"
+        ],
+        "title": "ProfileChangeProposalResponse"
+      },
       "RefreshTokenResponse": {
         "properties": {
           "access_token": {
@@ -6988,6 +7287,65 @@
               }
             ],
             "title": "Study Level"
+          },
+          "education_level": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Education Level"
+          },
+          "nationality": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nationality"
+          },
+          "citizenship": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Citizenship"
+          },
+          "state_of_origin": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State Of Origin"
+          },
+          "academic_results": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Academic Results"
           }
         },
         "additionalProperties": false,
@@ -7292,126 +7650,6 @@
           "id"
         ],
         "title": "StudentProfileRead"
-      },
-      "StudentProfileUpdate": {
-        "properties": {
-          "study_level": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Study Level"
-          },
-          "education_level": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Education Level"
-          },
-          "nationality": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Nationality"
-          },
-          "citizenship": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Citizenship"
-          },
-          "state_of_origin": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "State Of Origin"
-          },
-          "field_of_study": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Field Of Study"
-          },
-          "intended_field": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Intended Field"
-          },
-          "academic_results": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Academic Results"
-          },
-          "household_income": {
-            "anyOf": [
-              {
-                "type": "number",
-                "minimum": 0.0
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Household Income"
-          },
-          "cgpa": {
-            "anyOf": [
-              {
-                "type": "number",
-                "maximum": 4.0,
-                "minimum": 0.0
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Cgpa"
-          }
-        },
-        "type": "object",
-        "title": "StudentProfileUpdate"
       },
       "TokenResponse": {
         "properties": {
@@ -8123,6 +8361,136 @@
           "user_id"
         ],
         "title": "StudentProfileCreate",
+        "type": "object"
+      },
+      "StudentProfileUpdate": {
+        "properties": {
+          "study_level": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Study Level"
+          },
+          "education_level": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Education Level"
+          },
+          "nationality": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Nationality"
+          },
+          "citizenship": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Citizenship"
+          },
+          "state_of_origin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "State Of Origin"
+          },
+          "field_of_study": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Field Of Study"
+          },
+          "intended_field": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Intended Field"
+          },
+          "academic_results": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Academic Results"
+          },
+          "household_income": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Household Income"
+          },
+          "cgpa": {
+            "anyOf": [
+              {
+                "maximum": 4.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cgpa"
+          }
+        },
+        "title": "StudentProfileUpdate",
         "type": "object"
       },
       "SourceBase": {

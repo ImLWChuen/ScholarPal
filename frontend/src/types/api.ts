@@ -866,6 +866,48 @@ export interface OAuthLinkRequest {
   password: string;
 }
 
+export interface ProfileChangeCancelResponse {
+  proposal_id: string;
+  status: string;
+}
+
+export interface ProfileChangeConfirmResponse {
+  proposal_id: string;
+  applied_changes: ProfileChangeField[];
+  impact: EligibilityWhatIfResponse;
+  tasks_created: number;
+}
+
+export interface ProfileChangeField {
+  field: string;
+  label: string;
+  unit?: string | null;
+  before?: any;
+  after?: any;
+}
+
+export interface ProfileChangeProposalRead {
+  proposal_id: string;
+  status: "pending" | "confirmed" | "cancelled" | "expired";
+  changes: ProfileChangeField[];
+  created_at: string;
+  expires_at: string;
+  resolved_at?: string | null;
+  result?: Record<string, any> | null;
+}
+
+export interface ProfileChangeProposalRequest {
+  overrides: SimulationOverrides;
+}
+
+export interface ProfileChangeProposalResponse {
+  proposal_id: string;
+  status: "pending" | "confirmed" | "cancelled" | "expired";
+  expires_at: string;
+  changes: ProfileChangeField[];
+  impact: EligibilityWhatIfResponse;
+}
+
 export interface RefreshTokenResponse {
   /** Newly issued short-lived JWT access token */
   access_token: string;
@@ -1238,6 +1280,11 @@ export interface SimulationOverrides {
   intended_field?: string | null;
   field_of_study?: string | null;
   study_level?: string | null;
+  education_level?: string | null;
+  nationality?: string | null;
+  citizenship?: string | null;
+  state_of_origin?: string | null;
+  academic_results?: Record<string, any> | null;
 }
 
 export interface SourceBase {
@@ -1528,6 +1575,12 @@ export interface components {
     OAuthCompleteRegistrationRequest: OAuthCompleteRegistrationRequest;
     OAuthLinkRequest: OAuthLinkRequest;
     OverallEligibility: OverallEligibility;
+    ProfileChangeCancelResponse: ProfileChangeCancelResponse;
+    ProfileChangeConfirmResponse: ProfileChangeConfirmResponse;
+    ProfileChangeField: ProfileChangeField;
+    ProfileChangeProposalRead: ProfileChangeProposalRead;
+    ProfileChangeProposalRequest: ProfileChangeProposalRequest;
+    ProfileChangeProposalResponse: ProfileChangeProposalResponse;
     RefreshTokenResponse: RefreshTokenResponse;
     RegisterRequest: RegisterRequest;
     ReminderBase: ReminderBase;

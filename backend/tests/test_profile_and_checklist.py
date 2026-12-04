@@ -153,15 +153,36 @@ async def test_profile_crud_lifecycle_with_audit_logs(
     assert resp_me.status_code == 200
     assert resp_me.json()["id"] == profile_id
 
-    # 3. Update via PATCH /me
-    resp_update = await async_client.patch(
+    # 3. Direct profile mutation is blocked; changes must be proposed and confirmed.
+    resp_direct_update = await async_client.patch(
         "/api/v1/profiles/me",
         json={"cgpa": 3.9, "household_income": 4500.0},
         headers=headers,
     )
+    assert resp_direct_update.status_code == 409
+    assert resp_direct_update.json()["detail"]["code"] == "profile_change_proposal_required"
+
+    resp_proposal = await async_client.post(
+        "/api/v1/eligibility/profile-changes",
+        json={"overrides": {"cgpa": 3.9, "household_income": 4500.0}},
+        headers=headers,
+    )
+    assert resp_proposal.status_code == 201
+    assert resp_proposal.json()["status"] == "pending"
+    assert resp_proposal.json()["changes"]
+
+    # Preview has no side effect; confirmation is the profile write path.
+    resp_before_confirm = await async_client.get("/api/v1/profiles/me", headers=headers)
+    assert resp_before_confirm.json()["cgpa"] == 3.75
+    assert resp_before_confirm.json()["household_income"] is None
+    resp_update = await async_client.post(
+        f"/api/v1/eligibility/profile-changes/{resp_proposal.json()['proposal_id']}/confirm",
+        headers=headers,
+    )
     assert resp_update.status_code == 200
-    assert resp_update.json()["cgpa"] == 3.9
-    assert resp_update.json()["household_income"] == 4500.0
+    resp_after_confirm = await async_client.get("/api/v1/profiles/me", headers=headers)
+    assert resp_after_confirm.json()["cgpa"] == 3.9
+    assert resp_after_confirm.json()["household_income"] == 4500.0
 
     # 4. Delete via DELETE /me
     resp_delete = await async_client.delete("/api/v1/profiles/me", headers=headers)

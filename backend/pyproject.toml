@@ -41,6 +41,7 @@ testpaths = ["tests"]
 asyncio_mode = "auto"
 python_files = ["test_*.py"]
 pythonpath = ["."]
+markers = ["postgresql: concurrency behavior that requires a PostgreSQL database"]
 
 [tool.ruff]
 target-version = "py312"

@@ -229,29 +229,55 @@ async def what_if(
     and remains Meets". ``evaluated_count == changed_count + unchanged_count`` for those scopes.
     """
 
+    simulated = apply_overrides(profile, request.overrides)
+    return await compare_profiles(
+        db,
+        user_id=user_id,
+        before_profile=profile,
+        after_profile=simulated,
+        scope=request.scope,
+        scholarship_ids=request.scholarship_ids if request.scope == "named" else None,
+        is_simulation=True,
+        now=now,
+    )
+
+
+async def compare_profiles(
+    db: AsyncSession,
+    *,
+    user_id: str,
+    before_profile: ProfileView,
+    after_profile: ProfileView,
+    scope: Literal["named", "saved", "all"],
+    scholarship_ids: list[str] | None = None,
+    is_simulation: bool,
+    now: datetime | None = None,
+    result_limit: int = WHAT_IF_RESULT_LIMIT,
+) -> EligibilityWhatIfResponse:
+    """Compare two profile snapshots using the same loaded scholarship versions."""
+
     at = now or datetime.now(UTC)
-    if request.scope == "named":
-        scholarship_ids = request.scholarship_ids
+    if scope == "named":
+        scholarship_ids = scholarship_ids or []
         source_truncated = False
     else:
         scholarship_ids, source_truncated = await _resolve_scope_ids(
-            db, user_id, request.scope, WHAT_IF_SCOPE_LIMIT
+            db, user_id, scope, WHAT_IF_SCOPE_LIMIT
         )
 
     contexts = await load_scholarship_contexts(db, scholarship_ids)
     if len(contexts) != len(set(scholarship_ids)):
         raise LookupError("Scholarship not found")
 
-    simulated = apply_overrides(profile, request.overrides)
     items: list[EligibilityImpactItem] = []
     unchanged: list[EligibilityUnchangedItem] = []
     for scholarship_id in scholarship_ids:
         context = contexts[scholarship_id]
-        before = evaluate_context(context, profile, user_id)
-        after = evaluate_context(context, simulated, user_id, is_simulation=True)
+        before = evaluate_context(context, before_profile, user_id)
+        after = evaluate_context(context, after_profile, user_id, is_simulation=is_simulation)
         changes = _changed_requirements(before, after)
         changed = before.overall_result != after.overall_result or bool(changes)
-        if changed or request.scope == "named":
+        if changed or scope == "named":
             items.append(
                 EligibilityImpactItem(
                     scholarship_id=scholarship_id,
@@ -278,10 +304,10 @@ async def what_if(
     items.sort(key=lambda item: _impact_sort_key(item, at))
     unchanged.sort(key=lambda item: _unchanged_sort_key(item, at))
     return EligibilityWhatIfResponse(
-        scope=request.scope,
-        items=items[:WHAT_IF_RESULT_LIMIT],
+        scope=scope,
+        items=items[:result_limit],
         evaluated_count=len(scholarship_ids),
-        truncated=source_truncated or len(items) > WHAT_IF_RESULT_LIMIT,
+        truncated=source_truncated or len(items) > result_limit,
         changed_count=sum(1 for item in items if item.changed),
         unchanged=unchanged[:WHAT_IF_UNCHANGED_LIMIT],
         unchanged_count=len(unchanged),

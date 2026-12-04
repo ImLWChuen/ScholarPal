@@ -1,5 +1,6 @@
 from app.domain.eligibility_impact.models import (
     EligibilityRule,
+    ProfileChangeProposal,
     Requirement,
 )
 from app.domain.eligibility_impact.schemas import (
@@ -16,6 +17,12 @@ from app.domain.eligibility_impact.schemas import (
     EligibilityWhatIfResponse,
     OverallEligibility,
     OverallEligibilityResult,
+    ProfileChangeCancelResponse,
+    ProfileChangeConfirmResponse,
+    ProfileChangeField,
+    ProfileChangeProposalRead,
+    ProfileChangeProposalRequest,
+    ProfileChangeProposalResponse,
     RequirementBase,
     RequirementCreate,
     RequirementEvaluation,
@@ -31,6 +38,7 @@ from app.domain.eligibility_impact.schemas import (
 __all__ = [
     "Requirement",
     "EligibilityRule",
+    "ProfileChangeProposal",
     "RequirementOutcome",
     "UnresolvedReason",
     "RequirementState",
@@ -48,6 +56,12 @@ __all__ = [
     "EligibilityWhatIfResponse",
     "EligibilityImpactItem",
     "EligibilityUnchangedItem",
+    "ProfileChangeProposalRequest",
+    "ProfileChangeField",
+    "ProfileChangeProposalResponse",
+    "ProfileChangeProposalRead",
+    "ProfileChangeConfirmResponse",
+    "ProfileChangeCancelResponse",
     "RequirementImpactChange",
     "SimulationOverrides",
     "EligibilityRuleBase",

@@ -122,6 +122,8 @@ class ScopedRepository(BaseRepository[ModelType]):
         id: Any,
         user_id: str,
         update_data: dict[str, Any] | BaseModel,
+        *,
+        commit: bool = True,
     ) -> ModelType | None:
         """
         Update a record scoped strictly to the authenticated user.
@@ -141,7 +143,9 @@ class ScopedRepository(BaseRepository[ModelType]):
             if hasattr(obj, key) and key not in immutable_fields:
                 setattr(obj, key, value)
 
-        await db.commit()
+        await db.flush()
+        if commit:
+            await db.commit()
         await db.refresh(obj)
         return obj
 

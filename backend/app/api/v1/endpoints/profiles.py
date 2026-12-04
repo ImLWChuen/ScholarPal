@@ -12,7 +12,6 @@ from app.domain.profile_preparation.models import StudentProfile, User
 from app.domain.profile_preparation.schemas import (
     StudentProfileCreateRequest,
     StudentProfileRead,
-    StudentProfileUpdate,
 )
 from app.repositories import profile_repository
 from app.repositories.audit_repository import audit_log_repository
@@ -86,36 +85,26 @@ async def get_my_profile(
     return profile
 
 
-@router.put("/me", response_model=StudentProfileRead)
-@router.patch("/me", response_model=StudentProfileRead)
+@router.put(
+    "/me",
+    responses={409: {"description": "Profile changes require a confirmation proposal"}},
+)
+@router.patch(
+    "/me",
+    responses={409: {"description": "Profile changes require a confirmation proposal"}},
+)
 async def update_my_profile(
-    request: Request,
-    profile_in: StudentProfileUpdate,
     current_user: User = Depends(require_student),
-    db: AsyncSession = Depends(get_db),
 ) -> Any:
-    """Update current student's own profile and record an audit log entry."""
-    existing = await profile_repository.get_by_user_id(db, user_id=current_user.id)
-    if not existing:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Profile not found",
-        )
-    before = _snapshot_profile(existing)
-    updated = await profile_repository.update_scoped(
-        db, id=existing.id, user_id=current_user.id, update_data=profile_in
+    """Require proposal creation and confirmation for every profile change."""
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail={
+            "code": "profile_change_proposal_required",
+            "message": "Create and confirm a profile-change proposal to update your profile.",
+            "proposal_endpoint": "/api/v1/eligibility/profile-changes",
+        },
     )
-    assert updated is not None
-    await audit_log_repository.record_event(
-        db,
-        actor_id=current_user.id,
-        action="profile_updated",
-        entity_type="student_profile",
-        entity_id=updated.id,
-        changes={"before": before, "after": _snapshot_profile(updated)},
-        ip_address=get_client_ip(request),
-    )
-    return updated
 
 
 @router.delete("/me")
@@ -165,12 +154,16 @@ async def get_profile_by_id(
     return profile
 
 
-@router.put("/{id}", response_model=StudentProfileRead)
-@router.patch("/{id}", response_model=StudentProfileRead)
+@router.put(
+    "/{id}",
+    responses={409: {"description": "Profile changes require a confirmation proposal"}},
+)
+@router.patch(
+    "/{id}",
+    responses={409: {"description": "Profile changes require a confirmation proposal"}},
+)
 async def update_profile(
-    request: Request,
     id: str,
-    profile_in: StudentProfileUpdate,
     current_user: User = Depends(require_student),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
@@ -184,21 +177,14 @@ async def update_profile(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Profile not found",
         )
-    before = _snapshot_profile(existing)
-    updated = await profile_repository.update_scoped(
-        db, id=id, user_id=current_user.id, update_data=profile_in
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail={
+            "code": "profile_change_proposal_required",
+            "message": "Create and confirm a profile-change proposal to update your profile.",
+            "proposal_endpoint": "/api/v1/eligibility/profile-changes",
+        },
     )
-    assert updated is not None
-    await audit_log_repository.record_event(
-        db,
-        actor_id=current_user.id,
-        action="profile_updated",
-        entity_type="student_profile",
-        entity_id=updated.id,
-        changes={"before": before, "after": _snapshot_profile(updated)},
-        ip_address=get_client_ip(request),
-    )
-    return updated
 
 
 @router.delete("/{id}")

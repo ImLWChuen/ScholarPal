@@ -118,6 +118,7 @@ class ProfileView(BaseModel):
     nationality: str | None = None
     citizenship: str | None = None
     state_of_origin: str | None = None
+    academic_results: dict[str, Any] | None = None
 
     @classmethod
     def from_profile(cls, profile: Any) -> ProfileView:

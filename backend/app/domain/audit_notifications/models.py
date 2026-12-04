@@ -12,6 +12,7 @@ from sqlalchemy import (
     Boolean,
     DateTime,
     ForeignKey,
+    Index,
     String,
     Text,
     func,
@@ -68,6 +69,18 @@ class Notification(Base):
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        Index(
+            "uq_notifications_scholarship_reassessment",
+            "user_id",
+            "notification_type",
+            "reference_url",
+            unique=True,
+            postgresql_where=(notification_type == "scholarship_reassessment"),
+            sqlite_where=(notification_type == "scholarship_reassessment"),
+        ),
     )
 
 

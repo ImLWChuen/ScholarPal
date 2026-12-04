@@ -12,6 +12,7 @@ import time
 
 from app.core.config import settings
 from app.jobs.scheduler import audit_freshness_job, trigger_crawler_sync_job
+from app.services.reassessment_service import reconcile_unreassessed_versions_job
 
 logging.basicConfig(
     level=logging.INFO,
@@ -70,7 +71,13 @@ class SchedulerRunner:
                 # 1. Audit freshness of known scholarships (Rule 4)
                 await audit_freshness_job()
 
-                # 2. Trigger crawler sync without blocking heartbeat
+                # 2. Repair approved versions whose reassessment marker was not committed.
+                try:
+                    await reconcile_unreassessed_versions_job()
+                except Exception:
+                    logger.exception("Approved-version reassessment repair job failed")
+
+                # 3. Trigger crawler sync without blocking heartbeat
                 self._dispatch_crawler_sync()
 
                 self.touch_heartbeat()

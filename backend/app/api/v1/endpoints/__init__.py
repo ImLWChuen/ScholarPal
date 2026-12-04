@@ -7,6 +7,7 @@ from app.api.v1.endpoints.health import router as health_router
 from app.api.v1.endpoints.interviews import router as interviews_router
 from app.api.v1.endpoints.notifications import router as notifications_router
 from app.api.v1.endpoints.offers import router as offers_router
+from app.api.v1.endpoints.profile_changes import router as profile_changes_router
 from app.api.v1.endpoints.profiles import router as profiles_router
 from app.api.v1.endpoints.tasks import router as tasks_router
 
@@ -19,5 +20,6 @@ __all__ = [
     "notifications_router",
     "offers_router",
     "profiles_router",
+    "profile_changes_router",
     "tasks_router",
 ]
