@@ -41,6 +41,8 @@ class RequirementOperator(str, Enum):
     EQ = "eq"
     GTE = "gte"
     LTE = "lte"
+    LT = "lt"
+    GT = "gt"
     IN = "in"
     CONTAINS = "contains"
 
@@ -239,6 +241,11 @@ class ExtractedRequirement(BaseModel):
 
         req_type = self.type.value
         op = self.operator.value
+
+        if op in {RequirementOperator.LT.value, RequirementOperator.GT.value} and (
+            req_type not in _NUMERIC_TYPES or req_type == RequirementType.ACADEMIC_CGPA_OR_SPM.value
+        ):
+            raise ValueError(f"Operator '{op}' is only valid for numeric requirements.")
 
         if op == RequirementOperator.IN.value:
             if not isinstance(self.value, list) or len(self.value) == 0:

@@ -61,17 +61,24 @@ from app.domain.comparison.schemas import (
     ScholarshipComparisonItem,
 )
 from app.domain.eligibility_impact.schemas import (
+    EligibilityEvaluationBatch,
     EligibilityEvaluationRequest,
     EligibilityEvaluationResult,
+    EligibilityImpactItem,
     EligibilityRuleBase,
     EligibilityRuleCreate,
     EligibilityRuleRead,
     EligibilityRuleUpdate,
+    EligibilityUnchangedItem,
+    EligibilityWhatIfRequest,
+    EligibilityWhatIfResponse,
     RequirementBase,
     RequirementCreate,
     RequirementEvaluation,
+    RequirementImpactChange,
     RequirementRead,
     RequirementUpdate,
+    SimulationOverrides,
 )
 from app.domain.extraction_review.schemas import (
     AdminReviewAuditEntry,
@@ -142,6 +149,7 @@ from app.domain.shared_enums import (
     RetrievalStatus,
     ScholarshipStatus,
     StudyLevel,
+    UnresolvedReason,
     UserRole,
     VersionStatus,
 )
@@ -188,8 +196,15 @@ ALL_DOMAIN_SCHEMAS: list[type[BaseModel]] = [
     RequirementUpdate,
     RequirementRead,
     RequirementEvaluation,
+    RequirementImpactChange,
     EligibilityEvaluationRequest,
     EligibilityEvaluationResult,
+    SimulationOverrides,
+    EligibilityWhatIfRequest,
+    EligibilityWhatIfResponse,
+    EligibilityImpactItem,
+    EligibilityUnchangedItem,
+    EligibilityEvaluationBatch,
     EligibilityRuleBase,
     EligibilityRuleCreate,
     EligibilityRuleUpdate,
@@ -261,6 +276,7 @@ ALL_DOMAIN_SCHEMAS: list[type[BaseModel]] = [
 
 ALL_DOMAIN_ENUMS: list[type[Any]] = [
     RequirementOutcome,
+    UnresolvedReason,
     OverallEligibility,
     ApplicationStage,
     VersionStatus,

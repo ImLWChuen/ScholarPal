@@ -46,3 +46,7 @@ app/
    pytest
    ruff check .
    ```
+
+## Eligibility and Assistant
+
+The deterministic eligibility setup, Phase 1b decisions, and remaining chat phases are documented in [docs/assistant_setup.md](../docs/assistant_setup.md).
