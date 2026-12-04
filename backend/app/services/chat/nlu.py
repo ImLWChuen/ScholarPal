@@ -66,22 +66,41 @@ def parse_fast(message: str) -> NLUResult | None:
                 confidence=0.95,
             )
     if re.search(r"\b(am i eligible|check my eligibility|layak tak|semak kelayakan)\b", lowered):
-        mention = message
         tail_pattern = (
             r"(?:eligible for|eligibility for|check my eligibility for|"
             r"layak tak(?: untuk)?|semak kelayakan(?: untuk)?)\s+(.+?)[?.!]*$"
         )
         tail = re.search(tail_pattern, message, re.I)
         if tail:
-            mention = tail.group(1).strip()
-        return NLUResult(
-            intent=Intent.CHECK_ELIGIBILITY,
-            scholarship_mentions=[mention],
-            scope="named",
-            language="ms" if "layak" in lowered or "semak" in lowered else "en",
-            confidence=0.95,
-        )
+            return NLUResult(
+                intent=Intent.CHECK_ELIGIBILITY,
+                scholarship_mentions=[tail.group(1).strip()],
+                scope="named",
+                language="ms" if "layak" in lowered or "semak" in lowered else "en",
+                confidence=0.95,
+            )
     return None
+
+
+_HYPOTHETICAL_CUE = re.compile(
+    r"\b(if|what if|suppose|kalau|jika|sekiranya)\b", re.I
+)
+_ACTUAL_CUE = re.compile(
+    r"\b(is now|are now|update|change my|please change|set my|tukar|ubah|kemaskini|kemas kini)\b",
+    re.I,
+)
+
+
+def apply_mode_cues(message: str, parsed: NLUResult) -> NLUResult:
+    """Enforce deterministic hypothetical/actual mode rules over model output."""
+    if parsed.intent not in (Intent.WHAT_IF, Intent.PROPOSE_CHANGE):
+        return parsed
+    if _HYPOTHETICAL_CUE.search(message):
+        return parsed.model_copy(update={"intent": Intent.WHAT_IF, "mode": "hypothetical"})
+    if _ACTUAL_CUE.search(message):
+        mode = "actual" if parsed.mode == "actual" or parsed.intent == Intent.PROPOSE_CHANGE else "actual"
+        return parsed.model_copy(update={"mode": mode})
+    return parsed.model_copy(update={"mode": "unclear"})
 
 
 async def parse_message(
@@ -91,8 +110,8 @@ async def parse_message(
 ) -> NLUResult:
     fast_result = parse_fast(message)
     if fast_result is not None:
-        return fast_result
+        return apply_mode_cues(message, fast_result)
     parsed = await provider_router.parse(build_nlu_messages(message, history), NLUResult)
     if not isinstance(parsed, NLUResult):
         parsed = NLUResult.model_validate(parsed)
-    return parsed
+    return apply_mode_cues(message, parsed)

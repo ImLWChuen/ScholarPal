@@ -1,10 +1,23 @@
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.utils import get_openapi
 
+from app.api.v1.endpoints.chat import provider_router as chat_provider_router
 from app.api.v1.router import api_router
 from app.core.config import settings
 from app.domain.schemas import ALL_DOMAIN_ENUMS, ALL_DOMAIN_SCHEMAS
+
+
+@asynccontextmanager
+async def _lifespan(_application: FastAPI):
+    if settings.CHAT_ENABLED:
+        chat_provider_router.start_warmup()
+    try:
+        yield
+    finally:
+        await chat_provider_router.stop_warmup()
 
 
 def create_application() -> FastAPI:
@@ -12,6 +25,7 @@ def create_application() -> FastAPI:
         title=settings.PROJECT_NAME,
         version=settings.VERSION,
         openapi_url=f"{settings.API_V1_STR}/openapi.json",
+        lifespan=_lifespan,
     )
 
     if settings.BACKEND_CORS_ORIGINS:

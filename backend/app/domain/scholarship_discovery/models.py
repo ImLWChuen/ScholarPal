@@ -260,3 +260,13 @@ def enforce_approved_version_immutability(
                 f"Approved scholarship version '{target.id}' is immutable. "
                 "Content modifications must be published as a new version."
             )
+
+
+def published_scholarship_filter(*, include_demo: bool = False) -> tuple[Any, ...]:
+    """Return SQLAlchemy filter clauses for published scholarships."""
+    clauses: list[Any] = [
+        Scholarship.versions.any(ScholarshipVersion.status == VersionStatus.APPROVED.value),
+    ]
+    if not include_demo:
+        clauses.extend([Scholarship.is_demo.is_(False), Scholarship.status != "demo"])
+    return tuple(clauses)

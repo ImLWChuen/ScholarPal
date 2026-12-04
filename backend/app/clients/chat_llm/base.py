@@ -10,6 +10,10 @@ class ProviderUnavailable(RuntimeError):
     pass
 
 
+class ProviderWarmingUp(ProviderUnavailable):
+    pass
+
+
 class ProviderTimeout(ProviderUnavailable):
     pass
 

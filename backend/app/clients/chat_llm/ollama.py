@@ -20,12 +20,36 @@ class OllamaProvider:
         base_url: str | None = None,
         model: str | None = None,
         timeout: float | None = None,
+        keep_alive: str | None = None,
         client: httpx.AsyncClient | None = None,
     ) -> None:
         self.base_url = (base_url or settings.OLLAMA_BASE_URL).rstrip("/")
         self.model = model or settings.OLLAMA_MODEL
         self.timeout = timeout or settings.CHAT_LLM_TIMEOUT_S
+        self.keep_alive = keep_alive if keep_alive is not None else settings.OLLAMA_KEEP_ALIVE
         self.client = client
+
+    async def warmup(self, *, timeout: float = 120.0) -> bool:
+        """Load the model into memory without blocking startup."""
+        payload = {
+            "model": self.model,
+            "messages": [{"role": "user", "content": "hi"}],
+            "stream": False,
+            "keep_alive": self.keep_alive,
+            "options": {"num_predict": 1},
+        }
+        try:
+            if self.client:
+                response = await self.client.post(
+                    f"{self.base_url}/api/chat", json=payload, timeout=timeout
+                )
+            else:
+                async with httpx.AsyncClient(timeout=timeout) as client:
+                    response = await client.post(f"{self.base_url}/api/chat", json=payload)
+            response.raise_for_status()
+            return True
+        except (httpx.HTTPError, ValueError):
+            return False
 
     async def parse(self, messages: Sequence[dict[str, str]], schema: type[BaseModel]) -> BaseModel:
         payload = {
@@ -33,6 +57,7 @@ class OllamaProvider:
             "messages": list(messages),
             "stream": False,
             "format": schema.model_json_schema(),
+            "keep_alive": self.keep_alive,
             "options": {"temperature": 0, "num_predict": 256},
         }
         try:

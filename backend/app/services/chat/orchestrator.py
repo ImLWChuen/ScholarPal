@@ -10,7 +10,12 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.clients.chat_llm.base import InvalidProviderOutput, ProviderBusy, ProviderUnavailable
+from app.clients.chat_llm.base import (
+    InvalidProviderOutput,
+    ProviderBusy,
+    ProviderUnavailable,
+    ProviderWarmingUp,
+)
 from app.clients.chat_llm.router import ProviderRouter
 from app.core.config import settings
 from app.domain.eligibility_impact.registry import ProfileView
@@ -21,7 +26,10 @@ from app.domain.eligibility_impact.schemas import (
     ProfileChangeProposalRead,
     SimulationOverrides,
 )
-from app.domain.scholarship_discovery.models import Scholarship, ScholarshipVersion, VersionStatus
+from app.domain.scholarship_discovery.models import (
+    Scholarship,
+    published_scholarship_filter,
+)
 from app.services.chat.nlu import parse_message
 from app.services.chat.parsers import (
     income_has_monthly_period,
@@ -77,7 +85,11 @@ IDENTITY_FIELD_PATTERN = re.compile(
 CHANGE_REQUEST_PATTERN = re.compile(
     r"\b(change|update|set|edit|ubah|tukar|ganti|kemas kini)\b", re.I
 )
-YES_ONLY = re.compile(r"^(yes|yeah|yep|ok|okay|confirm|sahkan|ya)[.! ]*$", re.I)
+YES_ONLY = re.compile(
+    r"^(yes|yeah|yep|ok|okay|confirm|save it|sahkan|ya|betul|setuju)[.! ]*$", re.I
+)
+CLARIFICATION_TTL_S = 900
+MAX_CONSECUTIVE_CLARIFICATIONS = 2
 logger = logging.getLogger(__name__)
 
 
@@ -120,8 +132,11 @@ class ChatOrchestrator:
                 session,
                 [TextBlock(text=text("identity_profile_redirect"))],
             )
-        if YES_ONLY.fullmatch(message.strip()) and session.last_proposal_id:
+        if YES_ONLY.fullmatch(message.strip()) and await self._has_pending_proposal(
+            db, user_id, session
+        ):
             session.pending_clarification = None
+            session.consecutive_clarifications = 0
             self._remember(session, message, None)
             return self._response(
                 session,
@@ -132,10 +147,24 @@ class ChatOrchestrator:
         if action:
             parsed = None
             message_for_turn = message
+            if action.kind == "choose_scholarship" and not self._is_offered_scholarship(
+                session, action.scholarship_id
+            ):
+                blocks = [
+                    ClarificationBlock(
+                        text=text("clarify_scholarship"),
+                        options=list(
+                            (session.pending_clarification or {}).get("offered_options", [])
+                        ),
+                    )
+                ]
+                self._remember(session, message, None)
+                return self._response(session, self._cap_clarifications(session, blocks))
             session.pending_clarification = None
         elif resumed:
             message_for_turn, parsed = resumed
         else:
+            session.pending_clarification = None
             message_for_turn = message
             started = perf_counter()
             try:
@@ -157,7 +186,9 @@ class ChatOrchestrator:
                 self._remember(session, message, None)
                 return self._response(
                     session,
-                    [ClarificationBlock(text=text("clarify_change"))],
+                    self._cap_clarifications(
+                        session, [ClarificationBlock(text=text("clarify_change"))]
+                    ),
                 )
             except ProviderBusy:
                 self._remember(session, message, None)
@@ -165,6 +196,12 @@ class ChatOrchestrator:
                     session,
                     [NoticeBlock(code="busy", text=text("busy"))],
                 )
+            except ProviderWarmingUp as exc:
+                logger.info(
+                    "chat_nlu provider=router latency_ms=%d outcome=warming_up",
+                    int((perf_counter() - started) * 1000),
+                )
+                raise ChatServiceWarmingUp from exc
             except ProviderUnavailable as exc:
                 logger.info(
                     "chat_nlu provider=router latency_ms=%d outcome=unavailable",
@@ -180,11 +217,23 @@ class ChatOrchestrator:
             blocks = await self._handle_nlu(db, user_id, session, message_for_turn, parsed)
         self._remember(session, message, parsed)
         self._store_pending(session, message_for_turn, parsed, blocks)
+        blocks = self._cap_clarifications(session, blocks)
         return self._response(session, blocks)
 
     def _resume_pending(self, session: ChatSession, message: str) -> tuple[str, NLUResult] | None:
         pending = session.pending_clarification
         if not pending:
+            return None
+        if pending.get("session_id") not in (None, session.id):
+            session.pending_clarification = None
+            return None
+        expires_at = pending.get("expires_at")
+        if isinstance(expires_at, (int, float)) and self.clock().timestamp() > expires_at:
+            session.pending_clarification = None
+            return None
+        created_turn = pending.get("turn")
+        if isinstance(created_turn, int) and (session.turn_count - created_turn) >= 2:
+            session.pending_clarification = None
             return None
         try:
             parsed = NLUResult.model_validate(pending["nlu"])
@@ -255,8 +304,8 @@ class ChatOrchestrator:
             return f"{original} {message}", parsed
         return None
 
-    @staticmethod
     def _store_pending(
+        self,
         session: ChatSession,
         original_message: str,
         parsed: NLUResult | None,
@@ -278,12 +327,55 @@ class ChatOrchestrator:
         session.pending_clarification = (
             {
                 "kind": kind,
+                "session_id": session.id,
+                "turn": session.turn_count,
+                "expires_at": self.clock().timestamp() + CLARIFICATION_TTL_S,
                 "original_message": original_message,
                 "nlu": parsed.model_dump(mode="json"),
+                "offered_options": clarification.options,
             }
             if kind
             else None
         )
+
+    @staticmethod
+    def _is_offered_scholarship(session: ChatSession, scholarship_id: str | None) -> bool:
+        if not scholarship_id or not session.pending_clarification:
+            return True
+        options = session.pending_clarification.get("offered_options") or []
+        if not options:
+            return True
+        return any(item.get("id") == scholarship_id for item in options)
+
+    @staticmethod
+    def _cap_clarifications(
+        session: ChatSession, blocks: list[ChatBlock]
+    ) -> list[ChatBlock]:
+        has_clarification = any(isinstance(block, ClarificationBlock) for block in blocks)
+        if not has_clarification:
+            session.consecutive_clarifications = 0
+            return blocks
+        session.consecutive_clarifications += 1
+        if session.consecutive_clarifications > MAX_CONSECUTIVE_CLARIFICATIONS:
+            session.pending_clarification = None
+            session.consecutive_clarifications = 0
+            return [TextBlock(text=text("clarify_menu"))]
+        return blocks
+
+    async def _has_pending_proposal(
+        self, db: AsyncSession, user_id: str, session: ChatSession
+    ) -> bool:
+        if not session.last_proposal_id:
+            return False
+        if db is None:
+            return True
+        try:
+            proposal = await get_proposal(
+                db, user_id=user_id, proposal_id=session.last_proposal_id, now=self.clock()
+            )
+            return proposal.status == "pending"
+        except ProfileChangeError:
+            return False
 
     async def _handle_action(
         self, db: AsyncSession, user_id: str, session: ChatSession, action: ChatAction
@@ -526,8 +618,7 @@ class ChatOrchestrator:
         row = await db.scalar(
             select(Scholarship).where(
                 Scholarship.id == action.scholarship_id,
-                Scholarship.is_demo.is_(False),
-                Scholarship.versions.any(ScholarshipVersion.status == VersionStatus.APPROVED.value),
+                *published_scholarship_filter(include_demo=False),
             )
         )
         if row is None:
@@ -635,4 +726,8 @@ class ChatOrchestrator:
 
 
 class ChatServiceUnavailable(RuntimeError):
+    pass
+
+
+class ChatServiceWarmingUp(ChatServiceUnavailable):
     pass

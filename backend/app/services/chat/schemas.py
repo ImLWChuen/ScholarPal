@@ -159,3 +159,10 @@ class ChatMessageResponse(BaseModel):
     session_id: str
     blocks: list[ChatBlock]
     quick_replies: list[dict[str, str]] = Field(default_factory=list)
+
+
+class ChatStatusResponse(BaseModel):
+    enabled: bool
+    assistant_available: bool = False
+    warming_up: bool = False
+    external_llm_allowed: bool = False

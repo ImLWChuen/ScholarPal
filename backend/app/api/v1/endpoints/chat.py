@@ -13,9 +13,15 @@ from app.services.chat.orchestrator import (
     ChatInputError,
     ChatOrchestrator,
     ChatServiceUnavailable,
+    ChatServiceWarmingUp,
 )
 from app.services.chat.renderer import text
-from app.services.chat.schemas import ChatMessageRequest, ChatMessageResponse, NoticeBlock
+from app.services.chat.schemas import (
+    ChatMessageRequest,
+    ChatMessageResponse,
+    ChatStatusResponse,
+    NoticeBlock,
+)
 from app.services.chat.state import (
     ChatRateLimiter,
     ChatSessionBusy,
@@ -45,6 +51,26 @@ def get_state_store() -> ChatStateStore:
 
 def get_rate_limiter() -> ChatRateLimiter:
     return chat_rate_limiter
+
+
+@router.get("/status", response_model=ChatStatusResponse)
+async def get_chat_status(
+    _current_user: User = Depends(require_student),
+    orchestrator: ChatOrchestrator = Depends(get_orchestrator),
+) -> ChatStatusResponse:
+    if not settings.CHAT_ENABLED:
+        return ChatStatusResponse(
+            enabled=False,
+            assistant_available=False,
+            warming_up=False,
+            external_llm_allowed=settings.CHAT_ALLOW_EXTERNAL_LLM,
+        )
+    return ChatStatusResponse(
+        enabled=True,
+        assistant_available=orchestrator.provider_router.is_available(),
+        warming_up=orchestrator.provider_router.is_warming_up,
+        external_llm_allowed=settings.CHAT_ALLOW_EXTERNAL_LLM,
+    )
 
 
 @router.post(
@@ -90,6 +116,11 @@ async def post_message(
             ),
             timeout=settings.CHAT_REQUEST_TIMEOUT_S,
         )
+    except ChatServiceWarmingUp as exc:
+        raise HTTPException(
+            status_code=503,
+            detail={"code": "assistant_warming_up", "message": text("assistant_warming_up")},
+        ) from exc
     except ChatServiceUnavailable as exc:
         raise HTTPException(
             status_code=503,

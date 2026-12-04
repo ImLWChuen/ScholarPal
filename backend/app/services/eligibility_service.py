@@ -25,7 +25,12 @@ from app.domain.eligibility_impact.schemas import (
 )
 from app.domain.eligibility_impact.whatif import apply_overrides
 from app.domain.profile_preparation.models import StudentProfile
-from app.domain.scholarship_discovery.models import Scholarship, ScholarshipVersion, VersionStatus
+from app.domain.scholarship_discovery.models import (
+    Scholarship,
+    ScholarshipVersion,
+    VersionStatus,
+    published_scholarship_filter,
+)
 from app.domain.shared_enums import OverallEligibility, UnresolvedReason
 
 EligibilityScope = Literal["saved", "all"]
@@ -369,13 +374,7 @@ async def _resolve_scope_ids(
     else:
         stmt = (
             select(Scholarship.id)
-            .join(ScholarshipVersion, ScholarshipVersion.scholarship_id == Scholarship.id)
-            .where(
-                Scholarship.status != "demo",
-                ScholarshipVersion.status == VersionStatus.APPROVED.value,
-                *([] if include_demo else [Scholarship.is_demo.is_(False)]),
-            )
-            .distinct()
+            .where(*published_scholarship_filter(include_demo=include_demo))
             .order_by(Scholarship.id)
             .limit(limit + 1)
         )

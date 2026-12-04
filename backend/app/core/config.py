@@ -106,11 +106,12 @@ class Settings(BaseSettings):
     CHAT_PROVIDER_ORDER: str = "ollama,gemini"
     OLLAMA_BASE_URL: str = "http://host.docker.internal:11434"
     OLLAMA_MODEL: str = "qwen2.5:3b-instruct"
+    OLLAMA_KEEP_ALIVE: str = "30m"
     GEMINI_API_KEY: str | None = None
     GEMINI_MODEL: str = "gemini-2.5-flash"
     CHAT_ALLOW_EXTERNAL_LLM: bool = False
     CHAT_MAX_MESSAGE_CHARS: int = Field(default=500, ge=1, le=5000)
-    CHAT_HISTORY_TURNS: int = Field(default=6, ge=0, le=20)
+    CHAT_HISTORY_TURNS: int = Field(default=3, ge=0, le=20)
     CHAT_RATE_PER_MIN: int = Field(default=10, ge=1)
     CHAT_RATE_PER_DAY: int = Field(default=200, ge=1)
     CHAT_LLM_TIMEOUT_S: float = Field(default=15.0, gt=0)

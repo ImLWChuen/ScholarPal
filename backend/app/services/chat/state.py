@@ -28,6 +28,7 @@ class ChatSession:
     last_intent: str | None = None
     last_slots: dict[str, str | None] = field(default_factory=dict)
     pending_clarification: dict[str, Any] | None = None
+    consecutive_clarifications: int = 0
     last_proposal_id: str | None = None
     turn_count: int = 0
     turn_limit_reset_notice: bool = False

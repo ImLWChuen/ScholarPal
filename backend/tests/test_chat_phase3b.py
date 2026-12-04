@@ -1,0 +1,349 @@
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import httpx
+import pytest
+import yaml
+from sqlalchemy import func, select
+
+from app.clients.chat_llm.base import ProviderTimeout, ProviderWarmingUp
+from app.clients.chat_llm.gemini import GeminiProvider
+from app.clients.chat_llm.ollama import OllamaProvider
+from app.clients.chat_llm.router import FakeProvider, ProviderRouter
+from app.core.config import settings
+from app.core.fixtures import FIXTURE_REQUIREMENTS, FIXTURE_SCHOLARSHIP_VERSIONS, FIXTURE_SCHOLARSHIPS
+from app.domain.eligibility_impact.models import ProfileChangeProposal
+from app.domain.scholarship_discovery.models import Scholarship, published_scholarship_filter
+from app.services.chat.nlu import apply_mode_cues, parse_fast
+from app.services.chat.orchestrator import ChatOrchestrator
+from app.services.chat.renderer import text
+from app.services.chat.schemas import (
+    ChatCheckAction,
+    ClarificationBlock,
+    Intent,
+    NLUResult,
+    SlotChange,
+)
+from app.services.chat.state import ChatSession, ChatStateStore
+from tests.test_eligibility_impact import JPA_ID, _seed_sample_database
+
+
+def test_mode_cues_override_model_output() -> None:
+    model_said_actual = NLUResult(
+        intent=Intent.PROPOSE_CHANGE,
+        mode="actual",
+        changes=[SlotChange(attribute="cgpa", raw_value="3.9")],
+        confidence=0.95,
+    )
+    forced_hypothetical = apply_mode_cues("Kalau CGPA saya 3.9?", model_said_actual)
+    assert forced_hypothetical.intent == Intent.WHAT_IF
+    assert forced_hypothetical.mode == "hypothetical"
+
+    model_said_whatif = NLUResult(
+        intent=Intent.WHAT_IF,
+        mode="hypothetical",
+        changes=[SlotChange(attribute="cgpa", raw_value="3.9")],
+        confidence=0.95,
+    )
+    allowed_actual = apply_mode_cues("My CGPA is now 3.9, update it", model_said_whatif)
+    assert allowed_actual.mode == "actual"
+
+    ambiguous = apply_mode_cues("CGPA 3.9", model_said_actual)
+    assert ambiguous.mode == "unclear"
+
+
+def test_parse_fast_conformance_over_labelled_corpus() -> None:
+    path = Path(__file__).parent / "fixtures" / "nlu_cases.yaml"
+    cases = yaml.safe_load(path.read_text(encoding="utf-8"))
+    for case in cases:
+        result = parse_fast(case["message"])
+        if result is not None:
+            assert result.intent.value == case["intent"]
+            assert result.intent != Intent.PROPOSE_CHANGE
+
+
+@pytest.mark.asyncio
+async def test_ollama_sends_keep_alive_and_warmup_excludes_circuit_breaker() -> None:
+    captured: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(
+            200,
+            json={
+                "message": {
+                    "content": json.dumps(
+                        {
+                            "intent": "help",
+                            "mode": "unclear",
+                            "scholarship_mentions": [],
+                            "scope": None,
+                            "changes": [],
+                            "language": "en",
+                            "confidence": 0.9,
+                        }
+                    )
+                }
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport) as client:
+        provider = OllamaProvider(base_url="http://localhost:11434", keep_alive="30m", client=client)
+        await provider.parse([{"role": "user", "content": "help"}], NLUResult)
+    assert captured[0]["keep_alive"] == "30m"
+
+    class TimeoutOllama(FakeProvider):
+        name = "ollama"
+
+        async def parse(self, messages, schema):
+            raise ProviderTimeout("slow")
+
+    router = ProviderRouter([TimeoutOllama()])
+    router._warming_up = True
+    with pytest.raises(ProviderWarmingUp):
+        await router.parse([{"role": "user", "content": "help"}], NLUResult)
+    assert router._failures.get("ollama", 0) == 0
+
+
+@pytest.mark.asyncio
+async def test_chat_status_endpoint_and_warming_up_503(
+    async_client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "CHAT_ENABLED", False)
+    off = await async_client.get("/api/v1/chat/status")
+    assert off.status_code == 200
+    assert off.json()["enabled"] is False
+
+    monkeypatch.setattr(settings, "CHAT_ENABLED", True)
+    router = ProviderRouter([FakeProvider([])])
+    router._warming_up = True
+    orchestrator = ChatOrchestrator(router, ChatStateStore())
+    from app.api.v1.endpoints import chat as chat_ep
+
+    monkeypatch.setattr(chat_ep, "chat_orchestrator", orchestrator)
+    on = await async_client.get("/api/v1/chat/status")
+    assert on.status_code == 200
+    assert on.json()["enabled"] is True
+    assert on.json()["warming_up"] is True
+
+    resp = await async_client.post("/api/v1/chat/messages", json={"message": "Tell me more"})
+    assert resp.status_code == 503
+    assert resp.json()["detail"]["code"] == "assistant_warming_up"
+
+
+@pytest.mark.asyncio
+async def test_published_scholarship_filter_excludes_demo_and_includes_open_samples(
+    async_db,
+) -> None:
+    async with async_db() as db:
+        await _seed_sample_database(db)
+        rows = list(
+            (await db.scalars(select(Scholarship).where(*published_scholarship_filter()))).all()
+        )
+        ids = {row.id for row in rows}
+        assert "sch-khazanah-global-2026" in ids
+        assert JPA_ID in ids
+
+        jpa = await db.get(Scholarship, JPA_ID)
+        assert jpa is not None
+        jpa.is_demo = True
+        await db.commit()
+        rows_after = list(
+            (await db.scalars(select(Scholarship).where(*published_scholarship_filter()))).all()
+        )
+        assert JPA_ID not in {row.id for row in rows_after}
+
+
+@pytest.mark.asyncio
+async def test_pending_clarification_edge_cases_and_yes_only_guard(async_db) -> None:
+    now = [datetime(2026, 12, 5, 10, 0, tzinfo=UTC)]
+    store = ChatStateStore()
+    orchestrator = ChatOrchestrator(
+        ProviderRouter([FakeProvider([])]), store, clock=lambda: now[0]
+    )
+    session_a = await store.get_or_create("u1", None)
+    session_b = await store.get_or_create("u2", None)
+
+    nlu_mode = NLUResult(
+        intent=Intent.WHAT_IF,
+        mode="unclear",
+        changes=[SlotChange(attribute="cgpa", raw_value="3.9")],
+        confidence=0.9,
+    )
+    orchestrator._store_pending(
+        session_a,
+        "Change my CGPA to 3.9",
+        nlu_mode,
+        [ClarificationBlock(text=text("clarify_mode"))],
+    )
+    # Cross-session isolation
+    assert orchestrator._resume_pending(session_b, "hypothetical") is None
+
+    # Turn expiry (2 further turns)
+    session_a.turn_count += 2
+    assert orchestrator._resume_pending(session_a, "hypothetical") is None
+
+    # TTL expiry
+    session_a.turn_count = 0
+    orchestrator._store_pending(
+        session_a,
+        "Change my CGPA to 3.9",
+        nlu_mode,
+        [ClarificationBlock(text=text("clarify_mode"))],
+    )
+    now[0] += timedelta(minutes=20)
+    assert orchestrator._resume_pending(session_a, "hypothetical") is None
+
+    # Yearly income follow-up still does not resume income_period
+    nlu_income = NLUResult(
+        intent=Intent.PROPOSE_CHANGE,
+        mode="actual",
+        changes=[SlotChange(attribute="household_income", raw_value="RM 54,000")],
+        confidence=0.9,
+    )
+    orchestrator._store_pending(
+        session_a,
+        "My income is RM 54,000",
+        nlu_income,
+        [ClarificationBlock(text=text("clarify_income_period"))],
+    )
+    assert orchestrator._resume_pending(session_a, "RM 54,000 per year") is None
+
+    # Unoffered scholarship chip re-asks
+    orchestrator._store_pending(
+        session_a,
+        "Am I eligible?",
+        NLUResult(intent=Intent.CHECK_ELIGIBILITY, scope="named", confidence=0.9),
+        [
+            ClarificationBlock(
+                text=text("clarify_scholarship"),
+                options=[{"id": JPA_ID, "label": "JPA PPN"}],
+            )
+        ],
+    )
+    async with async_db() as db:
+        reask = await orchestrator.handle(
+            db,
+            user_id="u1",
+            session=session_a,
+            message="Choose",
+            action=ChatCheckAction(kind="choose_scholarship", scholarship_id="sch-not-offered"),
+        )
+        assert reask.blocks[0].type == "clarification"
+
+    # Max 2 consecutive clarifications -> menu
+    session_a.consecutive_clarifications = 2
+    capped = orchestrator._cap_clarifications(
+        session_a, [ClarificationBlock(text=text("clarify_change"))]
+    )
+    assert capped[0].type == "text"
+    assert capped[0].text == text("clarify_menu")
+
+    # Extended YES_ONLY only applies while a proposal is pending
+    async with async_db() as db:
+        await _seed_sample_database(db)
+        pending_count_before = await db.scalar(
+            select(func.count()).select_from(ProfileChangeProposal)
+        )
+        session_a.last_proposal_id = "nonexistent-proposal"
+        no_pending = ChatOrchestrator(
+            ProviderRouter(
+                [
+                    FakeProvider(
+                        [NLUResult(intent=Intent.HELP, mode="unclear", confidence=0.9)]
+                    )
+                ]
+            ),
+            store,
+        )
+        resp_no_pending = await no_pending.handle(
+            db, user_id="u1", session=session_a, message="setuju", action=None
+        )
+        assert resp_no_pending.blocks[0].type == "text"
+
+        session_a.last_proposal_id = "pending-in-memory-unit"
+        resp_pending = await orchestrator.handle(
+            None, user_id="u1", session=session_a, message="betul", action=None
+        )
+        assert resp_pending.blocks[0].type == "notice"
+        assert resp_pending.blocks[0].code == "confirm_button_required"
+        assert (
+            await db.scalar(select(func.count()).select_from(ProfileChangeProposal))
+            == pending_count_before
+        )
+
+
+def test_demo_income_tested_fixture_present() -> None:
+    sch = next((s for s in FIXTURE_SCHOLARSHIPS if s["id"] == "sch-demo-income-tested"), None)
+    assert sch is not None
+    assert sch["is_demo"] is True
+    assert sch["title"] == "[DEMO] Income-tested scholarship"
+    ver = next(
+        (v for v in FIXTURE_SCHOLARSHIP_VERSIONS if v["id"] == "ver-demo-income-tested-v1"), None
+    )
+    assert ver is not None
+    reqs = [r for r in FIXTURE_REQUIREMENTS if r["scholarship_version_id"] == ver["id"]]
+    assert any(r["type"] == "household_income" and r["operator"] == "lt" and r["value"] == 5860 for r in reqs)
+
+
+@pytest.mark.asyncio
+async def test_gemini_provider_recorded_request_contract(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "CHAT_ALLOW_EXTERNAL_LLM", True)
+    recorded: list[tuple[str, dict[str, str], dict[str, object]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        recorded.append(
+            (
+                str(request.url),
+                dict(request.headers),
+                json.loads(request.content.decode("utf-8")),
+            )
+        )
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "text": json.dumps(
+                                        {
+                                            "intent": "help",
+                                            "mode": "unclear",
+                                            "scholarship_mentions": [],
+                                            "scope": None,
+                                            "changes": [],
+                                            "language": "en",
+                                            "confidence": 0.95,
+                                        }
+                                    )
+                                }
+                            ]
+                        }
+                    }
+                ]
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport) as client:
+        provider = GeminiProvider(api_key="test-gemini-key", model="gemini-2.5-flash", client=client)
+        result = await provider.parse(
+            [
+                {"role": "system", "content": "Classify intent"},
+                {"role": "user", "content": "help"},
+            ],
+            NLUResult,
+        )
+    assert result.intent == Intent.HELP
+    url, headers, body = recorded[0]
+    assert "gemini-2.5-flash:generateContent" in url
+    assert headers.get("x-goog-api-key") == "test-gemini-key"
+    gen_cfg = body["generationConfig"]
+    assert gen_cfg["responseMimeType"] == "application/json"
+    assert "responseJsonSchema" in gen_cfg

@@ -9,7 +9,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import BACKEND_DIR
-from app.domain.scholarship_discovery.models import Scholarship, ScholarshipVersion, VersionStatus
+from app.domain.scholarship_discovery.models import (
+    Scholarship,
+    published_scholarship_filter,
+)
 
 ALIAS_PATH = BACKEND_DIR / "app" / "knowledge" / "aliases.yaml"
 
@@ -32,13 +35,7 @@ async def resolve_scholarship(db: AsyncSession, mentions: list[str]) -> Scholars
         (
             await db.scalars(
                 select(Scholarship)
-                .where(
-                    Scholarship.is_demo.is_(False),
-                    Scholarship.status != "demo",
-                    Scholarship.versions.any(
-                        ScholarshipVersion.status == VersionStatus.APPROVED.value
-                    ),
-                )
+                .where(*published_scholarship_filter(include_demo=False))
                 .order_by(Scholarship.id)
                 .limit(100)
             )
