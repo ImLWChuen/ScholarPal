@@ -23,10 +23,16 @@ ScholarPal/
 │   │   │   ├── scholarship_discovery/
 │   │   │   ├── extraction_review/
 │   │   │   ├── eligibility_impact/
+│   │   │   │   ├── engine.py       # Pure, deterministic requirement evaluation
+│   │   │   │   ├── registry.py     # Profile fields and safe comparison vocabularies
+│   │   │   │   ├── schemas.py      # Evaluation and what-if API contracts
+│   │   │   │   ├── whatif.py       # Non-persistent profile override application
+│   │   │   │   └── income_bands.py # Versioned DOSM reference data (not used by engine)
 │   │   │   ├── applications_interviews/
 │   │   │   └── comparison/
 │   │   ├── repositories/     # Generic async database repository patterns
 │   │   ├── services/         # Application service layer
+│   │   │   └── eligibility_service.py # Batched eligibility and what-if orchestration
 │   │   ├── clients/          # External AI clients (LLM extraction & Jev evidence check)
 │   │   └── jobs/             # Scheduled background jobs & runner daemon
 │   │       ├── runner.py     # Scheduler container loop with healthcheck heartbeat

@@ -10,6 +10,15 @@
 // ===========================================================================
 
 /**
+ * Allowed administrator review actions on a candidate scholarship version.
+ */
+export enum AdminReviewDecision {
+  APPROVE = "approve",
+  REJECT = "reject",
+  DEFER = "defer",
+}
+
+/**
  * Student application pipeline stages.
  * Rule 7: Student submits on provider portals; ScholarPal never auto-submits.
  */
@@ -53,6 +62,19 @@ export enum OverallEligibility {
 }
 
 /**
+ * Allowed deterministic requirement comparison operators.
+ */
+export enum RequirementOperator {
+  EQ = "eq",
+  GTE = "gte",
+  LTE = "lte",
+  LT = "lt",
+  GT = "gt",
+  IN = "in",
+  CONTAINS = "contains",
+}
+
+/**
  * Outcome for an individual requirement evaluation.
  * Rule 2: Derived strictly from deterministic rules; never an LLM.
  */
@@ -60,6 +82,26 @@ export enum RequirementOutcome {
   SATISFIED = "satisfied",
   UNMET = "unmet",
   UNRESOLVED = "unresolved",
+}
+
+/**
+ * Supported requirement dimensions aligned with deterministic eligibility rules.
+ */
+export enum RequirementType {
+  ACADEMIC_CGPA = "academic_cgpa",
+  ACADEMIC_SPM = "academic_spm",
+  ACADEMIC_CGPA_OR_SPM = "academic_cgpa_or_spm",
+  HOUSEHOLD_INCOME = "household_income",
+  HOUSEHOLD_INCOME_MAX = "household_income_max",
+  NATIONALITY = "nationality",
+  STUDY_LEVEL = "study_level",
+  STATE_OF_ORIGIN = "state_of_origin",
+  FIELD_OF_STUDY = "field_of_study",
+  STEM_FIELD = "stem_field",
+  AGE_MAX = "age_max",
+  WORK_EXPERIENCE_YEARS = "work_experience_years",
+  LEADERSHIP_ASSESSMENT = "leadership_assessment",
+  SUBJECTIVE_REQUIREMENT = "subjective_requirement",
 }
 
 /**
@@ -97,6 +139,18 @@ export enum StudyLevel {
 }
 
 /**
+ * Machine-readable reason for a requirement that cannot be decided safely.
+ */
+export enum UnresolvedReason {
+  MISSING_STUDENT_DATA = "missing_student_data",
+  SUBJECTIVE = "subjective",
+  UNSUPPORTED_REQUIREMENT = "unsupported_requirement",
+  MALFORMED_REQUIREMENT = "malformed_requirement",
+  NOT_COMPARABLE = "not_comparable",
+  NO_REQUIREMENTS = "no_requirements",
+}
+
+/**
  * User access control roles.
  */
 export enum UserRole {
@@ -119,6 +173,108 @@ export enum VersionStatus {
 // DOMAIN SCHEMAS & API OBJECTS
 // ===========================================================================
 
+/**
+ * Immutable audit trail entry associated with a reviewed scholarship version.
+ */
+export interface AdminReviewAuditEntry {
+  id: string;
+  actor_id?: string | null;
+  action: string;
+  entity_type: string;
+  entity_id: string;
+  changes?: Record<string, any> | null;
+  ip_address?: string | null;
+  timestamp: string;
+}
+
+/**
+ * Request payload for POST /api/v1/admin/reviews/{version_id}/decision.
+ */
+export interface AdminReviewDecisionRequest {
+  decision: AdminReviewDecision;
+  notes?: string | null;
+  expected_status?: VersionStatus | null;
+}
+
+/**
+ * Result returned after recording an auditable administrator review decision.
+ */
+export interface AdminReviewDecisionResponse {
+  version_id: string;
+  scholarship_id: string;
+  previous_status: VersionStatus;
+  review_status: VersionStatus;
+  decision: AdminReviewDecision;
+  approved_by?: string | null;
+  approved_at?: string | null;
+  audit_log_id: string;
+  decided_at: string;
+  notes?: string | null;
+}
+
+/**
+ * Detailed version, source snapshot, child criteria, and evidence payload.
+ */
+export interface AdminReviewDetail {
+  id: string;
+  version_id?: string | null;
+  clarification_id?: string | null;
+  scholarship_id: string;
+  retrieval_id?: string | null;
+  version_number?: number | null;
+  title: string;
+  provider: string;
+  application_cycle?: string | null;
+  official_portal_url: string;
+  deadline?: string | null;
+  review_status: VersionStatus | string;
+  freshness: FreshnessStatus | string;
+  retrieved_at?: string | null;
+  retrieval_status?: RetrievalStatus | string | null;
+  evidence_check_count?: number;
+  latest_jev_verdict?: EvidenceLabel | null;
+  approved_by?: string | null;
+  approved_at?: string | null;
+  created_at: string;
+  description?: string | null;
+  coverage_details?: Record<string, any> | null;
+  raw_extracted_data?: Record<string, any> | null;
+  retrieval_error?: string | null;
+  content_hash?: string | null;
+  cleaned_snapshot?: string | null;
+  requirements?: RequirementRead[];
+  required_documents?: RequiredDocumentRead[];
+  evidence_checks?: EvidenceCheckRead[];
+  clarification_notes?: string[];
+  audit_history?: AdminReviewAuditEntry[];
+}
+
+/**
+ * Queue summary item returned by GET /api/v1/admin/reviews.
+ */
+export interface AdminReviewQueueItem {
+  id: string;
+  version_id?: string | null;
+  clarification_id?: string | null;
+  scholarship_id: string;
+  retrieval_id?: string | null;
+  version_number?: number | null;
+  title: string;
+  provider: string;
+  application_cycle?: string | null;
+  official_portal_url: string;
+  deadline?: string | null;
+  review_status: VersionStatus | string;
+  freshness: FreshnessStatus | string;
+  retrieved_at?: string | null;
+  retrieval_status?: RetrievalStatus | string | null;
+  evidence_check_count?: number;
+  latest_jev_verdict?: EvidenceLabel | null;
+  approved_by?: string | null;
+  approved_at?: string | null;
+  created_at: string;
+}
+
 export interface ApplicationBase {
   student_id: string;
   scholarship_id: string;
@@ -127,6 +283,15 @@ export interface ApplicationBase {
   submission_reference?: string | null;
   portal_submission_reference?: string | null;
   notes?: string | null;
+}
+
+/**
+ * Checklist items and computed document readiness for a saved application.
+ */
+export interface ApplicationChecklistRead {
+  application_id: string;
+  readiness: DocumentReadinessRead;
+  items: DocumentChecklistItemRead[];
 }
 
 export interface ApplicationCreate {
@@ -234,7 +399,6 @@ export interface AwardOfferBase {
   bond_duration_years?: number | null;
   decision?: string;
   decision_deadline?: string | null;
-  terms_summary?: string | null;
 }
 
 export interface AwardOfferCreate {
@@ -244,7 +408,6 @@ export interface AwardOfferCreate {
   bond_duration_years?: number | null;
   decision?: string;
   decision_deadline?: string | null;
-  terms_summary?: string | null;
   id?: string | null;
 }
 
@@ -255,7 +418,6 @@ export interface AwardOfferRead {
   bond_duration_years?: number | null;
   decision?: string;
   decision_deadline?: string | null;
-  terms_summary?: string | null;
   id: string;
   received_at: string;
   decided_at?: string | null;
@@ -268,7 +430,6 @@ export interface AwardOfferUpdate {
   bond_duration_years?: number | null;
   decision?: string | null;
   decision_deadline?: string | null;
-  terms_summary?: string | null;
 }
 
 export interface ComparisonSetBase {
@@ -303,7 +464,7 @@ export interface DocumentChecklistItemBase {
   required_document_id: string;
   file_path?: string | null;
   file_name?: string | null;
-  is_verified?: boolean;
+  is_ready?: boolean;
   notes?: string | null;
 }
 
@@ -312,9 +473,21 @@ export interface DocumentChecklistItemCreate {
   required_document_id: string;
   file_path?: string | null;
   file_name?: string | null;
-  is_verified?: boolean;
+  is_ready?: boolean;
   notes?: string | null;
   id?: string | null;
+}
+
+/**
+ * Request schema for creating a checklist item under an application.
+ */
+export interface DocumentChecklistItemCreateRequest {
+  id?: string | null;
+  required_document_id: string;
+  file_path?: string | null;
+  file_name?: string | null;
+  is_ready?: boolean;
+  notes?: string | null;
 }
 
 export interface DocumentChecklistItemRead {
@@ -322,7 +495,7 @@ export interface DocumentChecklistItemRead {
   required_document_id: string;
   file_path?: string | null;
   file_name?: string | null;
-  is_verified?: boolean;
+  is_ready?: boolean;
   notes?: string | null;
   id: string;
   uploaded_at?: string | null;
@@ -332,15 +505,31 @@ export interface DocumentChecklistItemRead {
 export interface DocumentChecklistItemUpdate {
   file_path?: string | null;
   file_name?: string | null;
-  is_verified?: boolean | null;
+  is_ready?: boolean | null;
   uploaded_at?: string | null;
   notes?: string | null;
 }
 
+/**
+ * Document readiness calculation result for an application.
+ */
+export interface DocumentReadinessRead {
+  ready_count: number;
+  total_required: number | null;
+  readiness_percentage: number | null;
+  status: string;
+  display: string;
+}
+
+export interface EligibilityEvaluationBatch {
+  scope: "saved" | "all";
+  items: EligibilityEvaluationResult[];
+  evaluated_count: number;
+  truncated: boolean;
+}
+
 export interface EligibilityEvaluationRequest {
   scholarship_id: string;
-  student_id?: string | null;
-  simulation_profile?: Record<string, any> | null;
 }
 
 export interface EligibilityEvaluationResult {
@@ -350,6 +539,23 @@ export interface EligibilityEvaluationResult {
   evaluations: RequirementEvaluation[];
   is_simulation?: boolean;
   evaluated_at?: string | null;
+  scholarship_title?: string | null;
+  version_id?: string | null;
+  freshness?: string | null;
+  scholarship_status?: string | null;
+  last_verified_at?: string | null;
+  deadline?: string | null;
+  overall_reason?: string | null;
+  overall_reason_code?: UnresolvedReason | null;
+}
+
+export interface EligibilityImpactItem {
+  scholarship_id: string;
+  scholarship_title?: string | null;
+  before: EligibilityEvaluationResult;
+  after: EligibilityEvaluationResult;
+  changed_requirements?: RequirementImpactChange[];
+  changed: boolean;
 }
 
 export interface EligibilityRuleBase {
@@ -383,6 +589,34 @@ export interface EligibilityRuleUpdate {
   rule_type?: string | null;
   rule_parameters?: Record<string, any> | null;
   is_mandatory?: boolean | null;
+}
+
+export interface EligibilityUnchangedItem {
+  scholarship_id: string;
+  scholarship_title?: string | null;
+  overall_result: OverallEligibility;
+  version_id?: string | null;
+  freshness?: string | null;
+  scholarship_status?: string | null;
+  deadline?: string | null;
+}
+
+export interface EligibilityWhatIfRequest {
+  scope?: "named" | "saved" | "all";
+  scholarship_ids?: string[];
+  overrides: SimulationOverrides;
+}
+
+export interface EligibilityWhatIfResponse {
+  scope: "named" | "saved" | "all";
+  items: EligibilityImpactItem[];
+  unchanged?: EligibilityUnchangedItem[];
+  evaluated_count: number;
+  changed_count: number;
+  unchanged_count: number;
+  unchanged_truncated?: boolean;
+  evaluated_at: string;
+  truncated: boolean;
 }
 
 export interface EvidenceCheckBase {
@@ -433,6 +667,51 @@ export interface EvidenceCheckUpdate {
   admin_notes?: string | null;
 }
 
+/**
+ * Source requirement wording preserved for admin review when no clear threshold exists.
+ */
+export interface ExtractedAmbiguousCondition {
+  source_excerpt: string;
+  reason: string;
+  suggested_type?: string | null;
+}
+
+/**
+ * Structured funding and tenure coverage extracted from source text.
+ */
+export interface ExtractedCoverageDetails {
+  summary?: string | null;
+  tuition?: string | null;
+  monthly_allowance?: number | null;
+  monthly_stipend?: number | null;
+  currency?: string | null;
+  bond_years?: number | null;
+  notes?: string | null;
+}
+
+/**
+ * Required application document extracted from cleaned source text.
+ */
+export interface ExtractedRequiredDocument {
+  name: string;
+  description?: string | null;
+  is_mandatory?: boolean;
+  format_instructions?: string | null;
+  source_excerpt?: string | null;
+}
+
+/**
+ * Deterministic or subjective eligibility condition extracted for review.
+ */
+export interface ExtractedRequirement {
+  type: RequirementType;
+  operator: RequirementOperator;
+  value: any;
+  is_mandatory?: boolean;
+  is_subjective?: boolean;
+  source_excerpt?: string | null;
+}
+
 export interface ExtractionReviewBase {
   scholarship_id: string;
   source_url: string;
@@ -481,13 +760,21 @@ export interface ExtractionReviewUpdate {
   reviewed_by?: string | null;
 }
 
+export interface ForgotPasswordRequest {
+  /** Account email address */
+  email: string;
+}
+
+export interface HTTPValidationError {
+  detail?: ValidationError[];
+}
+
 export interface InterviewBase {
   application_id: string;
   scheduled_at: string;
   location_or_link?: string | null;
   round_name?: string;
   status?: string;
-  prep_notes?: string | null;
   feedback?: string | null;
 }
 
@@ -497,7 +784,6 @@ export interface InterviewCreate {
   location_or_link?: string | null;
   round_name?: string;
   status?: string;
-  prep_notes?: string | null;
   feedback?: string | null;
   id?: string | null;
 }
@@ -508,7 +794,6 @@ export interface InterviewRead {
   location_or_link?: string | null;
   round_name?: string;
   status?: string;
-  prep_notes?: string | null;
   feedback?: string | null;
   id: string;
   created_at: string;
@@ -519,8 +804,19 @@ export interface InterviewUpdate {
   location_or_link?: string | null;
   round_name?: string | null;
   status?: string | null;
-  prep_notes?: string | null;
   feedback?: string | null;
+}
+
+export interface LoginRequest {
+  /** User email address */
+  email: string;
+  /** User password */
+  password: string;
+}
+
+export interface MessageResponse {
+  /** Response message */
+  message: string;
 }
 
 export interface NotificationBase {
@@ -552,6 +848,42 @@ export interface NotificationRead {
 
 export interface NotificationUpdate {
   is_read?: boolean | null;
+}
+
+export interface OAuthCompleteRegistrationRequest {
+  /** Signed pending OAuth signup token */
+  signup_token: string;
+  /** Student full name */
+  full_name?: string | null;
+  /** Explicit acceptance of ScholarPal Terms of Service */
+  accept_terms: boolean;
+}
+
+export interface OAuthLinkRequest {
+  /** Signed pending OAuth link token */
+  link_token: string;
+  /** Existing account password to prove ownership */
+  password: string;
+}
+
+export interface RefreshTokenResponse {
+  /** Newly issued short-lived JWT access token */
+  access_token: string;
+  /** Token type */
+  token_type?: string;
+  /** Token expiry in seconds */
+  expires_in: number;
+}
+
+export interface RegisterRequest {
+  /** Unique email address */
+  email: string;
+  /** User password */
+  password: string;
+  /** Full name */
+  full_name: string;
+  /** Explicit acceptance of ScholarPal Terms of Service */
+  accept_terms: boolean;
 }
 
 export interface ReminderBase {
@@ -626,7 +958,7 @@ export interface RequirementBase {
   scholarship_version_id: string;
   /** Requirement dimension e.g. academic_cgpa, nationality, study_level */
   type: string;
-  /** Comparison operator: eq, gte, lte, in, contains */
+  /** Comparison operator: eq, gte, lte, lt, gt, in, contains */
   operator: string;
   /** Target threshold or qualifying criterion */
   value: any;
@@ -639,7 +971,7 @@ export interface RequirementCreate {
   scholarship_version_id: string;
   /** Requirement dimension e.g. academic_cgpa, nationality, study_level */
   type: string;
-  /** Comparison operator: eq, gte, lte, in, contains */
+  /** Comparison operator: eq, gte, lte, lt, gt, in, contains */
   operator: string;
   /** Target threshold or qualifying criterion */
   value: any;
@@ -655,13 +987,28 @@ export interface RequirementEvaluation {
   is_mandatory?: boolean;
   state: RequirementOutcome;
   reason: string;
+  reason_code?: UnresolvedReason | null;
+  operator?: string | null;
+  required_value?: any;
+  student_value?: any;
+  unit?: string | null;
+  source_excerpt?: string | null;
+  is_subjective?: boolean;
+}
+
+export interface RequirementImpactChange {
+  requirement_id: string;
+  state_before?: RequirementOutcome | null;
+  state_after?: RequirementOutcome | null;
+  student_value_before?: any;
+  student_value_after?: any;
 }
 
 export interface RequirementRead {
   scholarship_version_id: string;
   /** Requirement dimension e.g. academic_cgpa, nationality, study_level */
   type: string;
-  /** Comparison operator: eq, gte, lte, in, contains */
+  /** Comparison operator: eq, gte, lte, lt, gt, in, contains */
   operator: string;
   /** Target threshold or qualifying criterion */
   value: any;
@@ -681,6 +1028,13 @@ export interface RequirementUpdate {
   is_subjective?: boolean | null;
 }
 
+export interface ResetPasswordRequest {
+  /** Password reset token */
+  token: string;
+  /** New account password */
+  new_password: string;
+}
+
 export interface RetrievalBase {
   source_id: string;
   url: string;
@@ -688,6 +1042,7 @@ export interface RetrievalBase {
   http_status_code?: number | null;
   error?: string | null;
   content_hash?: string | null;
+  cleaned_snapshot?: string | null;
 }
 
 export interface RetrievalCreate {
@@ -697,7 +1052,23 @@ export interface RetrievalCreate {
   http_status_code?: number | null;
   error?: string | null;
   content_hash?: string | null;
+  cleaned_snapshot?: string | null;
   id?: string | null;
+}
+
+export interface RetrievalIngestRequest {
+  source_id: string;
+  url: string;
+  status?: RetrievalStatus;
+  http_status_code?: number | null;
+  error?: string | null;
+  content_hash?: string | null;
+  cleaned_snapshot?: string | null;
+  retrieved_at?: string | null;
+  idempotency_key?: string | null;
+  title?: string | null;
+  programme_key?: string | null;
+  application_cycle?: string | null;
 }
 
 export interface RetrievalProcessingClaimBase {
@@ -729,6 +1100,7 @@ export interface RetrievalRead {
   http_status_code?: number | null;
   error?: string | null;
   content_hash?: string | null;
+  cleaned_snapshot?: string | null;
   id: string;
   retrieved_at: string;
 }
@@ -736,6 +1108,7 @@ export interface RetrievalRead {
 export interface ScholarshipBase {
   title: string;
   provider: string;
+  programme_key?: string | null;
   official_portal_url: string;
   deadline?: string | null;
   status?: ScholarshipStatus;
@@ -756,6 +1129,7 @@ export interface ScholarshipComparisonItem {
 export interface ScholarshipCreate {
   title: string;
   provider: string;
+  programme_key?: string | null;
   official_portal_url: string;
   deadline?: string | null;
   status?: ScholarshipStatus;
@@ -778,6 +1152,7 @@ export interface ScholarshipFilter {
 export interface ScholarshipRead {
   title: string;
   provider: string;
+  programme_key?: string | null;
   official_portal_url: string;
   deadline?: string | null;
   status?: ScholarshipStatus;
@@ -792,6 +1167,7 @@ export interface ScholarshipRead {
 export interface ScholarshipUpdate {
   title?: string | null;
   provider?: string | null;
+  programme_key?: string | null;
   official_portal_url?: string | null;
   deadline?: string | null;
   status?: ScholarshipStatus | null;
@@ -853,6 +1229,17 @@ export interface ScholarshipVersionUpdate {
   approved_at?: string | null;
 }
 
+/**
+ * Typed allow-list for hypothetical profile values; explicit null means unknown.
+ */
+export interface SimulationOverrides {
+  cgpa?: number | null;
+  household_income?: number | null;
+  intended_field?: string | null;
+  field_of_study?: string | null;
+  study_level?: string | null;
+}
+
 export interface SourceBase {
   name: string;
   base_url: string;
@@ -888,6 +1275,22 @@ export interface SourceUpdate {
   config?: Record<string, any> | null;
   schedule?: string | null;
   is_active?: boolean | null;
+}
+
+/**
+ * Validated structured scholarship extraction emitted by LLMClient.
+ */
+export interface StructuredScholarshipExtraction {
+  title: string;
+  provider: string;
+  programme_key?: string | null;
+  application_cycle?: string | null;
+  deadline?: string | null;
+  description?: string | null;
+  coverage?: ExtractedCoverageDetails | null;
+  requirements?: ExtractedRequirement[];
+  ambiguous_conditions?: ExtractedAmbiguousCondition[];
+  required_documents?: ExtractedRequiredDocument[];
 }
 
 /**
@@ -933,6 +1336,23 @@ export interface StudentProfileCreate {
   id?: string | null;
 }
 
+/**
+ * Request schema for creating a student profile (user_id derived from auth token).
+ */
+export interface StudentProfileCreateRequest {
+  id?: string | null;
+  study_level?: string | null;
+  education_level?: string | null;
+  nationality?: string | null;
+  citizenship?: string | null;
+  state_of_origin?: string | null;
+  field_of_study?: string | null;
+  intended_field?: string | null;
+  academic_results?: Record<string, any> | null;
+  household_income?: number | null;
+  cgpa?: number | null;
+}
+
 export interface StudentProfileRead {
   user_id: string;
   /** Standard study level (Secondary, Pre-University, Undergraduate, Postgraduate) */
@@ -968,6 +1388,17 @@ export interface StudentProfileUpdate {
   cgpa?: number | null;
 }
 
+export interface TokenResponse {
+  /** Short-lived JWT access token */
+  access_token: string;
+  /** Token type */
+  token_type?: string;
+  /** Token expiry in seconds */
+  expires_in: number;
+  /** Authenticated user profile */
+  user: UserRead;
+}
+
 export interface UserBase {
   /** User email address */
   email: string;
@@ -996,6 +1427,8 @@ export interface UserRead {
   is_active?: boolean;
   is_verified?: boolean;
   id: string;
+  terms_accepted_version?: string | null;
+  terms_accepted_at?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -1008,13 +1441,28 @@ export interface UserUpdate {
   is_verified?: boolean | null;
 }
 
+export interface ValidationError {
+  loc: (string | number)[];
+  msg: string;
+  type: string;
+  input?: any;
+  ctx?: Record<string, any>;
+}
+
 // ===========================================================================
 // OPENAPI COMPONENTS WRAPPER
 // ===========================================================================
 
 export interface components {
   schemas: {
+    AdminReviewAuditEntry: AdminReviewAuditEntry;
+    AdminReviewDecision: AdminReviewDecision;
+    AdminReviewDecisionRequest: AdminReviewDecisionRequest;
+    AdminReviewDecisionResponse: AdminReviewDecisionResponse;
+    AdminReviewDetail: AdminReviewDetail;
+    AdminReviewQueueItem: AdminReviewQueueItem;
     ApplicationBase: ApplicationBase;
+    ApplicationChecklistRead: ApplicationChecklistRead;
     ApplicationCreate: ApplicationCreate;
     ApplicationRead: ApplicationRead;
     ApplicationStage: ApplicationStage;
@@ -1036,33 +1484,52 @@ export interface components {
     ComparisonSetUpdate: ComparisonSetUpdate;
     DocumentChecklistItemBase: DocumentChecklistItemBase;
     DocumentChecklistItemCreate: DocumentChecklistItemCreate;
+    DocumentChecklistItemCreateRequest: DocumentChecklistItemCreateRequest;
     DocumentChecklistItemRead: DocumentChecklistItemRead;
     DocumentChecklistItemUpdate: DocumentChecklistItemUpdate;
+    DocumentReadinessRead: DocumentReadinessRead;
+    EligibilityEvaluationBatch: EligibilityEvaluationBatch;
     EligibilityEvaluationRequest: EligibilityEvaluationRequest;
     EligibilityEvaluationResult: EligibilityEvaluationResult;
+    EligibilityImpactItem: EligibilityImpactItem;
     EligibilityRuleBase: EligibilityRuleBase;
     EligibilityRuleCreate: EligibilityRuleCreate;
     EligibilityRuleRead: EligibilityRuleRead;
     EligibilityRuleUpdate: EligibilityRuleUpdate;
+    EligibilityUnchangedItem: EligibilityUnchangedItem;
+    EligibilityWhatIfRequest: EligibilityWhatIfRequest;
+    EligibilityWhatIfResponse: EligibilityWhatIfResponse;
     EvidenceCheckBase: EvidenceCheckBase;
     EvidenceCheckCreate: EvidenceCheckCreate;
     EvidenceCheckRead: EvidenceCheckRead;
     EvidenceCheckUpdate: EvidenceCheckUpdate;
     EvidenceLabel: EvidenceLabel;
+    ExtractedAmbiguousCondition: ExtractedAmbiguousCondition;
+    ExtractedCoverageDetails: ExtractedCoverageDetails;
+    ExtractedRequiredDocument: ExtractedRequiredDocument;
+    ExtractedRequirement: ExtractedRequirement;
     ExtractionReviewBase: ExtractionReviewBase;
     ExtractionReviewCreate: ExtractionReviewCreate;
     ExtractionReviewRead: ExtractionReviewRead;
     ExtractionReviewUpdate: ExtractionReviewUpdate;
+    ForgotPasswordRequest: ForgotPasswordRequest;
     FreshnessStatus: FreshnessStatus;
+    HTTPValidationError: HTTPValidationError;
     InterviewBase: InterviewBase;
     InterviewCreate: InterviewCreate;
     InterviewRead: InterviewRead;
     InterviewUpdate: InterviewUpdate;
+    LoginRequest: LoginRequest;
+    MessageResponse: MessageResponse;
     NotificationBase: NotificationBase;
     NotificationCreate: NotificationCreate;
     NotificationRead: NotificationRead;
     NotificationUpdate: NotificationUpdate;
+    OAuthCompleteRegistrationRequest: OAuthCompleteRegistrationRequest;
+    OAuthLinkRequest: OAuthLinkRequest;
     OverallEligibility: OverallEligibility;
+    RefreshTokenResponse: RefreshTokenResponse;
+    RegisterRequest: RegisterRequest;
     ReminderBase: ReminderBase;
     ReminderCreate: ReminderCreate;
     ReminderRead: ReminderRead;
@@ -1074,11 +1541,16 @@ export interface components {
     RequirementBase: RequirementBase;
     RequirementCreate: RequirementCreate;
     RequirementEvaluation: RequirementEvaluation;
+    RequirementImpactChange: RequirementImpactChange;
+    RequirementOperator: RequirementOperator;
     RequirementOutcome: RequirementOutcome;
     RequirementRead: RequirementRead;
+    RequirementType: RequirementType;
     RequirementUpdate: RequirementUpdate;
+    ResetPasswordRequest: ResetPasswordRequest;
     RetrievalBase: RetrievalBase;
     RetrievalCreate: RetrievalCreate;
+    RetrievalIngestRequest: RetrievalIngestRequest;
     RetrievalProcessingClaimBase: RetrievalProcessingClaimBase;
     RetrievalProcessingClaimCreate: RetrievalProcessingClaimCreate;
     RetrievalProcessingClaimRead: RetrievalProcessingClaimRead;
@@ -1096,20 +1568,26 @@ export interface components {
     ScholarshipVersionCreate: ScholarshipVersionCreate;
     ScholarshipVersionRead: ScholarshipVersionRead;
     ScholarshipVersionUpdate: ScholarshipVersionUpdate;
+    SimulationOverrides: SimulationOverrides;
     SourceBase: SourceBase;
     SourceCreate: SourceCreate;
     SourceRead: SourceRead;
     SourceUpdate: SourceUpdate;
+    StructuredScholarshipExtraction: StructuredScholarshipExtraction;
     StudentProfileBase: StudentProfileBase;
     StudentProfileCreate: StudentProfileCreate;
+    StudentProfileCreateRequest: StudentProfileCreateRequest;
     StudentProfileRead: StudentProfileRead;
     StudentProfileUpdate: StudentProfileUpdate;
     StudyLevel: StudyLevel;
+    TokenResponse: TokenResponse;
+    UnresolvedReason: UnresolvedReason;
     UserBase: UserBase;
     UserCreate: UserCreate;
     UserRead: UserRead;
     UserRole: UserRole;
     UserUpdate: UserUpdate;
+    ValidationError: ValidationError;
     VersionStatus: VersionStatus;
   };
 }
