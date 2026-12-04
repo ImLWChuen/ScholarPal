@@ -14,6 +14,8 @@
   result: {intent: propose_change, mode: actual, scholarship_mentions: [], scope: saved, changes: [{attribute: household_income, raw_value: "RM3,200 sebulan", unknown: false}], language: ms, confidence: 0.91}
 - message: "My CGPA is 3.6 now"
   result: {intent: propose_change, mode: actual, scholarship_mentions: [], scope: saved, changes: [{attribute: cgpa, raw_value: "3.6", unknown: false}], language: en, confidence: 0.90}
+- message: "Update my CGPA to 3.85"
+  result: {intent: propose_change, mode: actual, scholarship_mentions: [], scope: saved, changes: [{attribute: cgpa, raw_value: "3.85", unknown: false}], language: en, confidence: 0.95}
 - message: "Please change my field to Computer Science"
   result: {intent: propose_change, mode: actual, scholarship_mentions: [], scope: saved, changes: [{attribute: intended_field, raw_value: "Computer Science", unknown: false}], language: en, confidence: 0.90}
 - message: "My income is RM 0 per month"
