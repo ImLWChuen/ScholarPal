@@ -42,6 +42,23 @@ def parse_fast(message: str) -> NLUResult | None:
         return NLUResult(
             intent=Intent.HELP, language="ms" if "bantuan" in lowered else "en", confidence=1
         )
+    if re.search(r"\b(?:kenapa|mengapa|why)\b", lowered) and re.search(
+        r"\b(?:status|result|keputusan|requirement|syarat)\b", lowered
+    ):
+        return NLUResult(
+            intent=Intent.EXPLAIN,
+            language="mixed" if "unresolved" in lowered else "ms" if "kenapa" in lowered else "en",
+            confidence=0.95,
+        )
+    tail = re.search(r"\b(?:saya\s+)?layak\s+(?:untuk|bagi)\s+(.+?)[?.!]*$", message, re.I)
+    if tail:
+        return NLUResult(
+            intent=Intent.CHECK_ELIGIBILITY,
+            scholarship_mentions=[tail.group(1).strip()],
+            scope="named",
+            language="ms",
+            confidence=0.95,
+        )
     if any(term in lowered for term in ("what if", "suppose", "kalau", "jika")):
         cgpa_match = re.search(
             r"(?:cgpa|gpa|pngk)\D{0,20}(\d+(?:\.\d+)?(?:\s*/\s*4\.0)?)", message, re.I
@@ -82,11 +99,12 @@ def parse_fast(message: str) -> NLUResult | None:
     return None
 
 
-_HYPOTHETICAL_CUE = re.compile(
-    r"\b(if|what if|suppose|kalau|jika|sekiranya)\b", re.I
-)
+_HYPOTHETICAL_CUE = re.compile(r"\b(if|what if|suppose|kalau|jika|sekiranya)\b", re.I)
 _ACTUAL_CUE = re.compile(
-    r"\b(is now|are now|update|change my|please change|set my|tukar|ubah|kemaskini|kemas kini)\b",
+    r"\b(is now|are now|update|change my|please change|set my|tukar|ubah|kemaskini|kemas kini)\b|"
+    r"\b(?:my\s+)?(?:cgpa|gpa|pngk|(?:household\s+)?income|field(?: of study)?|study level)\s+"
+    r"(?:is|are)\b|"
+    r"\bpendapatan(?: isi rumah)? saya\s+(?:sekarang|ialah|adalah)\b",
     re.I,
 )
 
@@ -98,8 +116,7 @@ def apply_mode_cues(message: str, parsed: NLUResult) -> NLUResult:
     if _HYPOTHETICAL_CUE.search(message):
         return parsed.model_copy(update={"intent": Intent.WHAT_IF, "mode": "hypothetical"})
     if _ACTUAL_CUE.search(message):
-        mode = "actual" if parsed.mode == "actual" or parsed.intent == Intent.PROPOSE_CHANGE else "actual"
-        return parsed.model_copy(update={"mode": mode})
+        return parsed.model_copy(update={"mode": "actual"})
     return parsed.model_copy(update={"mode": "unclear"})
 
 

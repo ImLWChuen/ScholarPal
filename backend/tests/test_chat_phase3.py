@@ -336,7 +336,10 @@ async def test_hypothetical_chat_does_not_write_and_yes_never_confirms(async_db)
             )
         ]
         assert counts_after == counts_before
-        assert profile.cgpa == 3.82
+        stored_cgpa = await db.scalar(
+            select(StudentProfile.cgpa).where(StudentProfile.user_id == user_id)
+        )
+        assert stored_cgpa == 3.82
 
         valid_proposal_nlu = NLUResult(
             intent=Intent.PROPOSE_CHANGE,
@@ -355,7 +358,10 @@ async def test_hypothetical_chat_does_not_write_and_yes_never_confirms(async_db)
             action=None,
         )
         assert proposal.blocks[0].type == "proposal_card"
-        assert profile.cgpa == 3.82
+        stored_cgpa = await db.scalar(
+            select(StudentProfile.cgpa).where(StudentProfile.user_id == user_id)
+        )
+        assert stored_cgpa == 3.82
         pending_count = await db.scalar(select(func.count()).select_from(ProfileChangeProposal))
         assert pending_count == (counts_before[-1] or 0) + 1
 
@@ -367,7 +373,10 @@ async def test_hypothetical_chat_does_not_write_and_yes_never_confirms(async_db)
             action=None,
         )
         assert confirmation_hint.blocks[0].type == "notice"
-        assert profile.cgpa == 3.82
+        stored_cgpa = await db.scalar(
+            select(StudentProfile.cgpa).where(StudentProfile.user_id == user_id)
+        )
+        assert stored_cgpa == 3.82
         assert (
             await db.scalar(select(func.count()).select_from(ProfileChangeProposal))
             == pending_count

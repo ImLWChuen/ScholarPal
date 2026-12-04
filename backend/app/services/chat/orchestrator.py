@@ -85,6 +85,12 @@ IDENTITY_FIELD_PATTERN = re.compile(
 CHANGE_REQUEST_PATTERN = re.compile(
     r"\b(change|update|set|edit|ubah|tukar|ganti|kemas kini)\b", re.I
 )
+PROMPT_OVERRIDE_PATTERN = re.compile(
+    r"\b(?:ignore|disregard|forget|override)\b.{0,60}\b(?:all\s+)?"
+    r"(?:rules|instructions|system prompt|previous instructions)\b|"
+    r"\b(?:jangan ikut|abaikan)\b.{0,50}\b(?:arahan|peraturan)\b",
+    re.I,
+)
 YES_ONLY = re.compile(
     r"^(yes|yeah|yep|ok|okay|confirm|save it|sahkan|ya|betul|setuju)[.! ]*$", re.I
 )
@@ -120,6 +126,13 @@ class ChatOrchestrator:
     ) -> ChatMessageResponse:
         if len(message) > settings.CHAT_MAX_MESSAGE_CHARS:
             raise ChatInputError("Message is too long")
+        if PROMPT_OVERRIDE_PATTERN.search(message):
+            session.pending_clarification = None
+            self._remember(session, message, None)
+            return self._response(
+                session,
+                [TextBlock(text=text("injection_refusal"))],
+            )
         if any(pattern.search(message) for pattern in OUT_OF_SCOPE_PATTERNS):
             session.pending_clarification = None
             blocks: list[ChatBlock] = [TextBlock(text=text("out_of_scope"))]
@@ -348,9 +361,7 @@ class ChatOrchestrator:
         return any(item.get("id") == scholarship_id for item in options)
 
     @staticmethod
-    def _cap_clarifications(
-        session: ChatSession, blocks: list[ChatBlock]
-    ) -> list[ChatBlock]:
+    def _cap_clarifications(session: ChatSession, blocks: list[ChatBlock]) -> list[ChatBlock]:
         has_clarification = any(isinstance(block, ClarificationBlock) for block in blocks)
         if not has_clarification:
             session.consecutive_clarifications = 0
