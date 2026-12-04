@@ -435,7 +435,7 @@ async def _seed_with_async_session(session: AsyncSession) -> None:
     # 3. Seed Scholarships: Baseline + 15 Fictional Demo Scholarships
     all_scholarships = SAMPLE_SCHOLARSHIPS + FIXTURE_SCHOLARSHIPS
     for item in all_scholarships:
-        item.setdefault("is_demo", True)
+        item.setdefault("is_demo", item.get("status") == "demo")
         existing = await session.execute(select(Scholarship).where(Scholarship.id == item["id"]))
         if not existing.scalars().first():
             session.add(Scholarship(**item))

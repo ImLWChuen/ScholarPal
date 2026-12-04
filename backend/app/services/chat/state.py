@@ -5,6 +5,7 @@ import time
 import uuid
 from collections import deque
 from dataclasses import dataclass, field
+from typing import Any
 
 from app.core.config import settings
 
@@ -26,7 +27,7 @@ class ChatSession:
     versions: dict[str, str | None] = field(default_factory=dict)
     last_intent: str | None = None
     last_slots: dict[str, str | None] = field(default_factory=dict)
-    pending_clarification: dict[str, str] | None = None
+    pending_clarification: dict[str, Any] | None = None
     last_proposal_id: str | None = None
     turn_count: int = 0
     turn_limit_reset_notice: bool = False

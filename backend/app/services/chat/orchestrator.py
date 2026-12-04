@@ -212,12 +212,15 @@ class ChatOrchestrator:
             return original, parsed
 
         if kind == "scholarship":
-            mentions = [*parsed.scholarship_mentions, message.strip()]
-            parsed = parsed.model_copy(update={"scholarship_mentions": mentions, "scope": "named"})
+            parsed = parsed.model_copy(
+                update={"scholarship_mentions": [message.strip()], "scope": "named"}
+            )
             session.pending_clarification = None
             return f"{original} {message}", parsed
 
         if kind in {"income_period", "income_unknown"}:
+            if kind == "income_period" and not income_has_monthly_period(message):
+                return None
             if kind == "income_unknown":
                 amount = parse_amount(message)
                 if amount == 0 and income_has_monthly_period(message):

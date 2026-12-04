@@ -428,3 +428,38 @@ def test_pending_clarifications_resume_mode_and_income_unknown_safely() -> None:
     overrides = orchestrator._parse_changes(income_resumed[0], income_resumed[1].changes)
     assert isinstance(overrides, SimulationOverrides)
     assert overrides.household_income is None
+
+    scholarship_question = NLUResult(
+        intent=Intent.CHECK_ELIGIBILITY,
+        scholarship_mentions=["JPA"],
+        scope="named",
+        confidence=0.9,
+    )
+    orchestrator._store_pending(
+        session,
+        "Am I eligible for JPA?",
+        scholarship_question,
+        [ClarificationBlock(text=text("clarify_scholarship"))],
+    )
+    scholarship_resumed = orchestrator._resume_pending(session, "JPA PPN")
+    assert scholarship_resumed is not None
+    assert scholarship_resumed[1].scholarship_mentions == ["JPA PPN"]
+
+    period_question = NLUResult(
+        intent=Intent.PROPOSE_CHANGE,
+        mode="actual",
+        changes=[SlotChange(attribute="household_income", raw_value="RM 3,200")],
+        confidence=0.9,
+    )
+    orchestrator._store_pending(
+        session,
+        "My household income is now RM 3,200",
+        period_question,
+        [ClarificationBlock(text=text("clarify_income_period"))],
+    )
+    assert orchestrator._resume_pending(session, "No, per year") is None
+    period_resumed = orchestrator._resume_pending(session, "Yes, per month")
+    assert period_resumed is not None
+    period_overrides = orchestrator._parse_changes(period_resumed[0], period_resumed[1].changes)
+    assert isinstance(period_overrides, SimulationOverrides)
+    assert period_overrides.household_income == 3200.0

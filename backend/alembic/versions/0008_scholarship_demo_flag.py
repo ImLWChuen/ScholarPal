@@ -24,7 +24,7 @@ def upgrade() -> None:
         sa.Column("is_demo", sa.Boolean(), server_default=sa.false(), nullable=False),
     )
     op.create_index("ix_scholarships_is_demo", "scholarships", ["is_demo"])
-    op.execute("UPDATE scholarships SET is_demo = true WHERE id LIKE 'sch-%'")
+    op.execute("UPDATE scholarships SET is_demo = true WHERE status = 'demo'")
 
 
 def downgrade() -> None:
