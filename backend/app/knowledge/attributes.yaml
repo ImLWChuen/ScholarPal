@@ -1,0 +1,10 @@
+cgpa:
+  aliases: [CGPA, GPA, PNGK]
+  profile_field: cgpa
+household_income:
+  aliases: [household income, pendapatan isi rumah, income]
+  unit: RM/month
+intended_field:
+  aliases: [intended field, field of study, bidang pengajian]
+study_level:
+  aliases: [study level, tahap pengajian, education level]

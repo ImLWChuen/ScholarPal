@@ -7,7 +7,9 @@ FastAPI, SQLAlchemy 2.0, Alembic, Pydantic v2, pytest, and ruff service for Scho
 ```
 app/
 ├── api/                  # API routers, v1 endpoints, and dependencies
-│   └── v1/endpoints/profile_changes.py # Proposal, confirm, cancel, and read API
+│   └── v1/endpoints/
+│       ├── chat.py       # Student chat messages and session deletion
+│       └── profile_changes.py # Proposal, confirm, cancel, and read API
 ├── core/                 # Config, database engine, and security/ownership
 ├── domain/               # Business modules (models & schemas)
 │   ├── profile_preparation/
@@ -21,7 +23,10 @@ app/
 │   ├── eligibility_service.py    # Batched eligibility and what-if orchestration
 │   ├── profile_change_service.py # Durable proposals and transactional confirmation
 │   └── reassessment_service.py   # Post-change tasks, version notifications, repair job
-├── clients/              # External clients (LLM structured extraction, Jev Choice)
+├── clients/              # External provider clients
+│   └── chat_llm/         # Ollama/Gemini NLU adapters, router, and FakeProvider
+├── knowledge/            # Chat prompt, examples, aliases, and response templates
+├── services/chat/        # Chat schemas, parsers, resolver, state, renderer, orchestrator
 └── jobs/                 # Scheduled background jobs and change orchestration
 ```
 
@@ -53,4 +58,8 @@ app/
 
 ## Eligibility and Assistant
 
-The deterministic eligibility setup, Phase 1b decisions, and remaining chat phases are documented in [docs/assistant_setup.md](../docs/assistant_setup.md).
+The deterministic eligibility, durable profile proposals, and Phase 3 chat backend are documented in [docs/assistant_setup.md](../docs/assistant_setup.md).
+
+## Chat backend (Phase 3)
+
+Chat is disabled by default. Set `CHAT_ENABLED=true` to expose `/api/v1/chat/messages`; Ollama is the default local provider. Gemini fallback requires both `CHAT_ALLOW_EXTERNAL_LLM=true` and `GEMINI_API_KEY`. The NLU provider receives only user messages and returns structured intent/slots; deterministic services calculate every eligibility result. Chat can create a profile-change proposal but cannot confirm it. See [assistant_setup.md](../docs/assistant_setup.md) for the settings and safety boundaries.

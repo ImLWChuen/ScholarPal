@@ -103,6 +103,7 @@ async def create_proposal(
     user_id: str,
     overrides: SimulationOverrides,
     now: datetime | None = None,
+    include_demo: bool = True,
 ) -> ProfileChangeProposalResponse:
     at = _as_utc(now or datetime.now(UTC))
     try:
@@ -129,6 +130,7 @@ async def create_proposal(
             profile=ProfileView.from_profile(profile),
             request=impact_request,
             now=at,
+            include_demo=include_demo,
         )
 
         await db.execute(

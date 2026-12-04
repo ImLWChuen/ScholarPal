@@ -5,6 +5,7 @@ from fastapi import APIRouter
 from app.api.v1.endpoints.admin_reviews import router as admin_reviews_router
 from app.api.v1.endpoints.applications import router as applications_router
 from app.api.v1.endpoints.auth import router as auth_router
+from app.api.v1.endpoints.chat import router as chat_router
 from app.api.v1.endpoints.eligibility import router as eligibility_router
 from app.api.v1.endpoints.health import router as health_router
 from app.api.v1.endpoints.ingestion import router as ingestion_router
@@ -21,6 +22,7 @@ api_router.include_router(auth_router, prefix="/auth", tags=["Authentication"])
 api_router.include_router(profiles_router, prefix="/profiles", tags=["Profiles"])
 api_router.include_router(profiles_router, prefix="/profile", tags=["Profiles"])
 api_router.include_router(eligibility_router, prefix="/eligibility", tags=["Eligibility"])
+api_router.include_router(chat_router, prefix="/chat", tags=["Chat"])
 api_router.include_router(
     profile_changes_router,
     prefix="/eligibility/profile-changes",

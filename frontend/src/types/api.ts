@@ -432,6 +432,51 @@ export interface AwardOfferUpdate {
   decision_deadline?: string | null;
 }
 
+export interface ChatCheckAction {
+  kind: "check" | "choose_scholarship";
+  scholarship_id?: string | null;
+  scope?: "named" | "saved" | "all" | null;
+  overrides?: any;
+}
+
+export interface ChatMessageRequest {
+  session_id?: string | null;
+  message: string;
+  action?: ChatCheckAction | ChatWhatIfAction | ChatShowImpactAction | null;
+}
+
+export interface ChatMessageResponse {
+  session_id: string;
+  blocks: (TextBlock | NoticeBlock | ClarificationBlock | EligibilityCardBlock | WhatIfDiffBlock | ProposalCardBlock)[];
+  quick_replies?: Record<string, string>[];
+}
+
+export interface ChatOverrides {
+  cgpa?: number | null;
+  household_income?: number | null;
+  intended_field?: string | null;
+  field_of_study?: string | null;
+  study_level?: string | null;
+}
+
+export interface ChatShowImpactAction {
+  kind: string;
+  proposal_id: string;
+}
+
+export interface ChatWhatIfAction {
+  kind: string;
+  scholarship_id?: string | null;
+  scope?: "named" | "saved" | "all" | null;
+  overrides: ChatOverrides;
+}
+
+export interface ClarificationBlock {
+  type?: string;
+  text: string;
+  options?: Record<string, string>[];
+}
+
 export interface ComparisonSetBase {
   student_id: string;
   name: string;
@@ -519,6 +564,25 @@ export interface DocumentReadinessRead {
   readiness_percentage: number | null;
   status: string;
   display: string;
+}
+
+export interface EligibilityCardBlock {
+  type?: string;
+  scholarship_id: string;
+  scholarship_title: string;
+  overall_result: string;
+  overall_label: string;
+  overall_reason_code?: string | null;
+  overall_reason?: string | null;
+  is_simulation?: boolean;
+  freshness: string;
+  last_verified_at?: string | null;
+  scholarship_status: string;
+  deadline?: string | null;
+  deadline_passed: boolean;
+  deadline_note?: string | null;
+  requirements: Record<string, any>[];
+  disclaimer: string;
 }
 
 export interface EligibilityEvaluationBatch {
@@ -819,6 +883,12 @@ export interface MessageResponse {
   message: string;
 }
 
+export interface NoticeBlock {
+  type?: string;
+  code: string;
+  text: string;
+}
+
 export interface NotificationBase {
   user_id: string;
   title: string;
@@ -906,6 +976,15 @@ export interface ProfileChangeProposalResponse {
   expires_at: string;
   changes: ProfileChangeField[];
   impact: EligibilityWhatIfResponse;
+}
+
+export interface ProposalCardBlock {
+  type?: string;
+  proposal_id: string;
+  expires_at: string;
+  changes: Record<string, any>[];
+  impact?: WhatIfDiffBlock | null;
+  notice: string;
 }
 
 export interface RefreshTokenResponse {
@@ -1435,6 +1514,11 @@ export interface StudentProfileUpdate {
   cgpa?: number | null;
 }
 
+export interface TextBlock {
+  type?: string;
+  text: string;
+}
+
 export interface TokenResponse {
   /** Short-lived JWT access token */
   access_token: string;
@@ -1496,6 +1580,17 @@ export interface ValidationError {
   ctx?: Record<string, any>;
 }
 
+export interface WhatIfDiffBlock {
+  type?: string;
+  scope: string;
+  items: Record<string, any>[];
+  unchanged: Record<string, any>[];
+  summary: string;
+  evaluated_count: number;
+  truncated: boolean;
+  banner: string;
+}
+
 // ===========================================================================
 // OPENAPI COMPONENTS WRAPPER
 // ===========================================================================
@@ -1525,6 +1620,13 @@ export interface components {
     AwardOfferCreate: AwardOfferCreate;
     AwardOfferRead: AwardOfferRead;
     AwardOfferUpdate: AwardOfferUpdate;
+    ChatCheckAction: ChatCheckAction;
+    ChatMessageRequest: ChatMessageRequest;
+    ChatMessageResponse: ChatMessageResponse;
+    ChatOverrides: ChatOverrides;
+    ChatShowImpactAction: ChatShowImpactAction;
+    ChatWhatIfAction: ChatWhatIfAction;
+    ClarificationBlock: ClarificationBlock;
     ComparisonSetBase: ComparisonSetBase;
     ComparisonSetCreate: ComparisonSetCreate;
     ComparisonSetRead: ComparisonSetRead;
@@ -1535,6 +1637,7 @@ export interface components {
     DocumentChecklistItemRead: DocumentChecklistItemRead;
     DocumentChecklistItemUpdate: DocumentChecklistItemUpdate;
     DocumentReadinessRead: DocumentReadinessRead;
+    EligibilityCardBlock: EligibilityCardBlock;
     EligibilityEvaluationBatch: EligibilityEvaluationBatch;
     EligibilityEvaluationRequest: EligibilityEvaluationRequest;
     EligibilityEvaluationResult: EligibilityEvaluationResult;
@@ -1568,6 +1671,7 @@ export interface components {
     InterviewUpdate: InterviewUpdate;
     LoginRequest: LoginRequest;
     MessageResponse: MessageResponse;
+    NoticeBlock: NoticeBlock;
     NotificationBase: NotificationBase;
     NotificationCreate: NotificationCreate;
     NotificationRead: NotificationRead;
@@ -1581,6 +1685,7 @@ export interface components {
     ProfileChangeProposalRead: ProfileChangeProposalRead;
     ProfileChangeProposalRequest: ProfileChangeProposalRequest;
     ProfileChangeProposalResponse: ProfileChangeProposalResponse;
+    ProposalCardBlock: ProposalCardBlock;
     RefreshTokenResponse: RefreshTokenResponse;
     RegisterRequest: RegisterRequest;
     ReminderBase: ReminderBase;
@@ -1633,6 +1738,7 @@ export interface components {
     StudentProfileRead: StudentProfileRead;
     StudentProfileUpdate: StudentProfileUpdate;
     StudyLevel: StudyLevel;
+    TextBlock: TextBlock;
     TokenResponse: TokenResponse;
     UnresolvedReason: UnresolvedReason;
     UserBase: UserBase;
@@ -1642,5 +1748,6 @@ export interface components {
     UserUpdate: UserUpdate;
     ValidationError: ValidationError;
     VersionStatus: VersionStatus;
+    WhatIfDiffBlock: WhatIfDiffBlock;
   };
 }

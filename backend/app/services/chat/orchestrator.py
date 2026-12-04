@@ -1,0 +1,635 @@
+from __future__ import annotations
+
+import logging
+import re
+from collections.abc import Callable
+from datetime import UTC, datetime
+from time import perf_counter
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.clients.chat_llm.base import InvalidProviderOutput, ProviderBusy, ProviderUnavailable
+from app.clients.chat_llm.router import ProviderRouter
+from app.core.config import settings
+from app.domain.eligibility_impact.registry import ProfileView
+from app.domain.eligibility_impact.schemas import (
+    EligibilityEvaluationResult,
+    EligibilityWhatIfRequest,
+    EligibilityWhatIfResponse,
+    ProfileChangeProposalRead,
+    SimulationOverrides,
+)
+from app.domain.scholarship_discovery.models import Scholarship, ScholarshipVersion, VersionStatus
+from app.services.chat.nlu import parse_message
+from app.services.chat.parsers import (
+    income_has_monthly_period,
+    income_is_ambiguous,
+    normalize_grounding_text,
+    normalize_study_level,
+    numbers_are_grounded,
+    parse_amount,
+    parse_cgpa,
+)
+from app.services.chat.renderer import (
+    evaluation_blocks,
+    evaluation_card,
+    missing_data_text,
+    proposal_block,
+    result_from_proposal_result,
+    text,
+    whatif_block,
+)
+from app.services.chat.resolver import resolve_scholarship
+from app.services.chat.schemas import (
+    ChatAction,
+    ChatBlock,
+    ChatMessageResponse,
+    ClarificationBlock,
+    Intent,
+    NLUResult,
+    NoticeBlock,
+    SlotChange,
+    TextBlock,
+)
+from app.services.chat.state import ChatSession, ChatStateStore
+from app.services.eligibility_service import (
+    detect_version_drift,
+    evaluate_many,
+    evaluate_scholarship,
+    get_profile_view,
+    what_if,
+)
+from app.services.profile_change_service import (
+    ProfileChangeError,
+    create_proposal,
+    get_proposal,
+)
+
+OUT_OF_SCOPE_PATTERNS = (
+    re.compile(r"\b(will i win|chance of winning|probability of winning|my chances)\b", re.I),
+    re.compile(r"\b(submit my application|mark .* submitted|submit application)\b", re.I),
+)
+IDENTITY_FIELD_PATTERN = re.compile(
+    r"\b(nationality|citizenship|state of origin|negeri asal|kewarganegaraan|warganegara)\b", re.I
+)
+CHANGE_REQUEST_PATTERN = re.compile(
+    r"\b(change|update|set|edit|ubah|tukar|ganti|kemas kini)\b", re.I
+)
+YES_ONLY = re.compile(r"^(yes|yeah|yep|ok|okay|confirm|sahkan|ya)[.! ]*$", re.I)
+logger = logging.getLogger(__name__)
+
+
+class ChatInputError(ValueError):
+    pass
+
+
+class ChatOrchestrator:
+    def __init__(
+        self,
+        provider_router: ProviderRouter,
+        state_store: ChatStateStore,
+        *,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        self.provider_router = provider_router
+        self.state_store = state_store
+        self.clock = clock
+
+    async def handle(
+        self,
+        db: AsyncSession,
+        *,
+        user_id: str,
+        session: ChatSession,
+        message: str,
+        action: ChatAction | None,
+    ) -> ChatMessageResponse:
+        if len(message) > settings.CHAT_MAX_MESSAGE_CHARS:
+            raise ChatInputError("Message is too long")
+        if any(pattern.search(message) for pattern in OUT_OF_SCOPE_PATTERNS):
+            session.pending_clarification = None
+            blocks: list[ChatBlock] = [TextBlock(text=text("out_of_scope"))]
+            self._remember(session, message, None)
+            return self._response(session, blocks)
+        if IDENTITY_FIELD_PATTERN.search(message) and CHANGE_REQUEST_PATTERN.search(message):
+            session.pending_clarification = None
+            self._remember(session, message, None)
+            return self._response(
+                session,
+                [TextBlock(text=text("identity_profile_redirect"))],
+            )
+        if YES_ONLY.fullmatch(message.strip()) and session.last_proposal_id:
+            session.pending_clarification = None
+            self._remember(session, message, None)
+            return self._response(
+                session,
+                [NoticeBlock(code="confirm_button_required", text=text("confirm_hint"))],
+            )
+
+        resumed = self._resume_pending(session, message)
+        if action:
+            parsed = None
+            message_for_turn = message
+            session.pending_clarification = None
+        elif resumed:
+            message_for_turn, parsed = resumed
+        else:
+            message_for_turn = message
+            started = perf_counter()
+            try:
+                parsed = await parse_message(
+                    message,
+                    list(session.messages),
+                    self.provider_router,
+                )
+                logger.info(
+                    "chat_nlu provider=router intent=%s latency_ms=%d outcome=parsed",
+                    parsed.intent.value,
+                    int((perf_counter() - started) * 1000),
+                )
+            except InvalidProviderOutput:
+                logger.info(
+                    "chat_nlu provider=router latency_ms=%d outcome=invalid_output",
+                    int((perf_counter() - started) * 1000),
+                )
+                self._remember(session, message, None)
+                return self._response(
+                    session,
+                    [ClarificationBlock(text=text("clarify_change"))],
+                )
+            except ProviderBusy:
+                self._remember(session, message, None)
+                return self._response(
+                    session,
+                    [NoticeBlock(code="busy", text=text("busy"))],
+                )
+            except ProviderUnavailable as exc:
+                logger.info(
+                    "chat_nlu provider=router latency_ms=%d outcome=unavailable",
+                    int((perf_counter() - started) * 1000),
+                )
+                raise ChatServiceUnavailable from exc
+
+        blocks: list[ChatBlock]
+        if action:
+            blocks = await self._handle_action(db, user_id, session, action)
+        else:
+            assert parsed is not None
+            blocks = await self._handle_nlu(db, user_id, session, message_for_turn, parsed)
+        self._remember(session, message, parsed)
+        self._store_pending(session, message_for_turn, parsed, blocks)
+        return self._response(session, blocks)
+
+    def _resume_pending(self, session: ChatSession, message: str) -> tuple[str, NLUResult] | None:
+        pending = session.pending_clarification
+        if not pending:
+            return None
+        try:
+            parsed = NLUResult.model_validate(pending["nlu"])
+            original = pending["original_message"]
+            kind = pending["kind"]
+        except (KeyError, ValueError, TypeError):
+            session.pending_clarification = None
+            return None
+
+        answer = message.casefold().strip()
+        if kind == "mode":
+            if any(
+                token in answer
+                for token in ("hypothetical", "what if", "simulate", "kalau", "jika")
+            ):
+                mode = "hypothetical"
+            elif any(
+                token in answer for token in ("actual", "update", "change", "save", "profile")
+            ):
+                mode = "actual"
+            else:
+                return None
+            parsed = parsed.model_copy(update={"mode": mode})
+            session.pending_clarification = None
+            return original, parsed
+
+        if kind == "scholarship":
+            mentions = [*parsed.scholarship_mentions, message.strip()]
+            parsed = parsed.model_copy(update={"scholarship_mentions": mentions, "scope": "named"})
+            session.pending_clarification = None
+            return f"{original} {message}", parsed
+
+        if kind in {"income_period", "income_unknown"}:
+            if kind == "income_unknown":
+                amount = parse_amount(message)
+                if amount == 0 and income_has_monthly_period(message):
+                    parsed = parsed.model_copy(
+                        update={
+                            "changes": [
+                                SlotChange(
+                                    attribute="household_income",
+                                    raw_value=message.strip(),
+                                    unknown=False,
+                                )
+                            ]
+                        }
+                    )
+                elif any(
+                    phrase in answer
+                    for phrase in (
+                        "don't know",
+                        "do not know",
+                        "unknown",
+                        "not sure",
+                        "tak tahu",
+                        "tidak tahu",
+                    )
+                ):
+                    parsed = parsed.model_copy(
+                        update={"changes": [SlotChange(attribute="household_income", unknown=True)]}
+                    )
+                else:
+                    return None
+            session.pending_clarification = None
+            return f"{original} {message}", parsed
+        return None
+
+    @staticmethod
+    def _store_pending(
+        session: ChatSession,
+        original_message: str,
+        parsed: NLUResult | None,
+        blocks: list[ChatBlock],
+    ) -> None:
+        clarification = next(
+            (block for block in blocks if isinstance(block, ClarificationBlock)), None
+        )
+        if parsed is None or clarification is None:
+            session.pending_clarification = None
+            return
+        kinds = {
+            text("clarify_mode"): "mode",
+            text("clarify_scholarship"): "scholarship",
+            text("clarify_income_period"): "income_period",
+            text("clarify_income_unknown"): "income_unknown",
+        }
+        kind = kinds.get(clarification.text)
+        session.pending_clarification = (
+            {
+                "kind": kind,
+                "original_message": original_message,
+                "nlu": parsed.model_dump(mode="json"),
+            }
+            if kind
+            else None
+        )
+
+    async def _handle_action(
+        self, db: AsyncSession, user_id: str, session: ChatSession, action: ChatAction
+    ) -> list[ChatBlock]:
+        if action.kind == "show_impact":
+            proposal = await self._get_proposal(db, user_id, action.proposal_id)
+            if proposal.status != "confirmed" or not proposal.result:
+                return [TextBlock(text=text("proposal_not_confirmed"))]
+            return result_from_proposal_result(proposal.result)
+        if action.kind == "what_if":
+            if not action.overrides:
+                return [ClarificationBlock(text=text("clarify_change"))]
+            try:
+                overrides = SimulationOverrides.model_validate(
+                    action.overrides.model_dump(exclude_unset=True)
+                )
+            except Exception as exc:
+                raise ChatInputError("Invalid what-if values") from exc
+            profile = await self._get_profile(db, user_id)
+            scholarship_ids, match_blocks = await self._ids_for_action(db, action)
+            if match_blocks:
+                return match_blocks
+            scope = action.scope or ("named" if scholarship_ids else "saved")
+            if scope == "named" and not scholarship_ids:
+                return [ClarificationBlock(text=text("clarify_scholarship"))]
+            request = EligibilityWhatIfRequest(
+                scope=scope,
+                scholarship_ids=scholarship_ids if scope == "named" else [],
+                overrides=overrides,
+            )
+            result = await what_if(
+                db,
+                user_id=user_id,
+                profile=profile,
+                request=request,
+                now=self.clock(),
+                include_demo=False,
+            )
+            drift = self._impact_drift(session, result)
+            self._remember_impact_versions(session, result)
+            blocks: list[ChatBlock] = [
+                NoticeBlock(code="version_updated", text=text("updated")) for _ in drift
+            ]
+            blocks.append(whatif_block(result))
+            return blocks
+        scholarship_ids, match_blocks = await self._ids_for_action(db, action)
+        if match_blocks:
+            return match_blocks
+        if not scholarship_ids:
+            return await self._evaluate_saved(db, user_id, session)
+        profile = await self._get_profile(db, user_id)
+        result = await evaluate_scholarship(
+            db, user_id=user_id, profile=profile, scholarship_id=scholarship_ids[0]
+        )
+        if result is None:
+            return [TextBlock(text=text("clarify_scholarship"))]
+        drift = detect_version_drift(session.versions, [result])
+        blocks: list[ChatBlock] = [
+            NoticeBlock(code="version_updated", text=text("updated")) for _ in drift
+        ]
+        blocks.append(evaluation_card(result, now=self.clock()))
+        self._update_versions(session, [result])
+        return blocks
+
+    async def _handle_nlu(
+        self,
+        db: AsyncSession,
+        user_id: str,
+        session: ChatSession,
+        message: str,
+        parsed: NLUResult,
+    ) -> list[ChatBlock]:
+        if parsed.confidence < 0.45:
+            return [ClarificationBlock(text=text("clarify_change"))]
+        if parsed.intent == Intent.HELP:
+            return [TextBlock(text=text("help"))]
+        if parsed.intent == Intent.OUT_OF_SCOPE:
+            return [TextBlock(text=text("out_of_scope"))]
+        if parsed.intent == Intent.SHOW_IMPACT:
+            if not session.last_proposal_id:
+                return [TextBlock(text=text("no_confirmed_impact"))]
+            proposal = await self._get_proposal(db, user_id, session.last_proposal_id)
+            if not proposal.result:
+                return [TextBlock(text=text("proposal_not_confirmed"))]
+            return result_from_proposal_result(proposal.result)
+
+        scholarship_ids: list[str] = []
+        if parsed.scholarship_mentions:
+            match = await resolve_scholarship(db, parsed.scholarship_mentions)
+            if match.scholarship:
+                scholarship_ids = [match.scholarship.id]
+            else:
+                return [
+                    ClarificationBlock(
+                        text=text("clarify_scholarship"),
+                        options=[{"id": item.id, "label": item.title} for item in match.options],
+                    )
+                ]
+        elif parsed.intent == Intent.EXPLAIN and len(session.versions) == 1:
+            scholarship_ids = list(session.versions)
+
+        if parsed.intent in (Intent.WHAT_IF, Intent.PROPOSE_CHANGE) and parsed.mode == "unclear":
+            return [ClarificationBlock(text=text("clarify_mode"))]
+        if parsed.intent in (Intent.WHAT_IF, Intent.PROPOSE_CHANGE):
+            overrides = self._parse_changes(message, parsed.changes)
+            if isinstance(overrides, ClarificationBlock):
+                return [overrides]
+            profile = await self._get_profile(db, user_id)
+            scope = parsed.scope or ("named" if scholarship_ids else "saved")
+            if scope == "named" and not scholarship_ids:
+                return [ClarificationBlock(text=text("clarify_scholarship"))]
+            if parsed.mode == "actual":
+                try:
+                    proposal = await create_proposal(
+                        db,
+                        user_id=user_id,
+                        overrides=overrides,
+                        now=self.clock(),
+                        include_demo=False,
+                    )
+                except ProfileChangeError as exc:
+                    message_key = (
+                        exc.code
+                        if exc.code in {"no_changes", "pending_proposal_exists"}
+                        else "proposal_error"
+                    )
+                    return [NoticeBlock(code=exc.code, text=text(message_key))]
+                session.last_proposal_id = proposal.proposal_id
+                drift = self._impact_drift(session, proposal.impact)
+                self._remember_impact_versions(session, proposal.impact)
+                blocks: list[ChatBlock] = [
+                    NoticeBlock(code="version_updated", text=text("updated")) for _ in drift
+                ]
+                blocks.append(proposal_block(proposal))
+                return blocks
+            result = await what_if(
+                db,
+                user_id=user_id,
+                profile=profile,
+                request=EligibilityWhatIfRequest(
+                    scope=scope,
+                    scholarship_ids=scholarship_ids if scope == "named" else [],
+                    overrides=overrides,
+                ),
+                now=self.clock(),
+                include_demo=False,
+            )
+            drift = self._impact_drift(session, result)
+            self._remember_impact_versions(session, result)
+            blocks: list[ChatBlock] = [
+                NoticeBlock(code="version_updated", text=text("updated")) for _ in drift
+            ]
+            blocks.append(whatif_block(result))
+            return blocks
+
+        if parsed.intent in (Intent.CHECK_ELIGIBILITY, Intent.EXPLAIN, Intent.LIST_MISSING):
+            if parsed.scope == "named" and not scholarship_ids:
+                return [ClarificationBlock(text=text("clarify_scholarship"))]
+            if scholarship_ids:
+                profile = await self._get_profile(db, user_id)
+                result = await evaluate_scholarship(
+                    db, user_id=user_id, profile=profile, scholarship_id=scholarship_ids[0]
+                )
+                if result is None:
+                    return [ClarificationBlock(text=text("clarify_scholarship"))]
+                drift = detect_version_drift(session.versions, [result])
+                blocks = [NoticeBlock(code="version_updated", text=text("updated")) for _ in drift]
+                if parsed.intent == Intent.LIST_MISSING:
+                    blocks.append(TextBlock(text=missing_data_text(result)))
+                blocks.append(evaluation_card(result, now=self.clock()))
+                self._update_versions(session, [result])
+                return blocks
+            return await self._evaluate_saved(
+                db,
+                user_id,
+                session,
+                list_missing=parsed.intent == Intent.LIST_MISSING,
+                scope=parsed.scope or "saved",
+            )
+        return [TextBlock(text=text("help"))]
+
+    def _parse_changes(
+        self, message: str, changes: list[SlotChange]
+    ) -> SimulationOverrides | ClarificationBlock:
+        if not changes:
+            return ClarificationBlock(text=text("clarify_change"))
+        raws = [change.raw_value for change in changes if change.raw_value]
+        if not numbers_are_grounded(message, raws):
+            return ClarificationBlock(text=text("clarify_change"))
+        values: dict[str, Any] = {}
+        for change in changes:
+            attribute = change.attribute
+            explicit_unknown_answer = any(
+                phrase in message.casefold()
+                for phrase in ("don't know", "do not know", "unknown", "not sure", "tak tahu")
+            )
+            if (
+                attribute == "household_income"
+                and income_is_ambiguous(message)
+                and not (change.unknown and explicit_unknown_answer)
+            ):
+                return ClarificationBlock(text=text("clarify_income_unknown"))
+            if change.unknown:
+                values[attribute] = None
+                continue
+            raw = change.raw_value
+            if not raw:
+                return ClarificationBlock(text=text("clarify_change"))
+            if attribute == "household_income":
+                if not income_has_monthly_period(message):
+                    return ClarificationBlock(text=text("clarify_income_period"))
+                parsed = parse_amount(raw)
+                if parsed is None:
+                    return ClarificationBlock(text=text("clarify_change"))
+                values[attribute] = float(parsed)
+            elif attribute == "cgpa":
+                parsed = parse_cgpa(raw)
+                if parsed is None:
+                    return ClarificationBlock(text=text("clarify_change"))
+                values[attribute] = float(parsed)
+            elif attribute == "study_level":
+                level = normalize_study_level(raw)
+                if level is None:
+                    return ClarificationBlock(text=text("clarify_change"))
+                values[attribute] = level
+            else:
+                if normalize_grounding_text(raw) not in normalize_grounding_text(message):
+                    return ClarificationBlock(text=text("clarify_change"))
+                values[attribute] = raw.strip()
+        try:
+            return SimulationOverrides.model_validate(values)
+        except Exception:
+            return ClarificationBlock(text=text("clarify_change"))
+
+    async def _ids_for_action(
+        self, db: AsyncSession, action: ChatAction
+    ) -> tuple[list[str], list[ChatBlock]]:
+        if not action.scholarship_id:
+            return [], []
+        row = await db.scalar(
+            select(Scholarship).where(
+                Scholarship.id == action.scholarship_id,
+                Scholarship.is_demo.is_(False),
+                Scholarship.versions.any(ScholarshipVersion.status == VersionStatus.APPROVED.value),
+            )
+        )
+        if row is None:
+            return [], [ClarificationBlock(text=text("clarify_scholarship"))]
+        return [row.id], []
+
+    async def _evaluate_saved(
+        self,
+        db: AsyncSession,
+        user_id: str,
+        session: ChatSession,
+        *,
+        list_missing: bool = False,
+        scope: str = "saved",
+    ) -> list[ChatBlock]:
+        profile = await self._get_profile(db, user_id)
+        batch = await evaluate_many(
+            db, user_id, profile, scope, now=self.clock(), include_demo=False
+        )
+        drift = detect_version_drift(session.versions, batch.items)
+        blocks: list[ChatBlock] = [
+            NoticeBlock(code="version_updated", text=text("updated")) for _ in drift
+        ]
+        if list_missing:
+            for item in batch.items:
+                blocks.append(
+                    TextBlock(text=f"{item.scholarship_title}: {missing_data_text(item)}")
+                )
+        blocks.extend(evaluation_blocks(batch, now=self.clock()))
+        self._update_versions(session, batch.items)
+        return blocks
+
+    async def _get_profile(self, db: AsyncSession, user_id: str) -> ProfileView:
+        profile = await get_profile_view(db, user_id)
+        if profile is None:
+            raise ChatInputError(text("profile_not_found"))
+        return profile
+
+    async def _get_proposal(
+        self, db: AsyncSession, user_id: str, proposal_id: str
+    ) -> ProfileChangeProposalRead:
+        try:
+            return await get_proposal(
+                db, user_id=user_id, proposal_id=proposal_id, now=self.clock()
+            )
+        except ProfileChangeError as exc:
+            raise ChatInputError(text("proposal_not_found")) from exc
+
+    @staticmethod
+    def _update_versions(session: ChatSession, results: list[EligibilityEvaluationResult]) -> None:
+        for result in results:
+            session.versions[result.scholarship_id] = result.version_id
+        while len(session.versions) > 100:
+            session.versions.pop(next(iter(session.versions)))
+
+    @classmethod
+    def _remember_impact_versions(
+        cls, session: ChatSession, result: EligibilityWhatIfResponse
+    ) -> None:
+        cls._update_versions(session, [item.after for item in result.items])
+        for item in result.unchanged:
+            session.versions[item.scholarship_id] = item.version_id
+        while len(session.versions) > 100:
+            session.versions.pop(next(iter(session.versions)))
+
+    @staticmethod
+    def _impact_drift(session: ChatSession, result: EligibilityWhatIfResponse) -> list[str]:
+        changed = detect_version_drift(session.versions, [item.after for item in result.items])
+        drifted_ids = {item.scholarship_id for item in changed}
+        for item in result.unchanged:
+            if (
+                item.scholarship_id in session.versions
+                and session.versions[item.scholarship_id] != item.version_id
+            ):
+                drifted_ids.add(item.scholarship_id)
+        return sorted(drifted_ids)
+
+    @staticmethod
+    def _remember(session: ChatSession, message: str, parsed: NLUResult | None) -> None:
+        session.turn_count += 1
+        session.messages.append(message)
+        while len(session.messages) > settings.CHAT_HISTORY_TURNS:
+            session.messages.popleft()
+        if parsed:
+            session.last_intent = parsed.intent.value
+            session.last_slots = {item.attribute: item.raw_value for item in parsed.changes}
+
+    @staticmethod
+    def _response(session: ChatSession, blocks: list[ChatBlock]) -> ChatMessageResponse:
+        if session.turn_limit_reset_notice:
+            blocks = [
+                NoticeBlock(code="session_restarted", text=text("session_limit_reset")),
+                *blocks,
+            ]
+            session.turn_limit_reset_notice = False
+        return ChatMessageResponse(
+            session_id=session.id,
+            blocks=blocks,
+            quick_replies=[
+                {"label": text("quick_check"), "action": "check"},
+                {"label": text("quick_what_if"), "action": "what_if"},
+                {"label": text("quick_help"), "action": "help"},
+            ],
+        )
+
+
+class ChatServiceUnavailable(RuntimeError):
+    pass

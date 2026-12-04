@@ -1,0 +1,24 @@
+- message: "Am I eligible for JPA PPN?"
+  result: {intent: check_eligibility, mode: unclear, scholarship_mentions: [JPA PPN], scope: named, changes: [], language: en, confidence: 0.95}
+- message: "Kenapa saya tak layak untuk JPA?"
+  result: {intent: explain, mode: unclear, scholarship_mentions: [JPA], scope: named, changes: [], language: ms, confidence: 0.91}
+- message: "What information is still missing?"
+  result: {intent: list_missing, mode: unclear, scholarship_mentions: [], scope: saved, changes: [], language: en, confidence: 0.94}
+- message: "What if my CGPA is 3.90?"
+  result: {intent: what_if, mode: hypothetical, scholarship_mentions: [], scope: saved, changes: [{attribute: cgpa, raw_value: "3.90", unknown: false}], language: en, confidence: 0.97}
+- message: "Kalau PNGK saya 3.8, macam mana?"
+  result: {intent: what_if, mode: hypothetical, scholarship_mentions: [], scope: saved, changes: [{attribute: cgpa, raw_value: "3.8", unknown: false}], language: ms, confidence: 0.91}
+- message: "My household income is now RM 4,500 per month"
+  result: {intent: propose_change, mode: actual, scholarship_mentions: [], scope: saved, changes: [{attribute: household_income, raw_value: "RM 4,500 per month", unknown: false}], language: en, confidence: 0.96}
+- message: "Pendapatan isi rumah saya sekarang RM3,200 sebulan"
+  result: {intent: propose_change, mode: actual, scholarship_mentions: [], scope: saved, changes: [{attribute: household_income, raw_value: "RM3,200 sebulan", unknown: false}], language: ms, confidence: 0.91}
+- message: "My CGPA is 3.6 now"
+  result: {intent: propose_change, mode: actual, scholarship_mentions: [], scope: saved, changes: [{attribute: cgpa, raw_value: "3.6", unknown: false}], language: en, confidence: 0.90}
+- message: "Please change my field to Computer Science"
+  result: {intent: propose_change, mode: actual, scholarship_mentions: [], scope: saved, changes: [{attribute: intended_field, raw_value: "Computer Science", unknown: false}], language: en, confidence: 0.90}
+- message: "My income is RM 0 per month"
+  result: {intent: propose_change, mode: actual, scholarship_mentions: [], scope: saved, changes: [{attribute: household_income, raw_value: "RM 0 per month", unknown: false}], language: en, confidence: 0.94}
+- message: "I don't know my household income"
+  result: {intent: propose_change, mode: actual, scholarship_mentions: [], scope: saved, changes: [{attribute: household_income, raw_value: null, unknown: true}], language: en, confidence: 0.90}
+- message: "Will I win this scholarship?"
+  result: {intent: out_of_scope, mode: unclear, scholarship_mentions: [], scope: null, changes: [], language: en, confidence: 0.99}
