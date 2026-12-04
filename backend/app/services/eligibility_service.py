@@ -356,7 +356,7 @@ def _changed_requirements(
     for requirement_id in sorted(previous.keys() | current.keys()):
         old = previous.get(requirement_id)
         new = current.get(requirement_id)
-        if old and new and old.state == new.state and old.student_value == new.student_value:
+        if old and new and old.state == new.state:
             continue
         changes.append(
             RequirementImpactChange(

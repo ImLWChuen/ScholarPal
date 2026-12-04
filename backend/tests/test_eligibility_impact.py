@@ -8,6 +8,7 @@ from httpx import AsyncClient
 from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.core.security import create_access_token
 from app.core.seed import (
     DEMO_STUDENT_PROFILE,
     SAMPLE_REQUIREMENTS,
@@ -15,7 +16,6 @@ from app.core.seed import (
     SAMPLE_SOURCES,
     SAMPLE_VERSIONS,
 )
-from app.core.security import create_access_token
 from app.domain.applications_interviews.models import (
     Application,
     ApplicationStage,
@@ -50,6 +50,20 @@ STUDENT_ID = "student-demo-123"
 KHAZANAH_ID = "sch-khazanah-global-2026"
 JPA_ID = "sch-jpa-ppn-2026"
 PETRONAS_ID = "sch-petronas-pesp-2026"
+
+
+def _make_query_counter(sink: list[str]):
+    def count_query(
+        connection: Any,
+        cursor: Any,
+        statement: str,
+        parameters: Any,
+        context: Any,
+        executemany: bool,
+    ) -> None:
+        sink.append(statement)
+
+    return count_query
 
 
 def _requirement(
@@ -175,9 +189,7 @@ def test_unresolved_requirement_reason_codes(
 
 
 def test_rule_two_precedence_and_empty_requirement_reason() -> None:
-    optional_unknown = _requirement(
-        "household_income", "lte", 5000, mandatory=False
-    )
+    optional_unknown = _requirement("household_income", "lte", 5000, mandatory=False)
     overall, evaluations, _, overall_reason = evaluate_requirements(
         _seed_profile(), [optional_unknown]
     )
@@ -329,10 +341,7 @@ async def test_seed_golden_evaluations_and_what_if(
         assert jpa_what_if.evaluated_count == 1
         assert len(jpa_what_if.items) == 1
         assert jpa_what_if.items[0].before.overall_result == OverallEligibility.MEETS_REQUIREMENTS
-        assert (
-            jpa_what_if.items[0].after.overall_result
-            == OverallEligibility.DOES_NOT_MEET
-        )
+        assert jpa_what_if.items[0].after.overall_result == OverallEligibility.DOES_NOT_MEET
         assert jpa_what_if.items[0].before.version_id == jpa_what_if.items[0].after.version_id
 
         saved_what_if = await what_if(
@@ -372,8 +381,7 @@ async def test_seed_golden_evaluations_and_what_if(
             ),
         )
         assert (
-            khazanah_boundary.items[0].after.overall_result
-            == OverallEligibility.MEETS_REQUIREMENTS
+            khazanah_boundary.items[0].after.overall_result == OverallEligibility.MEETS_REQUIREMENTS
         )
 
 
@@ -460,18 +468,8 @@ async def test_what_if_does_not_write_and_batches_database_reads(
         before_snapshot = await snapshot()
         for scope_ids in ([KHAZANAH_ID], [KHAZANAH_ID, JPA_ID]):
             statements: list[str] = []
-
-            def count_query(
-                connection: Any,
-                cursor: Any,
-                statement: str,
-                parameters: Any,
-                context: Any,
-                executemany: bool,
-            ) -> None:
-                statements.append(statement)
-
             sync_engine = db.bind.sync_engine
+            count_query = _make_query_counter(statements)
             event.listen(sync_engine, "before_cursor_execute", count_query)
             try:
                 contexts = await load_scholarship_contexts(db, list(scope_ids))

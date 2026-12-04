@@ -243,8 +243,7 @@ class ExtractedRequirement(BaseModel):
         op = self.operator.value
 
         if op in {RequirementOperator.LT.value, RequirementOperator.GT.value} and (
-            req_type not in _NUMERIC_TYPES
-            or req_type == RequirementType.ACADEMIC_CGPA_OR_SPM.value
+            req_type not in _NUMERIC_TYPES or req_type == RequirementType.ACADEMIC_CGPA_OR_SPM.value
         ):
             raise ValueError(f"Operator '{op}' is only valid for numeric requirements.")
 
