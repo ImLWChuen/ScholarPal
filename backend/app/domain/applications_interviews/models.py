@@ -227,6 +227,7 @@ class Interview(Base):
     scheduled_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, index=True
     )
+    duration_minutes: Mapped[int] = mapped_column(Integer, default=60, nullable=False)
     location_or_url: Mapped[str | None] = mapped_column(String, nullable=True)
     location_or_link = synonym("location_or_url")
     format: Mapped[str] = mapped_column(String, default="in-person", nullable=False)

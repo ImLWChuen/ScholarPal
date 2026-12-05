@@ -86,25 +86,58 @@ make seed
 
 ## 4. Local Manual Development (Without Docker)
 
+> **Note for `.env` users:** The default `.env` sets `POSTGRES_SERVER=db` for Docker Compose. When running the backend directly on your host machine, make sure PostgreSQL is running on `localhost:5432` (e.g. `docker compose up -d db`) and override `POSTGRES_SERVER=localhost` in your shell.
+
 ### Backend (`/backend`)
-```bash
+
+Windows PowerShell:
+```powershell
+# Optional: start only PostgreSQL via Docker if not installed natively
+docker compose up -d db
+
 cd backend
 python -m venv .venv
-.venv\Scripts\activate      # Windows
-# source .venv/bin/activate # macOS/Linux
+.\.venv\Scripts\Activate.ps1
 
 pip install -e ".[dev]" greenlet
+$env:POSTGRES_SERVER="localhost"
 alembic upgrade head
 python -m app.core.seed
 uvicorn app.main:app --reload --port 8000
 ```
 
-### Frontend (`/frontend`)
+macOS / Linux:
 ```bash
+cd backend
+python -m venv .venv
+source .venv/bin/activate
+
+pip install -e ".[dev]" greenlet
+POSTGRES_SERVER=localhost alembic upgrade head
+POSTGRES_SERVER=localhost python -m app.core.seed
+POSTGRES_SERVER=localhost uvicorn app.main:app --reload --port 8000
+```
+
+> **Optional SQLite local fallback (no PostgreSQL required):**
+> ```powershell
+> $env:POSTGRES_SERVER=""
+> $env:DATABASE_URL="sqlite+aiosqlite:///./scholarpal_dev.db"
+> alembic upgrade head
+> python -m app.core.seed
+> uvicorn app.main:app --reload --port 8000
+> ```
+
+- **Backend API**: [http://localhost:8000](http://localhost:8000)
+- **Swagger Docs**: [http://localhost:8000/docs](http://localhost:8000/docs)
+- **Health Check**: [http://localhost:8000/health](http://localhost:8000/health)
+
+### Frontend (`/frontend`)
+```powershell
 cd frontend
 npm install
 npm run dev
 ```
+- **Frontend**: [http://localhost:5173](http://localhost:5173) (proxies `/api` to `http://127.0.0.1:8000`)
 
 ### Crawler (`/crawler`)
 ```bash

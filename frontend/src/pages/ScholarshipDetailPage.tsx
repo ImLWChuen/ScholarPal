@@ -4,12 +4,9 @@ import {
   getStoredScholarship,
   getStoredProfile,
   saveStoredProfile,
-  getStoredApplications,
-  saveStoredApplications,
   evaluateEligibility,
   MockScholarship,
   MockStudentProfile,
-  MockApplication,
 } from "../mock/mockData";
 import {
   ApplicationStage,
@@ -17,6 +14,17 @@ import {
   RequirementOutcome,
   StudyLevel,
 } from "../types";
+import type { DocumentChecklistItemRead } from "../types/api";
+import { useAuth } from "../features/auth/AuthContext";
+import {
+  useApplicationChecklist,
+  useCreateApplication,
+  useCreateChecklistItem,
+  useMyApplications,
+  useSyncChecklistRequirements,
+  useUpdateChecklistItem,
+} from "../features/preparation/hooks";
+import { parseProfileApiError } from "../api/profiles";
 import { Card, Button, Input, Badge } from "../components/ui";
 import {
   FreshnessBadge,
@@ -58,9 +66,14 @@ export const ScholarshipDetailPage: React.FC = () => {
   const [simulatedField, setSimulatedField] = useState<string>(profile.field_of_study);
   const [hasSimulated, setHasSimulated] = useState<boolean>(false);
   const [applySuccessNotice, setApplySuccessNotice] = useState<boolean>(false);
+  const [checklistError, setChecklistError] = useState<string | null>(null);
+  const [editingItemId, setEditingItemId] = useState<string | null>(null);
+  const [notesDraft, setNotesDraft] = useState<string>("");
+  const [fileNameDraft, setFileNameDraft] = useState<string>("");
 
-  // Application Tracking & Checklist State
-  const [applications, setApplications] = useState<MockApplication[]>(getStoredApplications());
+  const { isAuthenticated } = useAuth();
+  const { data: applications = [] } = useMyApplications(isAuthenticated);
+  const createApplicationMutation = useCreateApplication();
 
   useEffect(() => {
     if (id) {
@@ -102,55 +115,103 @@ export const ScholarshipDetailPage: React.FC = () => {
   };
   const simulatedEval = evaluateEligibility(scholarship, simulatedProfile);
 
-  // Existing application check
-  const existingApp = applications.find((a) => a.scholarship_id === scholarship.id);
+  // Existing active application check (Rule: Withdrawn applications can be re-tracked)
+  const existingApp = applications.find(
+    (a) => a.scholarship_id === scholarship.id && a.stage !== ApplicationStage.WITHDRAWN
+  );
 
-  // Toggle checklist item readiness
-  const handleToggleChecklist = (docId: string) => {
-    if (!existingApp) {
-      alert("Please track this application first before updating checklist readiness.");
-      return;
+  const {
+    data: checklistData,
+    isLoading: isChecklistLoading,
+    isError: isChecklistError,
+    error: checklistLoadError,
+  } = useApplicationChecklist(existingApp?.id, isAuthenticated && Boolean(existingApp?.id));
+
+  const updateChecklistMutation = useUpdateChecklistItem(existingApp?.id ?? "");
+  const createChecklistMutation = useCreateChecklistItem(existingApp?.id ?? "");
+  const syncChecklistMutation = useSyncChecklistRequirements(existingApp?.id ?? "");
+
+  // Toggle checklist item readiness via backend API
+  const handleToggleChecklist = async (item: DocumentChecklistItemRead) => {
+    if (!existingApp) return;
+    setChecklistError(null);
+    try {
+      await updateChecklistMutation.mutateAsync({
+        itemId: item.id,
+        payload: { is_ready: !item.is_ready },
+      });
+    } catch (err) {
+      setChecklistError(parseProfileApiError(err).message);
     }
-    const updatedApps = applications.map((app) => {
-      if (app.id === existingApp.id) {
-        const updatedChecklist = app.checklist.map((item) =>
-          item.required_document_id === docId ? { ...item, is_ready: !item.is_ready } : item
-        );
-        return { ...app, checklist: updatedChecklist };
-      }
-      return app;
-    });
-    setApplications(updatedApps);
-    saveStoredApplications(updatedApps);
   };
 
-  // Add to tracked applications
-  const handleStartTracking = () => {
+  const handleOpenItemEditor = (item: DocumentChecklistItemRead) => {
+    setEditingItemId(item.id);
+    setNotesDraft(item.notes ?? "");
+    setFileNameDraft(item.file_name ?? "");
+    setChecklistError(null);
+  };
+
+  const handleSaveItemMetadata = async (itemId: string) => {
+    if (!existingApp) return;
+    setChecklistError(null);
+    try {
+      await updateChecklistMutation.mutateAsync({
+        itemId,
+        payload: {
+          notes: notesDraft.trim() || null,
+          file_name: fileNameDraft.trim() || null,
+        },
+      });
+      setEditingItemId(null);
+    } catch (err) {
+      setChecklistError(parseProfileApiError(err).message);
+    }
+  };
+
+  const handleAddMissingDocument = async (requiredDocumentId: string) => {
+    if (!existingApp) return;
+    setChecklistError(null);
+    try {
+      await createChecklistMutation.mutateAsync({
+        required_document_id: requiredDocumentId,
+        is_ready: false,
+      });
+    } catch (err) {
+      setChecklistError(parseProfileApiError(err).message);
+    }
+  };
+
+  const handleSyncRequirements = async () => {
+    if (!existingApp) return;
+    setChecklistError(null);
+    try {
+      await syncChecklistMutation.mutateAsync();
+    } catch (err) {
+      setChecklistError(parseProfileApiError(err).message);
+    }
+  };
+
+  // Add to tracked applications via POST /api/v1/applications
+  const handleStartTracking = async () => {
+    if (!isAuthenticated) {
+      navigate("/login");
+      return;
+    }
     if (existingApp) {
       navigate("/applications");
       return;
     }
-
-    const newApp: MockApplication = {
-      id: `app-${Date.now()}`,
-      scholarship_id: scholarship.id,
-      student_id: profile.id,
-      stage: ApplicationStage.SAVED,
-      checklist: scholarship.required_documents.map((doc) => ({
-        required_document_id: doc.id,
-        name: doc.name,
-        is_ready: false,
-      })),
-      tasks: [
-        { id: `tsk-1-${Date.now()}`, title: "Review official guidelines PDF", is_completed: false },
-        { id: `tsk-2-${Date.now()}`, title: "Gather certified documents", is_completed: false },
-      ],
-    };
-
-    const updated = [...applications, newApp];
-    setApplications(updated);
-    saveStoredApplications(updated);
-    setActiveTab("checklist");
+    setChecklistError(null);
+    try {
+      await createApplicationMutation.mutateAsync({
+        scholarshipId: scholarship.id,
+      });
+      setActiveTab("checklist");
+    } catch (err) {
+      setChecklistError(parseProfileApiError(err).message);
+      setActiveTab("checklist");
+    }
   };
 
   // Apply What-If proposed values to persistent profile (Figure 12)
@@ -196,11 +257,8 @@ export const ScholarshipDetailPage: React.FC = () => {
     setHasSimulated(false);
   };
 
-  // Document Readiness calculations
-  const totalDocs = scholarship.required_documents.length;
-  const readyDocs = existingApp
-    ? existingApp.checklist.filter((c) => c.is_ready).length
-    : 0;
+  // Document Readiness calculations come from authoritative backend response
+  const backendReadiness = checklistData?.readiness ?? null;
 
   return (
     <div className="page-scholarship-detail">
@@ -252,8 +310,13 @@ export const ScholarshipDetailPage: React.FC = () => {
           </div>
 
           {!existingApp ? (
-            <Button onClick={handleStartTracking} size="sm">
-              <PlusCircle size={14} style={{ marginRight: 6 }} /> Track Application
+            <Button
+              onClick={handleStartTracking}
+              size="sm"
+              disabled={createApplicationMutation.isPending}
+            >
+              <PlusCircle size={14} style={{ marginRight: 6 }} />
+              {createApplicationMutation.isPending ? "Tracking..." : "Track Application"}
             </Button>
           ) : (
             <Link to="/applications">
@@ -495,71 +558,234 @@ export const ScholarshipDetailPage: React.FC = () => {
       {activeTab === "checklist" && (
         <div className="tab-pane-checklist">
           {/* Readiness Bar Card */}
-          <Card title="Document Readiness Evaluation" subtitle="Section 5.4 Readiness Metric Calculation">
-            <ReadinessBar readyCount={readyDocs} totalCount={totalDocs} showCounts={true} />
+          <Card title="Document Readiness Evaluation" subtitle="Backend-calculated readiness percentage">
+            <ReadinessBar readiness={backendReadiness} showCounts={true} />
 
             <div className="formula-explanation">
-              <code>Document Readiness = (Known Ready Documents / Total Known Required Documents) * 100%</code>
+              <code>Document Readiness = (Known Required Documents Ready / Total Known Required Documents) * 100%</code>
               <p>
-                If no documents are specified by the provider, readiness displays <strong>"Not Available"</strong> rather than an assumed 100%.
+                Optional documents do not affect readiness. If no required documents are specified by
+                the provider, readiness displays <strong>N/A (Not Available)</strong> rather than
+                100%.
               </p>
             </div>
           </Card>
 
+          {checklistError && (
+            <div className="alert-banner danger-banner" role="alert">
+              <AlertTriangle size={18} />
+              <span>{checklistError}</span>
+            </div>
+          )}
+
+          {isChecklistError && (
+            <div className="alert-banner danger-banner" role="alert">
+              <AlertTriangle size={18} />
+              <span>Failed to load checklist: {parseProfileApiError(checklistLoadError).message}</span>
+            </div>
+          )}
+
+          {/* Version Updates Banner */}
+          {checklistData?.has_version_updates && (
+            <div className="alert-banner warning-banner" role="status">
+              <AlertTriangle size={18} />
+              <div style={{ flex: 1 }}>
+                <strong>Scholarship requirements updated:</strong> New or revised document
+                requirements were published. Your existing progress has been preserved.
+              </div>
+              {checklistData.missing_documents && checklistData.missing_documents.length > 0 && (
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={handleSyncRequirements}
+                  disabled={syncChecklistMutation.isPending}
+                >
+                  {syncChecklistMutation.isPending ? "Syncing..." : "Sync New Requirements"}
+                </Button>
+              )}
+            </div>
+          )}
+
           {/* Interactive Document Checklist Items */}
           <Card
-            title="Required Documents Checklist"
-            subtitle="Mark documents as verified and ready for official provider submission"
+            title="Document Checklist"
+            subtitle="Track document readiness and preparation notes without uploading sensitive files"
           >
-            {!existingApp ? (
+            {!isAuthenticated ? (
+              <div className="checklist-empty-prompt">
+                <p>Sign in as a student to track this application and save your checklist.</p>
+                <Link to="/login">
+                  <Button>Sign In to Track</Button>
+                </Link>
+              </div>
+            ) : !existingApp ? (
               <div className="checklist-empty-prompt">
                 <p>You have not yet tracked this scholarship in your applications.</p>
-                <Button onClick={handleStartTracking}>
-                  <PlusCircle size={16} style={{ marginRight: 6 }} /> Start Tracking This Scholarship
+                <Button
+                  onClick={handleStartTracking}
+                  disabled={createApplicationMutation.isPending}
+                >
+                  <PlusCircle size={16} style={{ marginRight: 6 }} />
+                  {createApplicationMutation.isPending
+                    ? "Starting..."
+                    : "Start Tracking This Scholarship"}
                 </Button>
               </div>
+            ) : isChecklistLoading ? (
+              <p className="form-help">Loading your checklist...</p>
             ) : (
-              <div className="checklist-items-table">
-                {existingApp.checklist.map((item) => {
-                  const docDef = scholarship.required_documents.find(
-                    (d) => d.id === item.required_document_id
-                  );
+              <>
+                {(!checklistData?.items || checklistData.items.length === 0) &&
+                (!checklistData?.missing_documents ||
+                  checklistData.missing_documents.length === 0) ? (
+                  <p className="form-help">
+                    No document requirements have been recorded for an approved version of this
+                    scholarship yet. Readiness is N/A.
+                  </p>
+                ) : (
+                  <div className="checklist-items-table">
+                    {checklistData.items.map((item) => {
+                      const isOptional = item.is_mandatory === false;
+                      const isRowEditing = editingItemId === item.id;
 
-                  return (
-                    <div key={item.required_document_id} className="checklist-row">
-                      <div className="checklist-checkbox-col">
-                        <input
-                          type="checkbox"
-                          id={`chk-${item.required_document_id}`}
-                          checked={item.is_ready}
-                          onChange={() => handleToggleChecklist(item.required_document_id)}
-                          className="checklist-checkbox"
-                        />
-                      </div>
-                      <div className="checklist-info-col">
-                        <label
-                          htmlFor={`chk-${item.required_document_id}`}
-                          className={`doc-title ${item.is_ready ? "ready-text" : ""}`}
-                        >
-                          {item.name}
-                        </label>
-                        {docDef?.format_instructions && (
-                          <span className="doc-instructions">
-                            Instructions: {docDef.format_instructions}
-                          </span>
-                        )}
-                      </div>
-                      <div className="checklist-status-col">
-                        {item.is_ready ? (
-                          <Badge variant="success">Ready ✓</Badge>
-                        ) : (
-                          <Badge variant="warning">Pending Upload / Verification</Badge>
-                        )}
-                      </div>
+                      return (
+                        <div key={item.id} className="checklist-row" style={{ alignItems: "flex-start" }}>
+                          <div className="checklist-checkbox-col">
+                            <input
+                              type="checkbox"
+                              id={`chk-${item.id}`}
+                              checked={Boolean(item.is_ready)}
+                              onChange={() => handleToggleChecklist(item)}
+                              disabled={updateChecklistMutation.isPending}
+                              className="checklist-checkbox"
+                            />
+                          </div>
+                          <div className="checklist-info-col" style={{ flex: 1 }}>
+                            <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
+                              <label
+                                htmlFor={`chk-${item.id}`}
+                                className={`doc-title ${item.is_ready ? "ready-text" : ""}`}
+                              >
+                                {item.document_name || item.required_document_id}
+                              </label>
+                              <Badge variant={isOptional ? "neutral" : "info"}>
+                                {isOptional ? "Optional" : "Required"}
+                              </Badge>
+                              {item.is_current_version === false && (
+                                <Badge variant="warning">Previous Version</Badge>
+                              )}
+                            </div>
+
+                            {item.document_description && (
+                              <span className="doc-instructions">{item.document_description}</span>
+                            )}
+                            {item.format_instructions && (
+                              <span className="doc-instructions">
+                                Instructions: {item.format_instructions}
+                              </span>
+                            )}
+
+                            {!isRowEditing ? (
+                              <div style={{ marginTop: "0.35rem", fontSize: "0.85rem", color: "#4E493F" }}>
+                                {item.file_name && (
+                                  <div>
+                                    File ref: <code>{item.file_name}</code>
+                                  </div>
+                                )}
+                                {item.notes && <div>Notes: {item.notes}</div>}
+                                <button
+                                  type="button"
+                                  className="signin-register-link"
+                                  style={{ marginTop: "0.25rem", fontSize: "0.82rem" }}
+                                  onClick={() => handleOpenItemEditor(item)}
+                                >
+                                  {item.notes || item.file_name ? "Edit notes / file ref" : "Add notes / file ref"}
+                                </button>
+                              </div>
+                            ) : (
+                              <div style={{ marginTop: "0.5rem", display: "flex", flexDirection: "column", gap: "0.45rem" }}>
+                                <Input
+                                  placeholder="File reference name (e.g. transcript_2026.pdf)"
+                                  aria-label="File reference name"
+                                  value={fileNameDraft}
+                                  onChange={(e) => setFileNameDraft(e.target.value)}
+                                />
+                                <Input
+                                  placeholder="Preparation notes (e.g. Certified by registrar)"
+                                  aria-label="Checklist notes"
+                                  value={notesDraft}
+                                  onChange={(e) => setNotesDraft(e.target.value)}
+                                />
+                                <div style={{ display: "flex", gap: "0.5rem" }}>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    onClick={() => handleSaveItemMetadata(item.id)}
+                                    disabled={updateChecklistMutation.isPending}
+                                  >
+                                    Save
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() => setEditingItemId(null)}
+                                  >
+                                    Cancel
+                                  </Button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                          <div className="checklist-status-col">
+                            {item.is_ready ? (
+                              <Badge variant="success">Ready ✓</Badge>
+                            ) : (
+                              <Badge variant="warning">Not Ready</Badge>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {checklistData?.missing_documents && checklistData.missing_documents.length > 0 && (
+                  <div style={{ marginTop: "1.25rem", paddingTop: "1rem", borderTop: "1px solid #EBE3D5" }}>
+                    <h4 style={{ margin: "0 0 0.6rem", fontSize: "0.95rem" }}>
+                      Missing / Newly Added Requirements ({checklistData.missing_documents.length})
+                    </h4>
+                    <div className="checklist-items-table">
+                      {checklistData.missing_documents.map((doc) => (
+                        <div key={doc.required_document_id} className="checklist-row">
+                          <div className="checklist-info-col" style={{ flex: 1 }}>
+                            <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
+                              <span className="doc-title">{doc.name}</span>
+                              <Badge variant={doc.is_mandatory ? "info" : "neutral"}>
+                                {doc.is_mandatory ? "Required" : "Optional"}
+                              </Badge>
+                            </div>
+                            {doc.format_instructions && (
+                              <span className="doc-instructions">
+                                Instructions: {doc.format_instructions}
+                              </span>
+                            )}
+                          </div>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => handleAddMissingDocument(doc.required_document_id)}
+                            disabled={createChecklistMutation.isPending}
+                          >
+                            Add to Checklist
+                          </Button>
+                        </div>
+                      ))}
                     </div>
-                  );
-                })}
-              </div>
+                  </div>
+                )}
+              </>
             )}
           </Card>
         </div>

@@ -415,3 +415,369 @@ async def test_application_checklist_and_readiness_flow(
             headers=headers_b,
         )
     ).status_code == 404
+
+
+async def test_checklist_optional_docs_integrity_and_version_revision(
+    async_client: AsyncClient,
+    async_db: async_sessionmaker[AsyncSession],
+    seeded_student: dict[str, str],
+) -> None:
+    headers_a = {"Authorization": f"Bearer {seeded_student['token_a']}"}
+
+    async with async_db() as session:
+        sch_a = Scholarship(
+            id="sch-opt-rev",
+            title="Optional & Revised Scholarship",
+            provider="Yayasan Test",
+            official_portal_url="https://rev.example.org",
+        )
+        ver_1 = ScholarshipVersion(
+            id="ver-opt-rev-1",
+            scholarship_id="sch-opt-rev",
+            application_cycle="2026",
+            version_number=1,
+            title="Optional & Revised Scholarship v1",
+            status=VersionStatus.APPROVED.value,
+        )
+        doc_req = RequiredDocument(
+            id="doc-rev-req-1",
+            scholarship_version_id="ver-opt-rev-1",
+            name="Certified Transcript",
+            is_mandatory=True,
+            format_instructions="PDF signed by registrar",
+        )
+        doc_opt = RequiredDocument(
+            id="doc-rev-opt-1",
+            scholarship_version_id="ver-opt-rev-1",
+            name="Recommendation Letter",
+            is_mandatory=False,
+        )
+
+        # Cross-scholarship document
+        sch_other = Scholarship(
+            id="sch-other-cross",
+            title="Other Scholarship",
+            provider="Other Provider",
+            official_portal_url="https://other.example.org",
+        )
+        ver_other = ScholarshipVersion(
+            id="ver-other-cross-1",
+            scholarship_id="sch-other-cross",
+            application_cycle="2026",
+            version_number=1,
+            title="Other Scholarship v1",
+            status=VersionStatus.APPROVED.value,
+        )
+        doc_other = RequiredDocument(
+            id="doc-other-1",
+            scholarship_version_id="ver-other-cross-1",
+            name="Foreign Doc",
+            is_mandatory=True,
+        )
+        session.add_all([sch_a, ver_1, doc_req, doc_opt, sch_other, ver_other, doc_other])
+        await session.commit()
+
+    # Create application -> seeds both mandatory and optional docs
+    resp_app = await async_client.post(
+        "/api/v1/applications",
+        json={"scholarship_id": "sch-opt-rev"},
+        headers=headers_a,
+    )
+    assert resp_app.status_code == 201
+    app_id = resp_app.json()["id"]
+
+    chk = (await async_client.get(f"/api/v1/applications/{app_id}/checklist", headers=headers_a)).json()
+    assert len(chk["items"]) == 2
+    opt_item = next(i for i in chk["items"] if i["required_document_id"] == "doc-rev-opt-1")
+    req_item = next(i for i in chk["items"] if i["required_document_id"] == "doc-rev-req-1")
+    assert req_item["document_name"] == "Certified Transcript"
+    assert req_item["format_instructions"] == "PDF signed by registrar"
+    assert req_item["is_mandatory"] is True
+    assert opt_item["is_mandatory"] is False
+
+    # Marking ONLY the optional document ready must NOT change mandatory readiness (stays 0%)
+    await async_client.patch(
+        f"/api/v1/applications/{app_id}/checklist/{opt_item['id']}",
+        json={"is_ready": True},
+        headers=headers_a,
+    )
+    read_after_opt = (
+        await async_client.get(f"/api/v1/applications/{app_id}/readiness", headers=headers_a)
+    ).json()
+    assert read_after_opt["ready_count"] == 0
+    assert read_after_opt["total_required"] == 1
+    assert read_after_opt["readiness_percentage"] == 0.0
+    assert read_after_opt["status"] == "not_started"
+
+    # Duplicate checklist item must return 409
+    dup_resp = await async_client.post(
+        f"/api/v1/applications/{app_id}/checklist",
+        json={"required_document_id": "doc-rev-req-1", "is_ready": False},
+        headers=headers_a,
+    )
+    assert dup_resp.status_code == 409
+
+    # Cross-scholarship document must return 422
+    cross_resp = await async_client.post(
+        f"/api/v1/applications/{app_id}/checklist",
+        json={"required_document_id": "doc-other-1", "is_ready": False},
+        headers=headers_a,
+    )
+    assert cross_resp.status_code == 422
+
+    # Mark v1 mandatory doc ready
+    await async_client.patch(
+        f"/api/v1/applications/{app_id}/checklist/{req_item['id']}",
+        json={"is_ready": True, "notes": "Verified by faculty"},
+        headers=headers_a,
+    )
+
+    # Approve a revised ScholarshipVersion v2 with a new mandatory requirement
+    async with async_db() as session:
+        ver_2 = ScholarshipVersion(
+            id="ver-opt-rev-2",
+            scholarship_id="sch-opt-rev",
+            application_cycle="2026",
+            version_number=2,
+            title="Optional & Revised Scholarship v2",
+            status=VersionStatus.APPROVED.value,
+        )
+        doc_v2 = RequiredDocument(
+            id="doc-rev-req-v2",
+            scholarship_version_id="ver-opt-rev-2",
+            name="SPM Certificate",
+            is_mandatory=True,
+        )
+        session.add_all([ver_2, doc_v2])
+        await session.commit()
+
+    # Existing progress is preserved, missing doc is flagged, and has_version_updates is True
+    chk_v2 = (
+        await async_client.get(f"/api/v1/applications/{app_id}/checklist", headers=headers_a)
+    ).json()
+    assert chk_v2["has_version_updates"] is True
+    assert len(chk_v2["missing_documents"]) == 1
+    assert chk_v2["missing_documents"][0]["required_document_id"] == "doc-rev-req-v2"
+    preserved_req = next(i for i in chk_v2["items"] if i["id"] == req_item["id"])
+    assert preserved_req["is_ready"] is True
+    assert preserved_req["notes"] == "Verified by faculty"
+    assert preserved_req["is_current_version"] is False
+
+    # Sync adds only the missing slot without deleting existing items
+    synced = (
+        await async_client.post(f"/api/v1/applications/{app_id}/checklist/sync", headers=headers_a)
+    ).json()
+    assert len(synced["missing_documents"]) == 0
+    assert len(synced["items"]) == 3
+    assert any(i["required_document_id"] == "doc-rev-req-v2" and i["is_ready"] is False for i in synced["items"])
+    assert any(i["id"] == req_item["id"] and i["is_ready"] is True for i in synced["items"])
+
+
+async def test_application_lifecycle_uniqueness_and_metadata(
+    async_client: AsyncClient,
+    seeded_student: dict[str, str],
+    seeded_scholarships: dict[str, str],
+) -> None:
+    headers_a = {"Authorization": f"Bearer {seeded_student['token_a']}"}
+    headers_b = {"Authorization": f"Bearer {seeded_student['token_b']}"}
+    sch_id = seeded_scholarships["full"]
+
+    # 1. Create without student_id (or even with spoofed student_id) -> derived from auth token
+    resp_create = await async_client.post(
+        "/api/v1/applications",
+        json={"scholarship_id": sch_id, "student_id": seeded_student["user_b_id"]},
+        headers=headers_a,
+    )
+    assert resp_create.status_code == 201
+    created = resp_create.json()
+    app_id = created["id"]
+    assert created["student_id"] == seeded_student["user_a_id"]
+    assert created["stage"] == "Saved"
+    assert created["scholarship_title"] == "Full Checklist Scholarship 2026"
+    assert created["scholarship_provider"] == "Yayasan Full"
+    assert created["application_cycle"] == "2026"
+    assert created["official_portal_url"] == "https://full.example.org"
+    assert created["readiness"]["status"] == "not_started"
+
+    # 2. Duplicate active application -> 409 Conflict
+    resp_dup = await async_client.post(
+        "/api/v1/applications",
+        json={"scholarship_id": sch_id},
+        headers=headers_a,
+    )
+    assert resp_dup.status_code == 409
+
+    # 3. Transition through stages including Submitted with reference
+    for next_stage in ["Preparing", "Submitted", "Interview", "Offered", "Unsuccessful", "Withdrawn"]:
+        payload: dict[str, object] = {"stage": next_stage}
+        if next_stage == "Submitted":
+            payload["submitted_at"] = "2026-12-05T12:00:00Z"
+            payload["submission_reference"] = "FULL-2026-991"
+        resp_upd = await async_client.patch(
+            f"/api/v1/applications/{app_id}",
+            json=payload,
+            headers=headers_a,
+        )
+        assert resp_upd.status_code == 200
+        assert resp_upd.json()["stage"] == next_stage
+        if next_stage == "Submitted":
+            assert resp_upd.json()["submission_reference"] == "FULL-2026-991"
+
+    # 4. Reapplication after Withdrawn is allowed by partial unique index
+    resp_reapply = await async_client.post(
+        "/api/v1/applications",
+        json={"scholarship_id": sch_id},
+        headers=headers_a,
+    )
+    assert resp_reapply.status_code == 201
+    reapply_id = resp_reapply.json()["id"]
+    assert reapply_id != app_id
+
+    # 5. Student B cannot read, update, or delete Student A's application
+    assert (await async_client.get(f"/api/v1/applications/{reapply_id}", headers=headers_b)).status_code == 404
+    assert (await async_client.delete(f"/api/v1/applications/{reapply_id}", headers=headers_b)).status_code == 404
+
+    # 6. Student A can delete their application
+    resp_del = await async_client.delete(f"/api/v1/applications/{reapply_id}", headers=headers_a)
+    assert resp_del.status_code == 200
+
+
+async def test_interview_crud_timezone_overlap_and_audit(
+    async_client: AsyncClient,
+    async_db: async_sessionmaker[AsyncSession],
+    seeded_student: dict[str, str],
+    seeded_scholarships: dict[str, str],
+) -> None:
+    headers_a = {"Authorization": f"Bearer {seeded_student['token_a']}"}
+    headers_b = {"Authorization": f"Bearer {seeded_student['token_b']}"}
+
+    # Create two applications for Student A and one for Student B
+    app1_resp = await async_client.post(
+        "/api/v1/applications",
+        json={"scholarship_id": seeded_scholarships["full"]},
+        headers=headers_a,
+    )
+    app2_resp = await async_client.post(
+        "/api/v1/applications",
+        json={"scholarship_id": seeded_scholarships["empty"]},
+        headers=headers_a,
+    )
+    app_b_resp = await async_client.post(
+        "/api/v1/applications",
+        json={"scholarship_id": seeded_scholarships["full"]},
+        headers=headers_b,
+    )
+    assert app1_resp.status_code == 201
+    assert app2_resp.status_code == 201
+    assert app_b_resp.status_code == 201
+    app1_id = app1_resp.json()["id"]
+    app2_id = app2_resp.json()["id"]
+    app_b_id = app_b_resp.json()["id"]
+
+    # Invalid duration (< 15) must fail validation (422)
+    bad_dur = await async_client.post(
+        "/api/v1/interviews",
+        json={
+            "application_id": app1_id,
+            "round_name": "Short",
+            "scheduled_at": "2026-12-20T10:00:00",
+            "duration_minutes": 5,
+        },
+        headers=headers_a,
+    )
+    assert bad_dur.status_code == 422
+
+    # Student A cannot create an interview on Student B's application (404)
+    cross_app = await async_client.post(
+        "/api/v1/interviews",
+        json={
+            "application_id": app_b_id,
+            "round_name": "Unauthorized",
+            "scheduled_at": "2026-12-20T10:00:00",
+            "duration_minutes": 60,
+        },
+        headers=headers_a,
+    )
+    assert cross_app.status_code == 404
+
+    # 1. Create Interview 1 at 10:00 MYT (02:00 UTC) for 60 mins
+    int1_resp = await async_client.post(
+        "/api/v1/interviews",
+        json={
+            "application_id": app1_id,
+            "round_name": "Round 1",
+            "scheduled_at": "2026-12-20T10:00:00",
+            "duration_minutes": 60,
+            "format": "online",
+            "location_or_link": "Teams",
+        },
+        headers=headers_a,
+    )
+    assert int1_resp.status_code == 201
+    int1 = int1_resp.json()
+    assert int1["scheduled_at"].startswith("2026-12-20T02:00:00")
+    assert int1["end_at"].startswith("2026-12-20T03:00:00")
+    assert int1["scholarship_title"] == "Full Checklist Scholarship"
+    assert int1["has_conflict"] is False
+
+    # 2. Student B scheduling at the exact same time must NOT conflict with Student A
+    int_b_resp = await async_client.post(
+        "/api/v1/interviews",
+        json={
+            "application_id": app_b_id,
+            "round_name": "Student B Round",
+            "scheduled_at": "2026-12-20T10:30:00+08:00",
+            "duration_minutes": 60,
+        },
+        headers=headers_b,
+    )
+    assert int_b_resp.status_code == 201
+    assert int_b_resp.json()["has_conflict"] is False
+
+    # 3. Back-to-back interview for Student A at 11:00 MYT (03:00 UTC) must NOT conflict
+    int2_resp = await async_client.post(
+        "/api/v1/interviews",
+        json={
+            "application_id": app2_id,
+            "round_name": "Back-to-back",
+            "scheduled_at": "2026-12-20T11:00:00+08:00",
+            "duration_minutes": 45,
+        },
+        headers=headers_a,
+    )
+    assert int2_resp.status_code == 201
+    assert int2_resp.json()["has_conflict"] is False
+
+    # 4. Reschedule Interview 2 to 10:30 MYT -> overlaps Interview 1 (10:00-11:00 MYT)
+    resched_resp = await async_client.patch(
+        f"/api/v1/interviews/{int2_resp.json()['id']}",
+        json={
+            "scheduled_at": "2026-12-20T10:30:00+08:00",
+            "status": "rescheduled",
+        },
+        headers=headers_a,
+    )
+    assert resched_resp.status_code == 200
+    resched = resched_resp.json()
+    assert resched["has_conflict"] is True
+    assert int1["id"] in resched["conflicting_interview_ids"]
+
+    # Verify audit log recorded reschedule
+    async with async_db() as session:
+        audit_row = (
+            await session.execute(
+                select(AuditLog).where(
+                    AuditLog.entity_type == "interview",
+                    AuditLog.entity_id == resched["id"],
+                    AuditLog.action == "interview_rescheduled",
+                )
+            )
+        ).scalar_one_or_none()
+        assert audit_row is not None
+
+    # 5. Delete Interview 2
+    del_resp = await async_client.delete(
+        f"/api/v1/interviews/{resched['id']}",
+        headers=headers_a,
+    )
+    assert del_resp.status_code == 200
