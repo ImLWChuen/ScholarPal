@@ -1,6 +1,6 @@
 # ScholarPal Assistant Setup
 
-This setup follows the implementation blueprint through Phase 2. It provides a deterministic eligibility service and durable, confirmed profile-change proposals for a later chat layer. Chat and LLM providers are still separate work.
+This setup follows the implementation blueprint through Phase 3. It provides deterministic eligibility, durable profile-change proposals, and an opt-in chat backend. The frontend remains a dummy prototype and is not connected to the chat API yet.
 
 ## Current backend slice
 
@@ -30,7 +30,7 @@ This setup follows the implementation blueprint through Phase 2. It provides a d
 | Version consistency | Scholarship, latest approved version, and requirements are loaded in bounded batch queries before evaluation, so before and after use the same version. |
 | Ordering | What-if regressions sort before improvements, then other requirement changes. Within a group, results sort by soonest non-expired deadline, title, and ID. |
 | Demo data | The `all` scope excludes scholarships whose status is `demo`. Saved records and explicitly named demo records can still be evaluated. |
-| Deadlines | The eligibility engine does not alter scholarship status or decide whether an application window has passed. A later renderer should compute `deadline_passed` using an injectable clock. |
+| Deadlines | The eligibility engine does not alter scholarship status or decide whether an application window has passed. The chat renderer computes `deadline_passed` and its official-portal note with an injectable clock. |
 | Proposal expiry | Proposal expiry is 15 minutes and checked with an injectable clock. A changed profile fingerprint expires the proposal and returns `409 profile_changed`. Confirm replay returns the stored result without repeating audit or task writes. |
 | Proposal writes | The proposal row is durable in the database. A partial unique index enforces at most one pending proposal per student. Explicit `null` means the field is unknown and is allowed. |
 | Reassessment retry | Successful student groups may commit while failed groups remain retryable. The version audit marker is written only when all groups complete; task keys and notification uniqueness prevent duplicates on repair. |
@@ -47,4 +47,14 @@ The three non-demo sample scholarships have deadlines in May, June, and July 202
 
 `backend/tests/test_eligibility_impact.py` covers free-text safety, controlled aliases, blank values, reason codes, Rule 2, explicit-null overrides, the Ahmad seed cases, no-write behavior, fixed query count, demo filtering, ordering, truncation, and request identity fields. `backend/tests/test_profile_change_phase2.py` covers proposal expiry/replacement, preview non-mutation, explicit-null confirmation, fingerprint conflict, ownership, cancel, rollback after reassessment failure, idempotent confirmation, preserved application work, approved-version reassessment, repair, and migration up/down.
 
-The conversational adapter can build on the generated OpenAPI and TypeScript contracts. Its Confirm button must call the same profile-change confirmation endpoint; it must not write profile fields directly.
+The generated OpenAPI and TypeScript contracts now include the Phase 3 chat API. The Phase 4 frontend Confirm button must call the same profile-change confirmation endpoint; it must not write profile fields directly.
+
+## Phase 3 chat backend
+
+The chat API is `POST /api/v1/chat/messages` and `DELETE /api/v1/chat/sessions/{session_id}`. It is disabled by default; disabled endpoints return 404. Requests require a student JWT. The in-memory session store is bounded and intended for the current single-Uvicorn-worker deployment. Student messages are capped at 500 characters, with per-user limits of 10 requests per minute and 200 per day. A hypothetical turn calls the existing what-if service and does not write data. An actual profile-change request creates a durable proposal; the chat has no confirm or cancel route, and typing “yes” never confirms it.
+
+The NLU provider only sees the system prompt, prior student messages, and current student message. Profile values, scholarship source excerpts, and eligibility results never enter the provider prompt. Provider output is validated against a closed Pydantic schema and is used only for intent and slot extraction. Numeric values must be grounded in the student's message, and household income is accepted only when explicitly stated as gross monthly MYR. Every verdict comes from the deterministic eligibility service, then typed response blocks are rendered from `backend/app/knowledge/templates/en.yaml`.
+
+Configuration is in `.env.example` and `docker-compose.yml`. `CHAT_ENABLED=false` and `CHAT_ALLOW_EXTERNAL_LLM=false` are the safe defaults. Ollama is attempted first at `OLLAMA_BASE_URL` using `OLLAMA_MODEL`. Gemini is a fallback only when external use is explicitly enabled and `GEMINI_API_KEY` is set; never log the key. The default Ollama model is `qwen2.5:3b-instruct`. The resolver queries at most 100 currently approved, non-demo scholarships on each request. `is_demo` is explicit on scholarship rows; migration `0008_scholarship_demo_flag` marks existing seeded `sch-*` rows as demo and the seed routine marks newly inserted fixtures likewise.
+
+The frontend is intentionally not integrated in this phase. Phase 4 should wire its chat actions and Confirm button to these APIs and exercise them in a browser. The 30-case multilingual corpus is in `backend/tests/fixtures/nlu_cases.yaml` for later Phase 5 evaluation; live Ollama/Gemini quality and latency still need hardware-backed measurement.

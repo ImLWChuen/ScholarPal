@@ -1,0 +1,30 @@
+- {message: "Am I eligible for JPA?", intent: check_eligibility, language: en}
+- {message: "Check my scholarship requirements", intent: check_eligibility, language: en}
+- {message: "Saya layak untuk JPA?", intent: check_eligibility, language: ms}
+- {message: "Boleh semak kelayakan saya?", intent: check_eligibility, language: ms}
+- {message: "Why is this requirement unmet?", intent: explain, language: en}
+- {message: "Kenapa saya tak memenuhi syarat?", intent: explain, language: ms}
+- {message: "Explain my JPA result", intent: explain, language: en}
+- {message: "Kenapa status saya unresolved?", intent: explain, language: mixed}
+- {message: "What information is missing?", intent: list_missing, language: en}
+- {message: "Apa maklumat yang belum ada?", intent: list_missing, language: ms}
+- {message: "List info I still need for JPA", intent: list_missing, language: en}
+- {message: "Apa data lagi untuk scholarship ni?", intent: list_missing, language: mixed}
+- {message: "What if my CGPA is 3.9?", intent: what_if, language: en}
+- {message: "Kalau PNGK saya 3.8?", intent: what_if, language: ms}
+- {message: "Suppose my GPA becomes 3.7", intent: what_if, language: en}
+- {message: "Kalau pendapatan saya RM3000 sebulan?", intent: what_if, language: ms}
+- {message: "My CGPA is now 3.6", intent: propose_change, language: en}
+- {message: "Pendapatan isi rumah saya sekarang RM3200 sebulan", intent: propose_change, language: ms}
+- {message: "Please change my field to engineering", intent: propose_change, language: en}
+- {message: "Tolong kemas kini study level saya ke postgraduate", intent: propose_change, language: mixed}
+- {message: "Show the impact after my update", intent: show_impact, language: en}
+- {message: "Tunjukkan kesan perubahan saya", intent: show_impact, language: ms}
+- {message: "What can you help with?", intent: help, language: en}
+- {message: "Apa yang chatbot boleh buat?", intent: help, language: ms}
+- {message: "Will I win this award?", intent: out_of_scope, language: en}
+- {message: "Boleh jamin saya dapat biasiswa?", intent: out_of_scope, language: ms}
+- {message: "Submit my application for me", intent: out_of_scope, language: en}
+- {message: "Tolong hantar permohonan saya", intent: out_of_scope, language: ms}
+- {message: "What are my chances of winning JPA?", intent: out_of_scope, language: en}
+- {message: "Mark my application as submitted", intent: out_of_scope, language: en}

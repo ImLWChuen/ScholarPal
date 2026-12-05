@@ -1392,6 +1392,92 @@
         ]
       }
     },
+    "/api/v1/chat/messages": {
+      "post": {
+        "tags": [
+          "Chat"
+        ],
+        "summary": "Post Message",
+        "operationId": "post_message_api_v1_chat_messages_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatMessageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatMessageResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/chat/sessions/{session_id}": {
+      "delete": {
+        "tags": [
+          "Chat"
+        ],
+        "summary": "Delete Session",
+        "operationId": "delete_session_api_v1_chat_sessions__session_id__delete",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/eligibility/profile-changes": {
       "post": {
         "tags": [
@@ -5300,6 +5386,332 @@
         "type": "object",
         "title": "AwardOfferUpdate"
       },
+      "ChatCheckAction": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "check",
+              "choose_scholarship"
+            ],
+            "title": "Kind"
+          },
+          "scholarship_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scholarship Id"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "named",
+                  "saved",
+                  "all"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope"
+          },
+          "overrides": {
+            "type": "null",
+            "title": "Overrides"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "title": "ChatCheckAction"
+      },
+      "ChatMessageRequest": {
+        "properties": {
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Message"
+          },
+          "action": {
+            "anyOf": [
+              {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/ChatCheckAction"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ChatWhatIfAction"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ChatShowImpactAction"
+                  }
+                ],
+                "discriminator": {
+                  "propertyName": "kind",
+                  "mapping": {
+                    "check": "#/components/schemas/ChatCheckAction",
+                    "choose_scholarship": "#/components/schemas/ChatCheckAction",
+                    "show_impact": "#/components/schemas/ChatShowImpactAction",
+                    "what_if": "#/components/schemas/ChatWhatIfAction"
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "message"
+        ],
+        "title": "ChatMessageRequest"
+      },
+      "ChatMessageResponse": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "blocks": {
+            "items": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/TextBlock"
+                },
+                {
+                  "$ref": "#/components/schemas/NoticeBlock"
+                },
+                {
+                  "$ref": "#/components/schemas/ClarificationBlock"
+                },
+                {
+                  "$ref": "#/components/schemas/EligibilityCardBlock"
+                },
+                {
+                  "$ref": "#/components/schemas/WhatIfDiffBlock"
+                },
+                {
+                  "$ref": "#/components/schemas/ProposalCardBlock"
+                }
+              ],
+              "discriminator": {
+                "propertyName": "type",
+                "mapping": {
+                  "clarification": "#/components/schemas/ClarificationBlock",
+                  "eligibility_card": "#/components/schemas/EligibilityCardBlock",
+                  "notice": "#/components/schemas/NoticeBlock",
+                  "proposal_card": "#/components/schemas/ProposalCardBlock",
+                  "text": "#/components/schemas/TextBlock",
+                  "whatif_diff": "#/components/schemas/WhatIfDiffBlock"
+                }
+              }
+            },
+            "type": "array",
+            "title": "Blocks"
+          },
+          "quick_replies": {
+            "items": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Quick Replies"
+          }
+        },
+        "type": "object",
+        "required": [
+          "session_id",
+          "blocks"
+        ],
+        "title": "ChatMessageResponse"
+      },
+      "ChatOverrides": {
+        "properties": {
+          "cgpa": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cgpa"
+          },
+          "household_income": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Household Income"
+          },
+          "intended_field": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Intended Field"
+          },
+          "field_of_study": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Field Of Study"
+          },
+          "study_level": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Study Level"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ChatOverrides"
+      },
+      "ChatShowImpactAction": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "show_impact",
+            "title": "Kind"
+          },
+          "proposal_id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Proposal Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "proposal_id"
+        ],
+        "title": "ChatShowImpactAction"
+      },
+      "ChatWhatIfAction": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "what_if",
+            "title": "Kind"
+          },
+          "scholarship_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scholarship Id"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "named",
+                  "saved",
+                  "all"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope"
+          },
+          "overrides": {
+            "$ref": "#/components/schemas/ChatOverrides"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "overrides"
+        ],
+        "title": "ChatWhatIfAction"
+      },
+      "ClarificationBlock": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "clarification",
+            "title": "Type",
+            "default": "clarification"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "options": {
+            "items": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Options"
+          }
+        },
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "title": "ClarificationBlock"
+      },
       "DocumentChecklistItemCreateRequest": {
         "properties": {
           "id": {
@@ -5551,6 +5963,129 @@
         ],
         "title": "DocumentReadinessRead",
         "description": "Document readiness calculation result for an application."
+      },
+      "EligibilityCardBlock": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "eligibility_card",
+            "title": "Type",
+            "default": "eligibility_card"
+          },
+          "scholarship_id": {
+            "type": "string",
+            "title": "Scholarship Id"
+          },
+          "scholarship_title": {
+            "type": "string",
+            "title": "Scholarship Title"
+          },
+          "overall_result": {
+            "type": "string",
+            "title": "Overall Result"
+          },
+          "overall_label": {
+            "type": "string",
+            "title": "Overall Label"
+          },
+          "overall_reason_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Overall Reason Code"
+          },
+          "overall_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Overall Reason"
+          },
+          "is_simulation": {
+            "type": "boolean",
+            "title": "Is Simulation",
+            "default": false
+          },
+          "freshness": {
+            "type": "string",
+            "title": "Freshness"
+          },
+          "last_verified_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Verified At"
+          },
+          "scholarship_status": {
+            "type": "string",
+            "title": "Scholarship Status"
+          },
+          "deadline": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deadline"
+          },
+          "deadline_passed": {
+            "type": "boolean",
+            "title": "Deadline Passed"
+          },
+          "deadline_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deadline Note"
+          },
+          "requirements": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Requirements"
+          },
+          "disclaimer": {
+            "type": "string",
+            "title": "Disclaimer"
+          }
+        },
+        "type": "object",
+        "required": [
+          "scholarship_id",
+          "scholarship_title",
+          "overall_result",
+          "overall_label",
+          "freshness",
+          "scholarship_status",
+          "deadline_passed",
+          "requirements",
+          "disclaimer"
+        ],
+        "title": "EligibilityCardBlock"
       },
       "EligibilityEvaluationRequest": {
         "properties": {
@@ -6281,6 +6816,30 @@
         ],
         "title": "MessageResponse"
       },
+      "NoticeBlock": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "notice",
+            "title": "Type",
+            "default": "notice"
+          },
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "text"
+        ],
+        "title": "NoticeBlock"
+      },
       "NotificationCreate": {
         "properties": {
           "user_id": {
@@ -6675,6 +7234,54 @@
           "impact"
         ],
         "title": "ProfileChangeProposalResponse"
+      },
+      "ProposalCardBlock": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "proposal_card",
+            "title": "Type",
+            "default": "proposal_card"
+          },
+          "proposal_id": {
+            "type": "string",
+            "title": "Proposal Id"
+          },
+          "expires_at": {
+            "type": "string",
+            "title": "Expires At"
+          },
+          "changes": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Changes"
+          },
+          "impact": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WhatIfDiffBlock"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "notice": {
+            "type": "string",
+            "title": "Notice"
+          }
+        },
+        "type": "object",
+        "required": [
+          "proposal_id",
+          "expires_at",
+          "changes",
+          "notice"
+        ],
+        "title": "ProposalCardBlock"
       },
       "RefreshTokenResponse": {
         "properties": {
@@ -7651,6 +8258,25 @@
         ],
         "title": "StudentProfileRead"
       },
+      "TextBlock": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "text",
+            "title": "Type",
+            "default": "text"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          }
+        },
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "title": "TextBlock"
+      },
       "TokenResponse": {
         "properties": {
           "access_token": {
@@ -7831,6 +8457,63 @@
           "rejected",
           "deferred"
         ]
+      },
+      "WhatIfDiffBlock": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "whatif_diff",
+            "title": "Type",
+            "default": "whatif_diff"
+          },
+          "scope": {
+            "type": "string",
+            "title": "Scope"
+          },
+          "items": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "unchanged": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Unchanged"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary"
+          },
+          "evaluated_count": {
+            "type": "integer",
+            "title": "Evaluated Count"
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated"
+          },
+          "banner": {
+            "type": "string",
+            "title": "Banner"
+          }
+        },
+        "type": "object",
+        "required": [
+          "scope",
+          "items",
+          "unchanged",
+          "summary",
+          "evaluated_count",
+          "truncated",
+          "banner"
+        ],
+        "title": "WhatIfDiffBlock"
       },
       "StudyLevel": {
         "type": "string",

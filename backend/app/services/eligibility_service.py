@@ -192,6 +192,7 @@ async def evaluate_many(
     limit: int = 100,
     *,
     now: datetime | None = None,
+    include_demo: bool = True,
 ) -> EligibilityEvaluationBatch:
     """Evaluate saved or published scholarships with bounded, batched database reads.
 
@@ -201,7 +202,9 @@ async def evaluate_many(
 
     if not 1 <= limit <= 100:
         raise ValueError("limit must be between 1 and 100")
-    ids, source_truncated = await _resolve_scope_ids(db, user_id, scope, limit)
+    ids, source_truncated = await _resolve_scope_ids(
+        db, user_id, scope, limit, include_demo=include_demo
+    )
     contexts = await load_scholarship_contexts(db, ids)
     results = [evaluate_context(contexts[id_], profile, user_id) for id_ in ids if id_ in contexts]
     at = now or datetime.now(UTC)
@@ -221,6 +224,7 @@ async def what_if(
     profile: ProfileView,
     request: EligibilityWhatIfRequest,
     now: datetime | None = None,
+    include_demo: bool = True,
 ) -> EligibilityWhatIfResponse:
     """Evaluate before and after using one immutable set of scholarship contexts.
 
@@ -239,6 +243,7 @@ async def what_if(
         scholarship_ids=request.scholarship_ids if request.scope == "named" else None,
         is_simulation=True,
         now=now,
+        include_demo=include_demo,
     )
 
 
@@ -253,6 +258,7 @@ async def compare_profiles(
     is_simulation: bool,
     now: datetime | None = None,
     result_limit: int = WHAT_IF_RESULT_LIMIT,
+    include_demo: bool = True,
 ) -> EligibilityWhatIfResponse:
     """Compare two profile snapshots using the same loaded scholarship versions."""
 
@@ -262,7 +268,7 @@ async def compare_profiles(
         source_truncated = False
     else:
         scholarship_ids, source_truncated = await _resolve_scope_ids(
-            db, user_id, scope, WHAT_IF_SCOPE_LIMIT
+            db, user_id, scope, WHAT_IF_SCOPE_LIMIT, include_demo=include_demo
         )
 
     contexts = await load_scholarship_contexts(db, scholarship_ids)
@@ -344,6 +350,8 @@ async def _resolve_scope_ids(
     user_id: str,
     scope: EligibilityScope,
     limit: int,
+    *,
+    include_demo: bool = True,
 ) -> tuple[list[str], bool]:
     if scope == "saved":
         stmt = (
@@ -352,6 +360,7 @@ async def _resolve_scope_ids(
             .where(
                 Application.student_id == user_id,
                 Application.stage != ApplicationStage.WITHDRAWN.value,
+                *([] if include_demo else [Scholarship.is_demo.is_(False)]),
             )
             .distinct()
             .order_by(Application.scholarship_id)
@@ -364,6 +373,7 @@ async def _resolve_scope_ids(
             .where(
                 Scholarship.status != "demo",
                 ScholarshipVersion.status == VersionStatus.APPROVED.value,
+                *([] if include_demo else [Scholarship.is_demo.is_(False)]),
             )
             .distinct()
             .order_by(Scholarship.id)

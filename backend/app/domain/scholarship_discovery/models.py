@@ -135,6 +135,7 @@ class Scholarship(Base):
     official_portal_url: Mapped[str] = mapped_column(String, nullable=False)
     deadline: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     status: Mapped[str] = mapped_column(String, default="open", nullable=False, index=True)
+    is_demo: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, index=True)
     # Rule 4: "fresh" or "uncertain"
     freshness: Mapped[str] = mapped_column(String, default="fresh", nullable=False, index=True)
     last_verified_at: Mapped[datetime | None] = mapped_column(
