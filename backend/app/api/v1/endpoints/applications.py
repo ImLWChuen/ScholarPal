@@ -179,6 +179,13 @@ async def create_application(
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """Create a new application for the current student (student_id derived from auth token)."""
+    scholarship = await db.get(Scholarship, app_in.scholarship_id)
+    if scholarship is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Scholarship not found in approved catalogue.",
+        )
+
     stage_val = app_in.stage.value if hasattr(app_in.stage, "value") else str(app_in.stage)
 
     # Enforce active application uniqueness (uq_applications_active_student_scholarship)

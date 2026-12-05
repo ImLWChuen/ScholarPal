@@ -1,49 +1,298 @@
-.student-overview { font-family: var(--sp-font-sans); color: var(--sp-ink); }
-.workspace-shell:has(.student-overview) .workspace-header { position: relative; }
+.student-overview {
+  font-family: var(--sp-font-sans);
+  color: var(--sp-ink);
+}
+
+.workspace-shell:has(.student-overview) .workspace-header {
+  position: relative;
+}
+
 .workspace-shell:has(.student-overview) .workspace-menu-strip {
   position: absolute;
   inset: 100% auto auto 0;
   z-index: 1;
 }
+
 .content-container:has(.student-overview) {
   padding-top: var(--workspace-space-4);
-  /* Account for the existing centered margin before reserving any extra gutter. */
   padding-inline-start: max(1.5rem, calc(4.5rem - (100% - min(100%, 1300px)) / 2));
 }
+
+.overview-top-bar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+  margin-bottom: var(--workspace-space-4, 1.25rem);
+}
+
 .student-overview h1 {
-  font: 600 clamp(1.75rem,3vw,2.25rem)/1.15 var(--sp-font-serif);
-  margin: 0 0 var(--workspace-space-4);
+  font: 600 clamp(1.75rem, 3vw, 2.25rem) / 1.15 var(--sp-font-serif);
+  margin: 0;
   display: flex;
   align-items: center;
-  min-height: 2.75rem;
+  min-height: 2.5rem;
 }
-.overview-stats, .overview-grid { display: grid; gap: 1rem; }
-.overview-stats { grid-template-columns: repeat(4,minmax(0,1fr)); margin: 0 0 1.5rem; }
-.overview-stats > div, .overview-grid section { background: var(--sp-shell-bg); border: 1px solid var(--sp-outline); border-radius: .75rem; padding: 1rem; min-width: 0; }
-.overview-stats dt { display: flex; gap: .5rem; align-items: center; color: #54473a; font-size: .875rem; }
-.overview-stats dt svg { flex-shrink: 0; }
-.overview-stats dd { font-size: 2rem; line-height: 1.25; font-weight: 600; margin: .5rem 0 0; }
-.student-overview .overview-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
-@media (min-width: 1024px) {
-  .student-overview .overview-grid { grid-template-columns: minmax(0,3fr) minmax(0,1fr); }
-  .overview-grid header { flex-wrap: wrap; }
+
+.overview-subtitle {
+  margin: 0.25rem 0 0;
+  color: #4e493f;
+  font-size: 0.92rem;
 }
-.overview-scholarships { grid-column: 1/-1; }
-.overview-grid header, .overview-row { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
-.overview-grid h2 { font: 800 1.15rem/1.35 var(--sp-font-sans); }
-.overview-grid header a { font-size: .875rem; text-decoration: underline; text-underline-offset: .2em; padding-block: .75rem; white-space: nowrap; }
-.overview-row { padding: .875rem 0; border-top: 1px solid var(--sp-outline); }
-.overview-row:hover strong { text-decoration: underline; }
-.overview-row strong { overflow-wrap: anywhere; font-weight: 600; }
-.overview-row span { border-radius: .4rem; background: #f4ecdc; padding: .25rem .5rem; font-size: .8rem; }
-.overview-grid p, .overview-row small { color: #5e5549; }
-.overview-row small { display: block; }
-.overview-scholarships small { margin-left: auto; }
-.student-overview a:focus-visible { outline: 2px solid #805719; outline-offset: 2px; }
+
+.overview-explore-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  background: var(--sp-gold, #fdc408);
+  color: var(--sp-ink, #0c0b08);
+  font-weight: 600;
+  font-size: 0.9rem;
+  padding: 0.65rem 1rem;
+  border-radius: 11px;
+  text-decoration: none;
+  transition: background-color 150ms ease-out, transform 150ms ease-out;
+}
+
+.overview-explore-cta:hover {
+  background: var(--sp-gold-hover, #f2b800);
+}
+
+.overview-stats,
+.overview-grid {
+  display: grid;
+  gap: 1rem;
+}
+
+.overview-stats {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 0 0 1.25rem;
+}
+
+.overview-stats > div,
+.overview-stage-strip,
+.overview-grid section {
+  background: var(--sp-shell-bg, #fffdf8);
+  border: 1px solid var(--sp-outline, #dfd8ca);
+  border-radius: 0.85rem;
+  padding: 1.1rem;
+  min-width: 0;
+}
+
+.overview-stage-strip {
+  margin-bottom: 1.25rem;
+}
+
+.overview-stats dt {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  color: #54473a;
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
+.overview-stats dt svg {
+  flex-shrink: 0;
+}
+
+.overview-stats dd {
+  font-size: 2rem;
+  line-height: 1.25;
+  font-weight: 600;
+  margin: 0.5rem 0 0;
+}
+
+.stage-breakdown-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 0.6rem;
+  margin-top: 0.75rem;
+}
+
+.stage-count-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.45rem;
+  padding: 0.65rem 0.75rem;
+  border: 1px solid var(--sp-outline, #dfd8ca);
+  border-radius: 0.65rem;
+  background: #fffaf0;
+  text-decoration: none;
+  color: var(--sp-ink, #0c0b08);
+  transition: border-color 150ms ease-out, background-color 150ms ease-out;
+}
+
+.stage-count-tile.has-items {
+  background: #fff6dc;
+  border-color: #d5c7a9;
+}
+
+.stage-count-tile:hover {
+  border-color: var(--sp-gold-hover, #f2b800);
+}
+
+.stage-count-tile strong {
+  font-size: 1.35rem;
+  font-weight: 600;
+}
+
+.student-overview .overview-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.overview-scholarships {
+  grid-column: 1 / -1;
+}
+
+.overview-stage-strip header,
+.overview-grid header,
+.overview-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.overview-stage-strip h2,
+.overview-grid h2 {
+  font: 600 1.08rem / 1.35 var(--sp-font-sans);
+  margin: 0;
+}
+
+.overview-stage-strip header a,
+.overview-grid header a {
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: var(--sp-ink, #0c0b08);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+  padding-block: 0.25rem;
+  white-space: nowrap;
+}
+
+.overview-stage-strip header a:hover,
+.overview-grid header a:hover {
+  color: var(--sp-gold-hover, #f2b800);
+}
+
+.overview-row {
+  padding: 0.85rem 0;
+  border-top: 1px solid var(--sp-outline, #dfd8ca);
+  text-decoration: none;
+  color: inherit;
+}
+
+.overview-row:first-of-type {
+  margin-top: 0.65rem;
+}
+
+.overview-row.is-unread-notif {
+  background: #fff9e6;
+  padding-inline: 0.6rem;
+  border-radius: 0.5rem;
+}
+
+.overview-row:hover strong {
+  text-decoration: underline;
+}
+
+.overview-row-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.overview-row strong {
+  overflow-wrap: anywhere;
+  font-weight: 600;
+  display: block;
+}
+
+.overview-row-badges {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-shrink: 0;
+}
+
+.overview-deadline-pill {
+  border-radius: 0.45rem;
+  background: #f4ecdc;
+  padding: 0.25rem 0.55rem;
+  font-size: 0.8rem;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.overview-doc-summary {
+  margin: 0.6rem 0 0.75rem;
+  font-size: 0.88rem;
+  color: #4e493f;
+}
+
+.overview-doc-row {
+  padding: 0.75rem 0;
+  border-top: 1px solid var(--sp-outline, #dfd8ca);
+}
+
+.overview-doc-title-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.45rem;
+}
+
+.overview-doc-title-line a {
+  color: var(--sp-ink, #0c0b08);
+  text-decoration: none;
+}
+
+.overview-doc-title-line a:hover strong {
+  text-decoration: underline;
+}
+
+.overview-empty {
+  margin: 0.85rem 0 0;
+  color: #5e5549;
+  font-size: 0.9rem;
+}
+
+.overview-grid p,
+.overview-row small {
+  color: #5e5549;
+}
+
+.overview-row small {
+  display: block;
+  margin-top: 0.15rem;
+}
+
+.student-overview a:focus-visible {
+  outline: 2px solid var(--sp-ink, #0c0b08);
+  outline-offset: 2px;
+}
+
+@media (max-width: 1024px) {
+  .stage-breakdown-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 720px) {
-  .overview-stats { grid-template-columns: repeat(2,minmax(0,1fr)); gap: .5rem; }
-  .student-overview .overview-grid { grid-template-columns: minmax(0,1fr); }
-  .overview-scholarships .overview-row { display: grid; grid-template-columns: 1fr auto; gap: .25rem; }
-  .overview-scholarships small { grid-column: 1; margin: 0; }
-  .overview-scholarships svg { grid-column: 2; grid-row: 1/3; }
+  .overview-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.5rem;
+  }
+
+  .stage-breakdown-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .student-overview .overview-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }

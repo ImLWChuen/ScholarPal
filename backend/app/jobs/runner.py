@@ -13,6 +13,7 @@ import time
 from app.core.config import settings
 from app.jobs.scheduler import audit_freshness_job, trigger_crawler_sync_job
 from app.services.reassessment_service import reconcile_unreassessed_versions_job
+from app.services.reminder_service import process_reminders_job
 
 logging.basicConfig(
     level=logging.INFO,
@@ -77,7 +78,13 @@ class SchedulerRunner:
                 except Exception:
                     logger.exception("Approved-version reassessment repair job failed")
 
-                # 3. Trigger crawler sync without blocking heartbeat
+                # 3. Generate and deliver due deadline/interview reminders
+                try:
+                    await process_reminders_job()
+                except Exception:
+                    logger.exception("Reminder processing job failed")
+
+                # 4. Trigger crawler sync without blocking heartbeat
                 self._dispatch_crawler_sync()
 
                 self.touch_heartbeat()

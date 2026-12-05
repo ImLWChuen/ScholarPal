@@ -1,32 +1,33 @@
-import React, { useState, useEffect } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
-  getStoredScholarships,
-  getStoredProfile,
-  getStoredComparisonIds,
-  saveStoredComparisonIds,
-  evaluateEligibility,
-  MockScholarship,
-} from "../mock/mockData";
-import { FreshnessStatus, ScholarshipStatus, StudyLevel } from "../types";
-import { Card, Button, Input, Badge } from "../components/ui";
-import { FreshnessBadge, OverallEligibilityBadge } from "../components/StatusBadges";
-import {
-  Search,
-  Filter,
-  ExternalLink,
-  Scale,
-  CheckCircle2,
+  ArrowRight,
   Calendar,
   Clock,
-  ArrowRight,
-  ShieldAlert,
+  ExternalLink,
+  Scale,
+  Search,
 } from "lucide-react";
+import { FreshnessBadge, OverallEligibilityBadge } from "../components/StatusBadges";
+import { Button, Input } from "../components/ui";
+import { useAuth } from "../features/auth/AuthContext";
+import { useMyProfile } from "../features/profile/hooks";
+import {
+  evaluateEligibility,
+  getStoredComparisonIds,
+  getStoredScholarships,
+  MockScholarship,
+  MockStudentProfile,
+  saveStoredComparisonIds,
+} from "../mock/mockData";
+import { FreshnessStatus, StudyLevel } from "../types";
 
 export const ScholarshipsPage: React.FC = () => {
   const [searchParams] = useSearchParams();
+  const { user, isAuthenticated } = useAuth();
+  const { data: savedProfile } = useMyProfile(isAuthenticated);
+
   const [scholarships, setScholarships] = useState<MockScholarship[]>(getStoredScholarships());
-  const [profile] = useState(getStoredProfile());
   const [comparisonIds, setComparisonIds] = useState<string[]>(getStoredComparisonIds());
 
   // Search & Filter state
@@ -45,6 +46,25 @@ export const ScholarshipsPage: React.FC = () => {
       setSearchQuery(q);
     }
   }, [searchParams]);
+
+  const evalProfile = useMemo<MockStudentProfile>(
+    () => ({
+      id: savedProfile?.id ?? "guest-profile",
+      user_id: savedProfile?.user_id ?? "guest",
+      full_name: user?.full_name ?? "Guest",
+      email: user?.email ?? "",
+      study_level: savedProfile?.study_level ?? StudyLevel.UNDERGRADUATE,
+      nationality: savedProfile?.nationality ?? savedProfile?.citizenship ?? "",
+      citizenship: savedProfile?.citizenship ?? savedProfile?.nationality ?? "",
+      state_of_origin: savedProfile?.state_of_origin ?? "",
+      field_of_study: savedProfile?.field_of_study ?? "",
+      intended_field: savedProfile?.intended_field ?? "",
+      cgpa: savedProfile?.cgpa != null ? savedProfile.cgpa : Number.NaN,
+      household_income: savedProfile?.household_income ?? null,
+      academic_results: (savedProfile?.academic_results as Record<string, string>) ?? {},
+    }),
+    [savedProfile, user?.full_name, user?.email]
+  );
 
   const handleToggleCompare = (id: string) => {
     let updated: string[];
@@ -67,11 +87,8 @@ export const ScholarshipsPage: React.FC = () => {
       s.provider.toLowerCase().includes(searchQuery.toLowerCase()) ||
       s.field_of_study.toLowerCase().includes(searchQuery.toLowerCase());
 
-    const matchesLevel =
-      studyLevelFilter === "ALL" || s.study_level === studyLevelFilter;
-
-    const matchesFreshness =
-      freshnessFilter === "ALL" || s.freshness === freshnessFilter;
+    const matchesLevel = studyLevelFilter === "ALL" || s.study_level === studyLevelFilter;
+    const matchesFreshness = freshnessFilter === "ALL" || s.freshness === freshnessFilter;
 
     return matchesSearch && matchesLevel && matchesFreshness;
   });
@@ -82,19 +99,20 @@ export const ScholarshipsPage: React.FC = () => {
         <div>
           <h2>Malaysian Scholarship Directory</h2>
           <p className="page-subtitle">
-            Curated from official portals (Yayasan Khazanah, Yayasan PETRONAS, JPA, BNM) with verified freshness and deterministic criteria.
+            Curated from official portals (Yayasan Khazanah, Yayasan PETRONAS, JPA, BNM) with
+            verified freshness and deterministic criteria.
           </p>
         </div>
 
         {/* Floating / Header Compare Tray */}
         <div className="compare-tray-pill">
           <Scale size={16} />
-          <span>Compare Queue: <strong>{comparisonIds.length}/3</strong></span>
+          <span>
+            Compare Queue: <strong>{comparisonIds.length}/3</strong>
+          </span>
           {comparisonIds.length > 0 && (
             <Link to="/comparison">
-              <Button size="sm">
-                Compare Now ({comparisonIds.length})
-              </Button>
+              <Button size="sm">Compare Now ({comparisonIds.length})</Button>
             </Link>
           )}
         </div>
@@ -113,8 +131,11 @@ export const ScholarshipsPage: React.FC = () => {
 
         <div className="filters-row">
           <div className="filter-item">
-            <label className="filter-label">Study Level:</label>
+            <label htmlFor="scholarships-study-level" className="filter-label">
+              Study Level:
+            </label>
             <select
+              id="scholarships-study-level"
               className="filter-select"
               value={studyLevelFilter}
               onChange={(e) => setStudyLevelFilter(e.target.value)}
@@ -128,14 +149,17 @@ export const ScholarshipsPage: React.FC = () => {
           </div>
 
           <div className="filter-item">
-            <label className="filter-label">Freshness Status:</label>
+            <label htmlFor="scholarships-freshness" className="filter-label">
+              Freshness Status:
+            </label>
             <select
+              id="scholarships-freshness"
               className="filter-select"
               value={freshnessFilter}
               onChange={(e) => setFreshnessFilter(e.target.value)}
             >
               <option value="ALL">All Freshness</option>
-              <option value={FreshnessStatus.FRESH}>Fresh & Verified Only</option>
+              <option value={FreshnessStatus.FRESH}>Fresh &amp; Verified Only</option>
               <option value={FreshnessStatus.UNCERTAIN}>Uncertain Freshness</option>
             </select>
           </div>
@@ -149,12 +173,11 @@ export const ScholarshipsPage: React.FC = () => {
       {/* Scholarship Cards Grid */}
       <div className="scholarships-grid">
         {filtered.map((sch) => {
-          const evalResult = evaluateEligibility(sch, profile);
+          const evalResult = evaluateEligibility(sch, evalProfile);
           const isComparing = comparisonIds.includes(sch.id);
 
           return (
             <div key={sch.id} className="scholarship-card">
-              {/* Card Top Metadata */}
               <div className="card-top-meta">
                 <div className="meta-left">
                   <span className="provider-name">{sch.provider}</span>
@@ -163,7 +186,6 @@ export const ScholarshipsPage: React.FC = () => {
                 <FreshnessBadge status={sch.freshness} />
               </div>
 
-              {/* Title & Core Details */}
               <h3 className="scholarship-title">
                 <Link to={`/scholarships/${sch.id}`}>{sch.title}</Link>
               </h3>
@@ -187,7 +209,6 @@ export const ScholarshipsPage: React.FC = () => {
                 </div>
               </div>
 
-              {/* Freshness & Crawl Timestamps (Section 5.3) */}
               <div className="timestamps-box">
                 <div className="timestamp-row">
                   <Clock size={12} />
@@ -199,13 +220,11 @@ export const ScholarshipsPage: React.FC = () => {
                 </div>
               </div>
 
-              {/* Deterministic Eligibility Pill */}
               <div className="eligibility-eval-box">
                 <span className="eval-heading">Rule 2 Match with Your Profile:</span>
                 <OverallEligibilityBadge status={evalResult.overall} />
               </div>
 
-              {/* Footer Actions */}
               <div className="card-footer-actions">
                 <button
                   type="button"
@@ -220,7 +239,7 @@ export const ScholarshipsPage: React.FC = () => {
                   <a
                     href={sch.official_portal_url}
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     className="portal-link-btn"
                     title="External Official Submission Portal (Rule 7)"
                   >
@@ -229,7 +248,7 @@ export const ScholarshipsPage: React.FC = () => {
 
                   <Link to={`/scholarships/${sch.id}`}>
                     <Button size="sm">
-                      Details & What-If <ArrowRight size={14} style={{ marginLeft: 4 }} />
+                      Details &amp; What-If <ArrowRight size={14} style={{ marginLeft: 4 }} />
                     </Button>
                   </Link>
                 </div>

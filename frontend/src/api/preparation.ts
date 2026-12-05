@@ -1,46 +1,20 @@
 import { apiClient } from "./client";
+import { getApplicationReadiness, listApplications } from "./applications";
 import type {
   ApplicationChecklistRead,
-  ApplicationCreateRequest,
-  ApplicationRead,
-  ApplicationStage,
   DocumentChecklistItemCreateRequest,
   DocumentChecklistItemRead,
   DocumentChecklistItemUpdate,
-  DocumentReadinessRead,
 } from "../types/api";
 
-export async function listMyApplications(skip = 0, limit = 100): Promise<ApplicationRead[]> {
-  return apiClient<ApplicationRead[]>(`/api/v1/applications?skip=${skip}&limit=${limit}`);
-}
-
-export async function createApplication(
-  scholarshipId: string,
-  stage?: ApplicationStage
-): Promise<ApplicationRead> {
-  const payload: ApplicationCreateRequest = {
-    scholarship_id: scholarshipId,
-    ...(stage ? { stage } : {}),
-  };
-  return apiClient<ApplicationRead>("/api/v1/applications", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
-}
+export { getApplicationReadiness };
+export const listMyApplications = listApplications;
 
 export async function getApplicationChecklist(
   applicationId: string
 ): Promise<ApplicationChecklistRead> {
   return apiClient<ApplicationChecklistRead>(
     `/api/v1/applications/${encodeURIComponent(applicationId)}/checklist`
-  );
-}
-
-export async function getApplicationReadiness(
-  applicationId: string
-): Promise<DocumentReadinessRead> {
-  return apiClient<DocumentReadinessRead>(
-    `/api/v1/applications/${encodeURIComponent(applicationId)}/readiness`
   );
 }
 

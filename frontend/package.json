@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "vite --strictPort",
     "build": "tsc --noEmit && vite build",
+    "test": "node --test tests/workspaceIntegration.test.mjs",
     "preview": "vite preview",
     "generate:types": "python ../scripts/openapi_to_typescript.py"
   },

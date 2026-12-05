@@ -33,9 +33,7 @@ class InterviewRepository(ScopedRepository[Interview]):
         result = await db.execute(stmt)
         return list(result.scalars().all())
 
-    async def get_by_id_scoped(
-        self, db: AsyncSession, id: str, user_id: str
-    ) -> Interview | None:
+    async def get_by_id_scoped(self, db: AsyncSession, id: str, user_id: str) -> Interview | None:
         """Fetch an interview by ID scoped to the student with application/scholarship loaded."""
         stmt = (
             select(self.model)

@@ -3,6 +3,7 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,13 +16,23 @@ from app.domain.applications_interviews.schemas import (
     InterviewRead,
     InterviewUpdate,
 )
+from app.domain.audit_notifications.models import Notification
 from app.domain.profile_preparation.models import User
-from app.repositories import application_repository, interview_repository
+from app.repositories import (
+    application_repository,
+    interview_repository,
+    notification_repository,
+)
 from app.repositories.audit_repository import audit_log_repository
 
 router = APIRouter()
 
 INACTIVE_INTERVIEW_STATUSES = {"cancelled", "completed"}
+MYT_ZONE = ZoneInfo("Asia/Kuala_Lumpur")
+
+
+def _format_myt(dt: datetime) -> str:
+    return _as_utc(dt).astimezone(MYT_ZONE).strftime("%d %b %Y, %I:%M %p MYT")
 
 
 def _as_utc(dt: datetime) -> datetime:
@@ -139,7 +150,25 @@ async def create_interview(
     all_interviews = await interview_repository.list_student_interviews_for_conflict_check(
         db, user_id=current_user.id
     )
-    return _serialize_interview(hydrated or created, all_interviews)
+    serialized = _serialize_interview(hydrated or created, all_interviews)
+    if serialized.has_conflict:
+        await notification_repository.create(
+            db,
+            Notification(
+                id=f"notif_{uuid.uuid4().hex[:12]}",
+                user_id=current_user.id,
+                title="Interview Scheduling Conflict",
+                content=(
+                    f"Your interview ({serialized.round_name}) for "
+                    f"{serialized.scholarship_title or 'your tracked scholarship'} overlaps "
+                    f"with another active interview."
+                ),
+                notification_type="interview_conflict",
+                reference_url=f"/interviews#interview-{serialized.id}",
+                is_read=False,
+            ),
+        )
+    return serialized
 
 
 @router.get("/{id}", response_model=InterviewRead)
@@ -224,7 +253,43 @@ async def update_interview(
     all_interviews = await interview_repository.list_student_interviews_for_conflict_check(
         db, user_id=current_user.id
     )
-    return _serialize_interview(hydrated or updated, all_interviews)
+    serialized = _serialize_interview(hydrated or updated, all_interviews)
+
+    if before_snapshot["scheduled_at"] != after_snapshot["scheduled_at"]:
+        await notification_repository.create(
+            db,
+            Notification(
+                id=f"notif_{uuid.uuid4().hex[:12]}",
+                user_id=current_user.id,
+                title="Interview Rescheduled",
+                content=(
+                    f"{serialized.scholarship_title or 'Tracked application'} "
+                    f"({serialized.round_name}) is now scheduled for "
+                    f"{_format_myt(serialized.scheduled_at)}."
+                ),
+                notification_type="interview_rescheduled",
+                reference_url=f"/interviews#interview-{serialized.id}",
+                is_read=False,
+            ),
+        )
+    if serialized.has_conflict:
+        await notification_repository.create(
+            db,
+            Notification(
+                id=f"notif_{uuid.uuid4().hex[:12]}",
+                user_id=current_user.id,
+                title="Interview Scheduling Conflict",
+                content=(
+                    f"Your interview ({serialized.round_name}) for "
+                    f"{serialized.scholarship_title or 'your tracked scholarship'} overlaps "
+                    f"with another active interview."
+                ),
+                notification_type="interview_conflict",
+                reference_url=f"/interviews#interview-{serialized.id}",
+                is_read=False,
+            ),
+        )
+    return serialized
 
 
 @router.delete("/{id}")

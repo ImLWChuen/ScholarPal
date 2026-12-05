@@ -973,6 +973,8 @@ export interface NotificationRead {
   is_read?: boolean;
   link?: string | null;
   id: string;
+  notification_type?: string;
+  read_at?: string | null;
   created_at: string;
 }
 
@@ -1084,6 +1086,17 @@ export interface ReminderCreate {
   id?: string | null;
 }
 
+/**
+ * Student-facing request to schedule a deadline, interview, or custom reminder.
+ */
+export interface ReminderCreateRequest {
+  application_id?: string | null;
+  interview_id?: string | null;
+  remind_at?: string | null;
+  days_before?: number | null;
+  message?: string | null;
+}
+
 export interface ReminderRead {
   user_id: string;
   application_id?: string | null;
@@ -1091,6 +1104,9 @@ export interface ReminderRead {
   message: string;
   is_sent?: boolean;
   id: string;
+  interview_id?: string | null;
+  task_id?: string | null;
+  reminder_type?: string;
   sent_at?: string | null;
   created_at: string;
 }
@@ -1753,6 +1769,7 @@ export interface components {
     RegisterRequest: RegisterRequest;
     ReminderBase: ReminderBase;
     ReminderCreate: ReminderCreate;
+    ReminderCreateRequest: ReminderCreateRequest;
     ReminderRead: ReminderRead;
     ReminderUpdate: ReminderUpdate;
     RequiredDocumentBase: RequiredDocumentBase;

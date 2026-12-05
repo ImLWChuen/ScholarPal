@@ -72,8 +72,9 @@ def run_migrations_online() -> None:
     if url.startswith("sqlite"):
         from sqlalchemy import engine_from_config
 
+        sync_sqlite_url = url.replace("sqlite+aiosqlite", "sqlite", 1)
         configuration = config.get_section(config.config_ini_section) or {}
-        configuration["sqlalchemy.url"] = url
+        configuration["sqlalchemy.url"] = sync_sqlite_url
         connectable = engine_from_config(
             configuration,
             prefix="sqlalchemy.",
