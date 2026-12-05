@@ -292,10 +292,12 @@ export interface ApplicationChecklistRead {
   application_id: string;
   readiness: DocumentReadinessRead;
   items: DocumentChecklistItemRead[];
+  missing_documents?: MissingRequiredDocumentRead[];
+  has_version_updates?: boolean;
 }
 
 export interface ApplicationCreate {
-  student_id: string;
+  student_id?: string | null;
   scholarship_id: string;
   stage?: ApplicationStage;
   submitted_at?: string | null;
@@ -303,6 +305,19 @@ export interface ApplicationCreate {
   portal_submission_reference?: string | null;
   notes?: string | null;
   id?: string | null;
+}
+
+/**
+ * Request schema for creating an application (student_id derived from auth token).
+ */
+export interface ApplicationCreateRequest {
+  id?: string | null;
+  scholarship_id: string;
+  stage?: ApplicationStage;
+  submitted_at?: string | null;
+  submission_reference?: string | null;
+  portal_submission_reference?: string | null;
+  notes?: string | null;
 }
 
 export interface ApplicationRead {
@@ -316,6 +331,12 @@ export interface ApplicationRead {
   id: string;
   created_at: string;
   updated_at: string;
+  scholarship_title?: string | null;
+  scholarship_provider?: string | null;
+  application_cycle?: string | null;
+  scholarship_deadline?: string | null;
+  official_portal_url?: string | null;
+  readiness?: DocumentReadinessRead | null;
 }
 
 export interface ApplicationTaskBase {
@@ -464,6 +485,13 @@ export interface ChatShowImpactAction {
   proposal_id: string;
 }
 
+export interface ChatStatusResponse {
+  enabled: boolean;
+  assistant_available?: boolean;
+  warming_up?: boolean;
+  external_llm_allowed?: boolean;
+}
+
 export interface ChatWhatIfAction {
   kind: string;
   scholarship_id?: string | null;
@@ -545,6 +573,12 @@ export interface DocumentChecklistItemRead {
   id: string;
   uploaded_at?: string | null;
   created_at: string;
+  document_name?: string | null;
+  document_description?: string | null;
+  is_mandatory?: boolean | null;
+  format_instructions?: string | null;
+  scholarship_version_id?: string | null;
+  is_current_version?: boolean;
 }
 
 export interface DocumentChecklistItemUpdate {
@@ -836,8 +870,10 @@ export interface HTTPValidationError {
 export interface InterviewBase {
   application_id: string;
   scheduled_at: string;
+  duration_minutes?: number;
   location_or_link?: string | null;
   round_name?: string;
+  format?: string;
   status?: string;
   feedback?: string | null;
 }
@@ -845,8 +881,10 @@ export interface InterviewBase {
 export interface InterviewCreate {
   application_id: string;
   scheduled_at: string;
+  duration_minutes?: number;
   location_or_link?: string | null;
   round_name?: string;
+  format?: string;
   status?: string;
   feedback?: string | null;
   id?: string | null;
@@ -855,18 +893,28 @@ export interface InterviewCreate {
 export interface InterviewRead {
   application_id: string;
   scheduled_at: string;
+  duration_minutes?: number;
   location_or_link?: string | null;
   round_name?: string;
+  format?: string;
   status?: string;
   feedback?: string | null;
   id: string;
   created_at: string;
+  end_at?: string | null;
+  scholarship_id?: string | null;
+  scholarship_title?: string | null;
+  scholarship_provider?: string | null;
+  has_conflict?: boolean;
+  conflicting_interview_ids?: string[];
 }
 
 export interface InterviewUpdate {
   scheduled_at?: string | null;
+  duration_minutes?: number | null;
   location_or_link?: string | null;
   round_name?: string | null;
+  format?: string | null;
   status?: string | null;
   feedback?: string | null;
 }
@@ -881,6 +929,18 @@ export interface LoginRequest {
 export interface MessageResponse {
   /** Response message */
   message: string;
+}
+
+/**
+ * Required document from the latest approved scholarship version missing from the checklist.
+ */
+export interface MissingRequiredDocumentRead {
+  required_document_id: string;
+  name: string;
+  description?: string | null;
+  is_mandatory?: boolean;
+  format_instructions?: string | null;
+  scholarship_version_id: string;
 }
 
 export interface NoticeBlock {
@@ -1606,6 +1666,7 @@ export interface components {
     ApplicationBase: ApplicationBase;
     ApplicationChecklistRead: ApplicationChecklistRead;
     ApplicationCreate: ApplicationCreate;
+    ApplicationCreateRequest: ApplicationCreateRequest;
     ApplicationRead: ApplicationRead;
     ApplicationStage: ApplicationStage;
     ApplicationTaskBase: ApplicationTaskBase;
@@ -1625,6 +1686,7 @@ export interface components {
     ChatMessageResponse: ChatMessageResponse;
     ChatOverrides: ChatOverrides;
     ChatShowImpactAction: ChatShowImpactAction;
+    ChatStatusResponse: ChatStatusResponse;
     ChatWhatIfAction: ChatWhatIfAction;
     ClarificationBlock: ClarificationBlock;
     ComparisonSetBase: ComparisonSetBase;
@@ -1671,6 +1733,7 @@ export interface components {
     InterviewUpdate: InterviewUpdate;
     LoginRequest: LoginRequest;
     MessageResponse: MessageResponse;
+    MissingRequiredDocumentRead: MissingRequiredDocumentRead;
     NoticeBlock: NoticeBlock;
     NotificationBase: NotificationBase;
     NotificationCreate: NotificationCreate;

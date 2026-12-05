@@ -1392,6 +1392,32 @@
         ]
       }
     },
+    "/api/v1/chat/status": {
+      "get": {
+        "tags": [
+          "Chat"
+        ],
+        "summary": "Get Chat Status",
+        "operationId": "get_chat_status_api_v1_chat_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatStatusResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/chat/messages": {
       "post": {
         "tags": [
@@ -1735,7 +1761,7 @@
           "Applications"
         ],
         "summary": "Create Application",
-        "description": "Create a new application for the current student.",
+        "description": "Create a new application for the current student (student_id derived from auth token).",
         "operationId": "create_application_api_v1_applications_post",
         "security": [
           {
@@ -1747,7 +1773,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ApplicationCreate"
+                "$ref": "#/components/schemas/ApplicationCreateRequest"
               }
             }
           }
@@ -2117,6 +2143,54 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/DocumentChecklistItemRead"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/applications/{application_id}/checklist/sync": {
+      "post": {
+        "tags": [
+          "Applications"
+        ],
+        "summary": "Sync Application Checklist",
+        "description": "Safely add missing checklist slots from the latest approved scholarship version\nwithout deleting or overwriting existing student checklist progress.",
+        "operationId": "sync_application_checklist_api_v1_applications__application_id__checklist_sync_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "application_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Application Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApplicationChecklistRead"
                 }
               }
             }
@@ -2801,7 +2875,7 @@
           "Interviews"
         ],
         "summary": "Update Interview",
-        "description": "Update interview by ID scoped to current student.\nReturns 404 if interview does not exist or belongs to another student.",
+        "description": "Update or reschedule an interview by ID scoped to current student.\nRecords an audit event when scheduled_at or status changes.\nReturns 404 if interview does not exist or belongs to another student.",
         "operationId": "update_interview_api_v1_interviews__id__patch",
         "security": [
           {
@@ -2857,7 +2931,7 @@
           "Interviews"
         ],
         "summary": "Update Interview",
-        "description": "Update interview by ID scoped to current student.\nReturns 404 if interview does not exist or belongs to another student.",
+        "description": "Update or reschedule an interview by ID scoped to current student.\nRecords an audit event when scheduled_at or status changes.\nReturns 404 if interview does not exist or belongs to another student.",
         "operationId": "update_interview_api_v1_interviews__id__put",
         "security": [
           {
@@ -4702,6 +4776,18 @@
             },
             "type": "array",
             "title": "Items"
+          },
+          "missing_documents": {
+            "items": {
+              "$ref": "#/components/schemas/MissingRequiredDocumentRead"
+            },
+            "type": "array",
+            "title": "Missing Documents"
+          },
+          "has_version_updates": {
+            "type": "boolean",
+            "title": "Has Version Updates",
+            "default": false
           }
         },
         "type": "object",
@@ -4713,11 +4799,18 @@
         "title": "ApplicationChecklistRead",
         "description": "Checklist items and computed document readiness for a saved application."
       },
-      "ApplicationCreate": {
+      "ApplicationCreateRequest": {
         "properties": {
-          "student_id": {
-            "type": "string",
-            "title": "Student Id"
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
           },
           "scholarship_id": {
             "type": "string",
@@ -4771,25 +4864,14 @@
               }
             ],
             "title": "Notes"
-          },
-          "id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Id"
           }
         },
         "type": "object",
         "required": [
-          "student_id",
           "scholarship_id"
         ],
-        "title": "ApplicationCreate"
+        "title": "ApplicationCreateRequest",
+        "description": "Request schema for creating an application (student_id derived from auth token)."
       },
       "ApplicationRead": {
         "properties": {
@@ -4863,6 +4945,72 @@
             "type": "string",
             "format": "date-time",
             "title": "Updated At"
+          },
+          "scholarship_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scholarship Title"
+          },
+          "scholarship_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scholarship Provider"
+          },
+          "application_cycle": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Application Cycle"
+          },
+          "scholarship_deadline": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scholarship Deadline"
+          },
+          "official_portal_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Official Portal Url"
+          },
+          "readiness": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DocumentReadinessRead"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -5637,6 +5785,34 @@
         ],
         "title": "ChatShowImpactAction"
       },
+      "ChatStatusResponse": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "assistant_available": {
+            "type": "boolean",
+            "title": "Assistant Available",
+            "default": false
+          },
+          "warming_up": {
+            "type": "boolean",
+            "title": "Warming Up",
+            "default": false
+          },
+          "external_llm_allowed": {
+            "type": "boolean",
+            "title": "External Llm Allowed",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "enabled"
+        ],
+        "title": "ChatStatusResponse"
+      },
       "ChatWhatIfAction": {
         "properties": {
           "kind": {
@@ -5843,6 +6019,66 @@
             "type": "string",
             "format": "date-time",
             "title": "Created At"
+          },
+          "document_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document Name"
+          },
+          "document_description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document Description"
+          },
+          "is_mandatory": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Is Mandatory"
+          },
+          "format_instructions": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Format Instructions"
+          },
+          "scholarship_version_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scholarship Version Id"
+          },
+          "is_current_version": {
+            "type": "boolean",
+            "title": "Is Current Version",
+            "default": true
           }
         },
         "type": "object",
@@ -6607,6 +6843,13 @@
             "format": "date-time",
             "title": "Scheduled At"
           },
+          "duration_minutes": {
+            "type": "integer",
+            "maximum": 480.0,
+            "minimum": 15.0,
+            "title": "Duration Minutes",
+            "default": 60
+          },
           "location_or_link": {
             "anyOf": [
               {
@@ -6622,6 +6865,11 @@
             "type": "string",
             "title": "Round Name",
             "default": "First Round"
+          },
+          "format": {
+            "type": "string",
+            "title": "Format",
+            "default": "in-person"
           },
           "status": {
             "type": "string",
@@ -6669,6 +6917,13 @@
             "format": "date-time",
             "title": "Scheduled At"
           },
+          "duration_minutes": {
+            "type": "integer",
+            "maximum": 480.0,
+            "minimum": 15.0,
+            "title": "Duration Minutes",
+            "default": 60
+          },
           "location_or_link": {
             "anyOf": [
               {
@@ -6684,6 +6939,11 @@
             "type": "string",
             "title": "Round Name",
             "default": "First Round"
+          },
+          "format": {
+            "type": "string",
+            "title": "Format",
+            "default": "in-person"
           },
           "status": {
             "type": "string",
@@ -6709,6 +6969,63 @@
             "type": "string",
             "format": "date-time",
             "title": "Created At"
+          },
+          "end_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End At"
+          },
+          "scholarship_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scholarship Id"
+          },
+          "scholarship_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scholarship Title"
+          },
+          "scholarship_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scholarship Provider"
+          },
+          "has_conflict": {
+            "type": "boolean",
+            "title": "Has Conflict",
+            "default": false
+          },
+          "conflicting_interview_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Conflicting Interview Ids"
           }
         },
         "type": "object",
@@ -6734,6 +7051,19 @@
             ],
             "title": "Scheduled At"
           },
+          "duration_minutes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 480.0,
+                "minimum": 15.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Minutes"
+          },
           "location_or_link": {
             "anyOf": [
               {
@@ -6755,6 +7085,17 @@
               }
             ],
             "title": "Round Name"
+          },
+          "format": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Format"
           },
           "status": {
             "anyOf": [
@@ -6815,6 +7156,57 @@
           "message"
         ],
         "title": "MessageResponse"
+      },
+      "MissingRequiredDocumentRead": {
+        "properties": {
+          "required_document_id": {
+            "type": "string",
+            "title": "Required Document Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "is_mandatory": {
+            "type": "boolean",
+            "title": "Is Mandatory",
+            "default": true
+          },
+          "format_instructions": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Format Instructions"
+          },
+          "scholarship_version_id": {
+            "type": "string",
+            "title": "Scholarship Version Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "required_document_id",
+          "name",
+          "scholarship_version_id"
+        ],
+        "title": "MissingRequiredDocumentRead",
+        "description": "Required document from the latest approved scholarship version missing from the checklist."
       },
       "NoticeBlock": {
         "properties": {
@@ -12143,6 +12535,96 @@
         "title": "ApplicationBase",
         "type": "object"
       },
+      "ApplicationCreate": {
+        "properties": {
+          "student_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Student Id"
+          },
+          "scholarship_id": {
+            "title": "Scholarship Id",
+            "type": "string"
+          },
+          "stage": {
+            "$ref": "#/components/schemas/ApplicationStage",
+            "default": "Saved"
+          },
+          "submitted_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Submitted At"
+          },
+          "submission_reference": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Submission Reference"
+          },
+          "portal_submission_reference": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Portal Submission Reference"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Notes"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Id"
+          }
+        },
+        "required": [
+          "scholarship_id"
+        ],
+        "title": "ApplicationCreate",
+        "type": "object"
+      },
       "ApplicationTaskBase": {
         "properties": {
           "application_id": {
@@ -12346,6 +12828,13 @@
             "title": "Scheduled At",
             "type": "string"
           },
+          "duration_minutes": {
+            "default": 60,
+            "maximum": 480,
+            "minimum": 15,
+            "title": "Duration Minutes",
+            "type": "integer"
+          },
           "location_or_link": {
             "anyOf": [
               {
@@ -12361,6 +12850,11 @@
           "round_name": {
             "default": "First Round",
             "title": "Round Name",
+            "type": "string"
+          },
+          "format": {
+            "default": "in-person",
+            "title": "Format",
             "type": "string"
           },
           "status": {

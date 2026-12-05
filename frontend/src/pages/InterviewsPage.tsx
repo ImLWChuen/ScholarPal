@@ -1,196 +1,404 @@
-import React, { useState, useEffect } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import {
-  getStoredInterviews,
-  saveStoredInterviews,
-  getStoredScholarships,
-  getStoredApplications,
-  saveStoredApplications,
-  MockInterview,
-  MockApplication,
-} from "../mock/mockData";
-import { ApplicationStage } from "../types";
-import { Card, Button, Input, Badge } from "../components/ui";
-import {
-  Calendar,
-  Clock,
-  MapPin,
-  AlertTriangle,
-  CheckCircle2,
-  Video,
-  Plus,
-  Trash2,
-  FileText,
   AlertCircle,
+  AlertTriangle,
+  Calendar,
+  CheckCircle2,
+  Clock,
+  Edit3,
+  FileText,
+  MapPin,
+  Plus,
+  RotateCcw,
+  Trash2,
 } from "lucide-react";
+import { parseProfileApiError } from "../api/profiles";
+import { Badge, Button, Card, Input } from "../components/ui";
+import { useApplications } from "../features/applications/hooks";
+import {
+  useCreateInterview,
+  useDeleteInterview,
+  useInterviews,
+  useUpdateInterview,
+} from "../features/applications/interviewHooks";
+import type { InterviewRead } from "../types/api";
+
+type ViewFilter = "all" | "today" | "upcoming" | "completed" | "history";
+
+const MYT_TIMEZONE = "Asia/Kuala_Lumpur";
+
+const dateBadgeMonthFmt = new Intl.DateTimeFormat("en-GB", {
+  timeZone: MYT_TIMEZONE,
+  month: "short",
+});
+
+const dateBadgeDayFmt = new Intl.DateTimeFormat("en-GB", {
+  timeZone: MYT_TIMEZONE,
+  day: "numeric",
+});
+
+const timeMytFmt = new Intl.DateTimeFormat("en-GB", {
+  timeZone: MYT_TIMEZONE,
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+});
+
+const dateKeyMytFmt = new Intl.DateTimeFormat("en-CA", {
+  timeZone: MYT_TIMEZONE,
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+function toUtcIsoFromMytLocal(localValue: string): string | null {
+  const trimmed = localValue.trim();
+  if (!trimmed) return null;
+  // Interpret datetime-local (YYYY-MM-DDTHH:mm) explicitly as Asia/Kuala_Lumpur (+08:00)
+  const hasOffset = /([+-]\d{2}:?\d{2}|Z)$/i.test(trimmed);
+  const isoCandidate = hasOffset ? trimmed : `${trimmed}:00+08:00`;
+  const parsed = Date.parse(isoCandidate);
+  if (!Number.isFinite(parsed)) return null;
+  return new Date(parsed).toISOString();
+}
+
+function toMytLocalInput(utcIso: string): string {
+  const ms = Date.parse(utcIso);
+  if (!Number.isFinite(ms)) return "";
+  const datePart = dateKeyMytFmt.format(new Date(ms));
+  const timePart = timeMytFmt.format(new Date(ms));
+  return `${datePart}T${timePart}`;
+}
+
+function statusBadgeVariant(status: string): "info" | "success" | "warning" | "danger" | "neutral" {
+  switch (status.toLowerCase()) {
+    case "completed":
+      return "success";
+    case "rescheduled":
+      return "warning";
+    case "cancelled":
+      return "danger";
+    case "scheduled":
+      return "info";
+    default:
+      return "neutral";
+  }
+}
 
 export const InterviewsPage: React.FC = () => {
   const { hash } = useLocation();
+  const {
+    data: interviews = [],
+    isLoading,
+    isError,
+    error,
+    refetch,
+  } = useInterviews();
+  const { data: applications = [] } = useApplications();
+
+  const createInterviewMutation = useCreateInterview();
+  const updateInterviewMutation = useUpdateInterview();
+  const deleteInterviewMutation = useDeleteInterview();
+
+  const [viewFilter, setViewFilter] = useState<ViewFilter>("all");
+  const [showForm, setShowForm] = useState(false);
+  const [editingInterview, setEditingInterview] = useState<InterviewRead | null>(null);
+
+  // Form fields
+  const [applicationId, setApplicationId] = useState("");
+  const [roundName, setRoundName] = useState("First Round");
+  const [scheduledAtLocal, setScheduledAtLocal] = useState("2026-12-15T10:00");
+  const [durationMinutes, setDurationMinutes] = useState(60);
+  const [format, setFormat] = useState("online");
+  const [locationOrLink, setLocationOrLink] = useState("");
+  const [status, setStatus] = useState("scheduled");
+  const [feedback, setFeedback] = useState("");
+
+  const [feedbackBanner, setFeedbackBanner] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+
   useEffect(() => {
-    if (hash) document.getElementById(hash.slice(1))?.scrollIntoView({ block: "center", inline: "nearest" });
-  }, [hash]);
-  const [interviews, setInterviews] = useState<MockInterview[]>(getStoredInterviews());
-  const [scholarships] = useState(getStoredScholarships());
-
-  // New Interview Modal/Form state
-  const [showAddForm, setShowAddForm] = useState(false);
-  const [newScholarshipTitle, setNewScholarshipTitle] = useState(
-    scholarships[0]?.title || "Yayasan Khazanah Global Scholarship 2026"
-  );
-  const [newRound, setNewRound] = useState("Round 1: Screening Interview");
-  const [newScheduledAt, setNewScheduledAt] = useState("2026-11-26T14:00");
-  const [newDuration, setNewDuration] = useState(60);
-  const [newLocation, setNewLocation] = useState("Microsoft Teams Video Call");
-  const [newPrepNotes, setNewPrepNotes] = useState("Review past projects and leadership examples.");
-
-  useEffect(() => {
-    setInterviews(getStoredInterviews());
-  }, []);
-
-  // Normalizes offset-free timestamps to intended Malaysian Standard Time (UTC+8)
-  const parseInterviewTimestamp = (ts: string): number => {
-    if (!ts.includes("Z") && !/[+-]\d{2}:?\d{2}$/.test(ts)) {
-      return new Date(`${ts}+08:00`).getTime();
+    if (!applicationId && applications.length > 0 && !editingInterview) {
+      setApplicationId(applications[0].id);
     }
-    return new Date(ts).getTime();
-  };
+  }, [applications, applicationId, editingInterview]);
 
-  // Algorithm to detect overlapping scheduled interviews
-  const detectOverlaps = () => {
-    const conflicts: {
-      item1: MockInterview;
-      item2: MockInterview;
-      overlapStart: Date;
-      overlapEnd: Date;
-    }[] = [];
+  useEffect(() => {
+    if (hash && !isLoading) {
+      document.getElementById(hash.slice(1))?.scrollIntoView({
+        block: "center",
+        inline: "nearest",
+      });
+    }
+  }, [hash, isLoading, interviews.length]);
 
-    for (let i = 0; i < interviews.length; i++) {
-      for (let j = i + 1; j < interviews.length; j++) {
-        const int1 = interviews[i];
-        const int2 = interviews[j];
+  const interviewById = useMemo(() => {
+    const map = new Map<string, InterviewRead>();
+    for (const item of interviews) {
+      map.set(item.id, item);
+    }
+    return map;
+  }, [interviews]);
 
-        const start1 = parseInterviewTimestamp(int1.scheduled_at);
-        const end1 = start1 + int1.duration_minutes * 60 * 1000;
-
-        const start2 = parseInterviewTimestamp(int2.scheduled_at);
-        const end2 = start2 + int2.duration_minutes * 60 * 1000;
-
-        // Overlap condition: start1 < end2 && start2 < end1
-        if (start1 < end2 && start2 < end1) {
-          conflicts.push({
-            item1: int1,
-            item2: int2,
-            overlapStart: new Date(Math.max(start1, start2)),
-            overlapEnd: new Date(Math.min(end1, end2)),
-          });
+  // Authoritative conflict pairs derived from backend conflicting_interview_ids
+  const conflictPairs = useMemo(() => {
+    const seen = new Set<string>();
+    const pairs: { a: InterviewRead; b: InterviewRead }[] = [];
+    for (const item of interviews) {
+      for (const otherId of item.conflicting_interview_ids ?? []) {
+        const other = interviewById.get(otherId);
+        if (!other) continue;
+        const key = [item.id, other.id].sort().join("::");
+        if (!seen.has(key)) {
+          seen.add(key);
+          pairs.push({ a: item, b: other });
         }
       }
     }
-    return conflicts;
+    return pairs;
+  }, [interviews, interviewById]);
+
+  // Immediate client-side overlap preview while filling create/edit form
+  const draftConflictWarning = useMemo(() => {
+    if (status === "cancelled" || status === "completed") return null;
+    const utcIso = toUtcIsoFromMytLocal(scheduledAtLocal);
+    if (!utcIso) return null;
+    const newStart = Date.parse(utcIso);
+    const newEnd = newStart + durationMinutes * 60 * 1000;
+
+    const overlapping = interviews.filter((other) => {
+      if (editingInterview && other.id === editingInterview.id) return false;
+      const otherStatus = (other.status ?? "scheduled").toLowerCase();
+      if (otherStatus === "cancelled" || otherStatus === "completed") return false;
+      const existStart = Date.parse(other.scheduled_at);
+      const existEnd = existStart + (other.duration_minutes ?? 60) * 60 * 1000;
+      return existStart < newEnd && newStart < existEnd;
+    });
+
+    if (overlapping.length === 0) return null;
+    return overlapping
+      .map((o) => `${o.scholarship_title || o.application_id} (${o.round_name})`)
+      .join(", ");
+  }, [scheduledAtLocal, durationMinutes, status, interviews, editingInterview]);
+
+  const todayKeyMyt = dateKeyMytFmt.format(new Date());
+  const nowMs = Date.now();
+
+  const filteredInterviews = useMemo(() => {
+    return interviews.filter((item) => {
+      const startMs = Date.parse(item.scheduled_at);
+      const itemDateKey = Number.isFinite(startMs) ? dateKeyMytFmt.format(new Date(startMs)) : "";
+      const st = (item.status ?? "scheduled").toLowerCase();
+
+      switch (viewFilter) {
+        case "today":
+          return itemDateKey === todayKeyMyt && st !== "cancelled";
+        case "upcoming":
+          return startMs >= nowMs && (st === "scheduled" || st === "rescheduled");
+        case "completed":
+          return st === "completed";
+        case "history":
+          return startMs < nowMs || st === "completed" || st === "cancelled";
+        default:
+          return true;
+      }
+    });
+  }, [interviews, viewFilter, todayKeyMyt, nowMs]);
+
+  const openCreateForm = () => {
+    setEditingInterview(null);
+    setApplicationId(applications[0]?.id ?? "");
+    setRoundName("First Round");
+    setScheduledAtLocal("2026-12-15T10:00");
+    setDurationMinutes(60);
+    setFormat("online");
+    setLocationOrLink("");
+    setStatus("scheduled");
+    setFeedback("");
+    setFormError(null);
+    setShowForm(true);
   };
 
-  const conflicts = detectOverlaps();
+  const openEditForm = (item: InterviewRead) => {
+    setEditingInterview(item);
+    setApplicationId(item.application_id);
+    setRoundName(item.round_name ?? "First Round");
+    setScheduledAtLocal(toMytLocalInput(item.scheduled_at));
+    setDurationMinutes(item.duration_minutes ?? 60);
+    setFormat(item.format || "in-person");
+    setLocationOrLink(item.location_or_link ?? "");
+    setStatus(item.status ?? "scheduled");
+    setFeedback(item.feedback ?? "");
+    setFormError(null);
+    setShowForm(true);
+  };
 
-  const handleAddInterview = (e: React.FormEvent) => {
+  const handleSubmitForm = async (e: React.FormEvent) => {
     e.preventDefault();
+    setFormError(null);
+    setFeedbackBanner(null);
 
-    // Resolve application_id: match scholarship or auto-track in INTERVIEW stage
-    const matchedScholarship = scholarships.find((s) => s.title === newScholarshipTitle);
-    const storedApps = getStoredApplications();
-    const existingApp = storedApps.find((a) => a.scholarship_id === matchedScholarship?.id);
+    const utcIso = toUtcIsoFromMytLocal(scheduledAtLocal);
+    if (!utcIso) {
+      setFormError("Please enter a valid date and time.");
+      return;
+    }
+    if (!Number.isFinite(durationMinutes) || durationMinutes < 15 || durationMinutes > 480) {
+      setFormError("Duration must be between 15 and 480 minutes.");
+      return;
+    }
 
-    let resolvedAppId = existingApp?.id;
-    if (!resolvedAppId) {
-      resolvedAppId = `app-auto-${Date.now()}`;
-      const newApp: MockApplication = {
-        id: resolvedAppId,
-        scholarship_id: matchedScholarship?.id || "sch-custom",
-        student_id: "usr-demo-1",
-        stage: ApplicationStage.INTERVIEW,
-        checklist: (matchedScholarship?.required_documents || []).map((doc) => ({
-          required_document_id: doc.id,
-          name: doc.name,
-          is_ready: false,
-        })),
-        tasks: [
-          {
-            id: `tsk-int-${Date.now()}`,
-            title: `Prepare for ${newRound}`,
-            is_completed: false,
+    try {
+      if (editingInterview) {
+        const nextStatus =
+          editingInterview.scheduled_at !== utcIso && status === "scheduled"
+            ? "rescheduled"
+            : status;
+        await updateInterviewMutation.mutateAsync({
+          id: editingInterview.id,
+          payload: {
+            round_name: roundName.trim(),
+            scheduled_at: utcIso,
+            duration_minutes: durationMinutes,
+            format,
+            location_or_link: locationOrLink.trim() || null,
+            status: nextStatus,
+            feedback: feedback.trim() || null,
           },
-        ],
-      };
-      saveStoredApplications([...storedApps, newApp]);
-    }
-
-    const newInt: MockInterview = {
-      id: `int-${Date.now()}`,
-      application_id: resolvedAppId,
-      scholarship_title: newScholarshipTitle,
-      round_name: newRound,
-      scheduled_at: new Date(newScheduledAt).toISOString(),
-      duration_minutes: newDuration,
-      location_or_link: newLocation,
-      status: "Scheduled",
-      prep_notes: newPrepNotes,
-    };
-
-    const updated = [...interviews, newInt];
-    setInterviews(updated);
-    saveStoredInterviews(updated);
-    setShowAddForm(false);
-  };
-
-  const handleDelete = (id: string) => {
-    if (window.confirm("Remove this interview entry?")) {
-      const updated = interviews.filter((i) => i.id !== id);
-      setInterviews(updated);
-      saveStoredInterviews(updated);
+        });
+        setFeedbackBanner("Interview updated and saved.");
+      } else {
+        if (!applicationId) {
+          setFormError("Please select an existing tracked application.");
+          return;
+        }
+        await createInterviewMutation.mutateAsync({
+          application_id: applicationId,
+          round_name: roundName.trim(),
+          scheduled_at: utcIso,
+          duration_minutes: durationMinutes,
+          format,
+          location_or_link: locationOrLink.trim() || null,
+          status,
+          feedback: feedback.trim() || null,
+        });
+        setFeedbackBanner("Interview scheduled and saved.");
+      }
+      setShowForm(false);
+      setEditingInterview(null);
+    } catch (err) {
+      setFormError(parseProfileApiError(err).message);
     }
   };
 
-  const isItemConflicted = (item: MockInterview) => {
-    return conflicts.some((c) => c.item1.id === item.id || c.item2.id === item.id);
+  const handleQuickStatus = async (item: InterviewRead, nextStatus: string) => {
+    setFormError(null);
+    setFeedbackBanner(null);
+    try {
+      await updateInterviewMutation.mutateAsync({
+        id: item.id,
+        payload: { status: nextStatus },
+      });
+      setFeedbackBanner(`Interview marked as ${nextStatus}.`);
+    } catch (err) {
+      setFormError(parseProfileApiError(err).message);
+    }
   };
+
+  const handleDelete = async (item: InterviewRead) => {
+    const label = `${item.scholarship_title || item.application_id} (${item.round_name})`;
+    if (!window.confirm(`Remove interview "${label}"?`)) {
+      return;
+    }
+    setFormError(null);
+    setFeedbackBanner(null);
+    try {
+      await deleteInterviewMutation.mutateAsync(item.id);
+      setFeedbackBanner("Interview deleted.");
+    } catch (err) {
+      setFormError(parseProfileApiError(err).message);
+    }
+  };
+
+  if (isLoading) {
+    return (
+      <div className="auth-loading-state" role="status" aria-live="polite">
+        <div className="loading-spinner" />
+        <p>Loading your interview schedule...</p>
+      </div>
+    );
+  }
+
+  if (isError) {
+    return (
+      <div className="page-interviews">
+        <div className="alert-banner danger-banner" role="alert">
+          <AlertCircle size={18} />
+          <span>Failed to load interviews: {parseProfileApiError(error).message}</span>
+          <Button type="button" variant="outline" size="sm" onClick={() => refetch()}>
+            <RotateCcw size={14} style={{ marginRight: 6 }} /> Retry
+          </Button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="page-interviews">
       <div className="page-header-row">
         <div>
-          <h2>Interview Schedule & Preparation Hub</h2>
+          <h2>Interview Schedule &amp; Preparation Hub</h2>
           <p className="page-subtitle">
-            Track stage-dependent interview rounds, coordinate assessment centers, and detect scheduling collisions.
+            Track interview rounds in Malaysian Time (MYT), manage reschedules, and detect schedule
+            overlaps across your tracked applications.
           </p>
         </div>
         <div>
-          <Button onClick={() => setShowAddForm(!showAddForm)} size="sm">
-            <Plus size={14} style={{ marginRight: 6 }} /> Log Scheduled Interview
+          <Button
+            onClick={() => (showForm ? setShowForm(false) : openCreateForm())}
+            size="sm"
+            disabled={!showForm && applications.length === 0}
+          >
+            <Plus size={14} style={{ marginRight: 6 }} />
+            {showForm ? "Close Form" : "Log Scheduled Interview"}
           </Button>
         </div>
       </div>
 
-      {/* Prominent Overlap Warning Alert Banner */}
-      {conflicts.length > 0 ? (
-        <div className="alert-banner warning-banner conflict-banner">
+      {feedbackBanner && (
+        <div className="alert-banner success-banner" role="status">
+          <CheckCircle2 size={18} />
+          <span>{feedbackBanner}</span>
+        </div>
+      )}
+
+      {formError && !showForm && (
+        <div className="alert-banner danger-banner" role="alert">
+          <AlertCircle size={18} />
+          <span>{formError}</span>
+        </div>
+      )}
+
+      {/* Authoritative Conflict Warning Banner */}
+      {conflictPairs.length > 0 ? (
+        <div className="alert-banner warning-banner conflict-banner" role="alert">
           <AlertTriangle size={28} className="alert-icon" />
           <div className="alert-content">
-            <h4>⚠️ CRITICAL INTERVIEW TIME OVERLAP DETECTED</h4>
+            <h4>Interview Time Overlap Detected</h4>
             <p>
-              ScholarPal detected a direct timing conflict between multiple scheduled sessions!
-              Please contact the sponsor coordinator to reschedule.
+              ScholarPal detected a scheduling collision between your active interviews. Please
+              contact the sponsor coordinator to reschedule.
             </p>
             <div className="conflict-details-box">
-              {conflicts.map((c, idx) => (
-                <div key={idx} className="conflict-detail-row">
+              {conflictPairs.map(({ a, b }, idx) => (
+                <div key={`${a.id}-${b.id}`} className="conflict-detail-row">
                   <strong>Conflict #{idx + 1}: </strong>
                   <span>
-                    "{c.item1.scholarship_title}" ({c.item1.round_name}) collides with "
-                    {c.item2.scholarship_title}" ({c.item2.round_name}) on{" "}
-                    {c.overlapStart.toLocaleDateString("en-GB", {
-                      day: "numeric",
-                      month: "short",
-                      year: "numeric",
-                    })}!
+                    &ldquo;{a.scholarship_title || a.application_id}&rdquo; ({a.round_name}) overlaps
+                    with &ldquo;{b.scholarship_title || b.application_id}&rdquo; ({b.round_name}) on{" "}
+                    {dateBadgeDayFmt.format(new Date(a.scheduled_at))}{" "}
+                    {dateBadgeMonthFmt.format(new Date(a.scheduled_at))} (MYT).
                   </span>
                 </div>
               ))}
@@ -204,33 +412,67 @@ export const InterviewsPage: React.FC = () => {
         </div>
       )}
 
-      {/* Add Interview Collapsible Form */}
-      {showAddForm && (
+      {/* Require an existing tracked application before logging interviews */}
+      {applications.length === 0 && (
+        <div
+          className="alert-banner info-banner"
+          style={{ justifyContent: "space-between", alignItems: "center" }}
+        >
+          <div>
+            <strong>Track an application first to schedule interviews.</strong>
+            <p style={{ margin: "0.25rem 0 0" }}>
+              Interviews are linked directly to your tracked scholarship applications.
+            </p>
+          </div>
+          <Link to="/scholarships">
+            <Button size="sm">Browse Scholarships</Button>
+          </Link>
+        </div>
+      )}
+
+      {/* Create / Edit Interview Form */}
+      {showForm && (
         <Card
-          title="Log an Interview Assessment"
-          subtitle="Record an upcoming panel or online assessment round"
+          title={editingInterview ? "Edit / Reschedule Interview" : "Log Scheduled Interview"}
+          subtitle="All dates and times are interpreted in Malaysian Time (Asia/Kuala_Lumpur)"
           className="add-interview-card"
         >
-          <form onSubmit={handleAddInterview} className="add-interview-form">
+          <form onSubmit={handleSubmitForm} className="add-interview-form">
+            {formError && (
+              <div className="alert-banner danger-banner" role="alert">
+                <AlertCircle size={18} />
+                <span>{formError}</span>
+              </div>
+            )}
+
+            {draftConflictWarning && (
+              <div className="alert-banner warning-banner" role="alert">
+                <AlertTriangle size={18} />
+                <span>
+                  Overlap preview: This time slot overlaps with{" "}
+                  <strong>{draftConflictWarning}</strong>.
+                </span>
+              </div>
+            )}
+
             <div className="form-row-2">
               <div className="form-group">
-                <label htmlFor="interview-scholarship" className="form-label">
-                  Scholarship / Sponsor
+                <label htmlFor="interview-application" className="form-label">
+                  Tracked Application
                 </label>
                 <select
-                  id="interview-scholarship"
+                  id="interview-application"
                   className="form-select"
-                  value={newScholarshipTitle}
-                  onChange={(e) => setNewScholarshipTitle(e.target.value)}
+                  value={applicationId}
+                  onChange={(e) => setApplicationId(e.target.value)}
+                  disabled={Boolean(editingInterview)}
+                  required
                 >
-                  {scholarships.map((s) => (
-                    <option key={s.id} value={s.title}>
-                      {s.title}
+                  {applications.map((app) => (
+                    <option key={app.id} value={app.id}>
+                      {app.scholarship_title || app.scholarship_id} ({app.stage})
                     </option>
                   ))}
-                  <option value="Bank Negara Malaysia (BNM) Kijang Scholarship">
-                    Bank Negara Malaysia (BNM) Kijang Scholarship
-                  </option>
                 </select>
               </div>
 
@@ -240,8 +482,8 @@ export const InterviewsPage: React.FC = () => {
                 </label>
                 <Input
                   id="interview-round"
-                  value={newRound}
-                  onChange={(e) => setNewRound(e.target.value)}
+                  value={roundName}
+                  onChange={(e) => setRoundName(e.target.value)}
                   placeholder="e.g. Assessment Center Group Case Study"
                   required
                 />
@@ -251,13 +493,13 @@ export const InterviewsPage: React.FC = () => {
             <div className="form-row-3">
               <div className="form-group">
                 <label htmlFor="interview-scheduled-at" className="form-label">
-                  Date & Time
+                  Date &amp; Start Time (MYT)
                 </label>
                 <Input
                   id="interview-scheduled-at"
                   type="datetime-local"
-                  value={newScheduledAt}
-                  onChange={(e) => setNewScheduledAt(e.target.value)}
+                  value={scheduledAtLocal}
+                  onChange={(e) => setScheduledAtLocal(e.target.value)}
                   required
                 />
               </div>
@@ -269,37 +511,72 @@ export const InterviewsPage: React.FC = () => {
                 <Input
                   id="interview-duration"
                   type="number"
-                  min="15"
-                  step="15"
-                  value={newDuration}
-                  onChange={(e) => setNewDuration(parseInt(e.target.value) || 60)}
+                  min={15}
+                  max={480}
+                  step={5}
+                  value={durationMinutes}
+                  onChange={(e) => setDurationMinutes(parseInt(e.target.value, 10) || 60)}
                   required
                 />
               </div>
 
               <div className="form-group">
+                <label htmlFor="interview-format" className="form-label">
+                  Format
+                </label>
+                <select
+                  id="interview-format"
+                  className="form-select"
+                  value={format}
+                  onChange={(e) => setFormat(e.target.value)}
+                >
+                  <option value="online">Online Video Call</option>
+                  <option value="in-person">In-Person</option>
+                  <option value="phone">Phone Screening</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="form-row-2">
+              <div className="form-group">
                 <label htmlFor="interview-location" className="form-label">
-                  Venue / Virtual Video Link
+                  Venue / Meeting Link
                 </label>
                 <Input
                   id="interview-location"
-                  value={newLocation}
-                  onChange={(e) => setNewLocation(e.target.value)}
-                  placeholder="e.g. Zoom / Menara TM KL"
-                  required
+                  value={locationOrLink}
+                  onChange={(e) => setLocationOrLink(e.target.value)}
+                  placeholder="e.g. Microsoft Teams / Menara TM KL"
                 />
+              </div>
+
+              <div className="form-group">
+                <label htmlFor="interview-status" className="form-label">
+                  Status
+                </label>
+                <select
+                  id="interview-status"
+                  className="form-select"
+                  value={status}
+                  onChange={(e) => setStatus(e.target.value)}
+                >
+                  <option value="scheduled">Scheduled</option>
+                  <option value="rescheduled">Rescheduled</option>
+                  <option value="completed">Completed</option>
+                  <option value="cancelled">Cancelled</option>
+                </select>
               </div>
             </div>
 
             <div className="form-group">
               <label htmlFor="interview-notes" className="form-label">
-                Preparation Notes / Focus Areas
+                Notes &amp; Preparation Focus
               </label>
               <Input
                 id="interview-notes"
-                value={newPrepNotes}
-                onChange={(e) => setNewPrepNotes(e.target.value)}
-                placeholder="Key talking points or case preparation topics"
+                value={feedback}
+                onChange={(e) => setFeedback(e.target.value)}
+                placeholder="Key talking points, panel details, or post-interview notes"
               />
             </div>
 
@@ -307,103 +584,162 @@ export const InterviewsPage: React.FC = () => {
               <Button
                 variant="secondary"
                 type="button"
-                onClick={() => setShowAddForm(false)}
+                onClick={() => {
+                  setShowForm(false);
+                  setEditingInterview(null);
+                }}
               >
                 Cancel
               </Button>
-              <Button type="submit">Save to Schedule</Button>
+              <Button
+                type="submit"
+                disabled={createInterviewMutation.isPending || updateInterviewMutation.isPending}
+              >
+                {editingInterview ? "Save Changes" : "Save to Schedule"}
+              </Button>
             </div>
           </form>
         </Card>
       )}
 
-      {/* Interviews List */}
-      <div className="interviews-list-container">
-        {interviews.map((item) => {
-          const hasConflict = isItemConflicted(item);
-          const startDate = new Date(item.scheduled_at);
-          const endDate = new Date(startDate.getTime() + item.duration_minutes * 60 * 1000);
-
-          return (
-            <div
-              key={item.id}
-              id={`interview-${item.id}`}
-              className={`interview-item-card ${hasConflict ? "conflict-highlight" : ""}`}
-            >
-              <div className="interview-left-col">
-                <div className="interview-date-badge">
-                  <span className="month">
-                    {startDate.toLocaleDateString("en-GB", { month: "short" })}
-                  </span>
-                  <span className="day">
-                    {startDate.toLocaleDateString("en-GB", { day: "numeric" })}
-                  </span>
-                </div>
-              </div>
-
-              <div className="interview-center-col">
-                {item.previous_scheduled_at && item.previous_scheduled_at !== item.scheduled_at && (
-                  <p>Previously scheduled for {item.previous_scheduled_at}</p>
-                )}
-                <div className="interview-header-line">
-                  <h4 className="interview-scholarship">{item.scholarship_title}</h4>
-                  {hasConflict && (
-                    <Badge variant="danger" className="conflict-tag">
-                      <AlertCircle size={12} style={{ marginRight: 4 }} /> Overlap Conflict
-                    </Badge>
-                  )}
-                  <Badge variant="info">{item.status}</Badge>
-                </div>
-
-                <div className="interview-round-name">{item.round_name}</div>
-
-                <div className="interview-meta-details">
-                  <div className="meta-item">
-                    <Clock size={14} />
-                    <span>
-                      {startDate.toLocaleTimeString("en-GB", {
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })}{" "}
-                      -{" "}
-                      {endDate.toLocaleTimeString("en-GB", {
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })}{" "}
-                      ({item.duration_minutes} mins)
-                    </span>
-                  </div>
-
-                  <div className="meta-item">
-                    <MapPin size={14} />
-                    <span>{item.location_or_link}</span>
-                  </div>
-                </div>
-
-                {item.prep_notes && (
-                  <div className="prep-notes-box">
-                    <FileText size={14} />
-                    <span>
-                      <strong>Prep Notes:</strong> {item.prep_notes}
-                    </span>
-                  </div>
-                )}
-              </div>
-
-              <div className="interview-right-col">
-                <button
-                  type="button"
-                  className="btn-icon danger"
-                  onClick={() => handleDelete(item.id)}
-                  title="Delete interview entry"
-                >
-                  <Trash2 size={16} />
-                </button>
-              </div>
-            </div>
-          );
-        })}
+      {/* View Filter Tabs */}
+      <div className="detail-tabs-bar" style={{ marginBottom: "1rem" }}>
+        {(
+          [
+            ["all", `All (${interviews.length})`],
+            ["today", "Today"],
+            ["upcoming", "Upcoming"],
+            ["completed", "Completed"],
+            ["history", "History"],
+          ] as [ViewFilter, string][]
+        ).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            className={`detail-tab ${viewFilter === key ? "active" : ""}`}
+            onClick={() => setViewFilter(key)}
+          >
+            <Calendar size={14} />
+            <span>{label}</span>
+          </button>
+        ))}
       </div>
+
+      {/* Interviews List */}
+      {filteredInterviews.length === 0 ? (
+        <Card>
+          <p className="form-help" style={{ margin: 0 }}>
+            {interviews.length === 0
+              ? "No interviews scheduled yet. Use 'Log Scheduled Interview' once you are shortlisted."
+              : "No interviews match this filter."}
+          </p>
+        </Card>
+      ) : (
+        <div className="interviews-list-container">
+          {filteredInterviews.map((item) => {
+            const startDate = new Date(item.scheduled_at);
+            const endDate = item.end_at
+              ? new Date(item.end_at)
+              : new Date(startDate.getTime() + (item.duration_minutes ?? 60) * 60 * 1000);
+
+            return (
+              <div
+                key={item.id}
+                id={`interview-${item.id}`}
+                className={`interview-item-card ${item.has_conflict ? "conflict-highlight" : ""}`}
+              >
+                <div className="interview-left-col">
+                  <div className="interview-date-badge">
+                    <span className="month">{dateBadgeMonthFmt.format(startDate)}</span>
+                    <span className="day">{dateBadgeDayFmt.format(startDate)}</span>
+                  </div>
+                </div>
+
+                <div className="interview-center-col">
+                  <div className="interview-header-line">
+                    <h4 className="interview-scholarship">
+                      {item.scholarship_title || item.application_id}
+                    </h4>
+                    {item.has_conflict && (
+                      <Badge variant="danger" className="conflict-tag">
+                        <AlertCircle size={12} style={{ marginRight: 4 }} /> Overlap Conflict
+                      </Badge>
+                    )}
+                    <Badge variant={statusBadgeVariant(item.status ?? "scheduled")}>
+                      {item.status ?? "scheduled"}
+                    </Badge>
+                    {item.format && <Badge variant="neutral">{item.format}</Badge>}
+                  </div>
+
+                  <div className="interview-round-name">{item.round_name}</div>
+
+                  <div className="interview-meta-details">
+                    <div className="meta-item">
+                      <Clock size={14} />
+                      <span>
+                        {timeMytFmt.format(startDate)} – {timeMytFmt.format(endDate)} MYT (
+                        {item.duration_minutes} mins)
+                      </span>
+                    </div>
+
+                    {item.location_or_link && (
+                      <div className="meta-item">
+                        <MapPin size={14} />
+                        <span>{item.location_or_link}</span>
+                      </div>
+                    )}
+                  </div>
+
+                  {item.feedback && (
+                    <div className="prep-notes-box">
+                      <FileText size={14} />
+                      <span>
+                        <strong>Notes:</strong> {item.feedback}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                <div
+                  className="interview-right-col"
+                  style={{ display: "flex", gap: "0.4rem", alignItems: "center" }}
+                >
+                  {(item.status ?? "scheduled").toLowerCase() !== "completed" && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => handleQuickStatus(item, "completed")}
+                      disabled={updateInterviewMutation.isPending}
+                    >
+                      Mark Completed
+                    </Button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn-icon"
+                    onClick={() => openEditForm(item)}
+                    title="Edit or reschedule interview"
+                    aria-label="Edit interview"
+                  >
+                    <Edit3 size={16} />
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-icon danger"
+                    onClick={() => handleDelete(item)}
+                    disabled={deleteInterviewMutation.isPending}
+                    title="Delete interview entry"
+                    aria-label="Delete interview"
+                  >
+                    <Trash2 size={16} />
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 };
