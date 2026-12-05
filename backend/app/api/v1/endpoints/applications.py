@@ -145,7 +145,9 @@ async def _serialize_application(
             else (scholarship.title if scholarship is not None else None)
         ),
         scholarship_provider=scholarship.provider if scholarship is not None else None,
-        application_cycle=approved_version.application_cycle if approved_version is not None else None,
+        application_cycle=(
+            approved_version.application_cycle if approved_version is not None else None
+        ),
         scholarship_deadline=(
             approved_version.deadline
             if approved_version is not None and approved_version.deadline is not None

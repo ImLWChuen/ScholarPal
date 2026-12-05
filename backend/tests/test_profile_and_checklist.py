@@ -486,7 +486,10 @@ async def test_checklist_optional_docs_integrity_and_version_revision(
     assert resp_app.status_code == 201
     app_id = resp_app.json()["id"]
 
-    chk = (await async_client.get(f"/api/v1/applications/{app_id}/checklist", headers=headers_a)).json()
+    chk_resp = await async_client.get(
+        f"/api/v1/applications/{app_id}/checklist", headers=headers_a
+    )
+    chk = chk_resp.json()
     assert len(chk["items"]) == 2
     opt_item = next(i for i in chk["items"] if i["required_document_id"] == "doc-rev-opt-1")
     req_item = next(i for i in chk["items"] if i["required_document_id"] == "doc-rev-req-1")
@@ -569,7 +572,10 @@ async def test_checklist_optional_docs_integrity_and_version_revision(
     ).json()
     assert len(synced["missing_documents"]) == 0
     assert len(synced["items"]) == 3
-    assert any(i["required_document_id"] == "doc-rev-req-v2" and i["is_ready"] is False for i in synced["items"])
+    assert any(
+        i["required_document_id"] == "doc-rev-req-v2" and i["is_ready"] is False
+        for i in synced["items"]
+    )
     assert any(i["id"] == req_item["id"] and i["is_ready"] is True for i in synced["items"])
 
 
@@ -608,7 +614,15 @@ async def test_application_lifecycle_uniqueness_and_metadata(
     assert resp_dup.status_code == 409
 
     # 3. Transition through stages including Submitted with reference
-    for next_stage in ["Preparing", "Submitted", "Interview", "Offered", "Unsuccessful", "Withdrawn"]:
+    stages_to_test = [
+        "Preparing",
+        "Submitted",
+        "Interview",
+        "Offered",
+        "Unsuccessful",
+        "Withdrawn",
+    ]
+    for next_stage in stages_to_test:
         payload: dict[str, object] = {"stage": next_stage}
         if next_stage == "Submitted":
             payload["submitted_at"] = "2026-12-05T12:00:00Z"
@@ -634,8 +648,14 @@ async def test_application_lifecycle_uniqueness_and_metadata(
     assert reapply_id != app_id
 
     # 5. Student B cannot read, update, or delete Student A's application
-    assert (await async_client.get(f"/api/v1/applications/{reapply_id}", headers=headers_b)).status_code == 404
-    assert (await async_client.delete(f"/api/v1/applications/{reapply_id}", headers=headers_b)).status_code == 404
+    resp_b_get = await async_client.get(
+        f"/api/v1/applications/{reapply_id}", headers=headers_b
+    )
+    assert resp_b_get.status_code == 404
+    resp_b_del = await async_client.delete(
+        f"/api/v1/applications/{reapply_id}", headers=headers_b
+    )
+    assert resp_b_del.status_code == 404
 
     # 6. Student A can delete their application
     resp_del = await async_client.delete(f"/api/v1/applications/{reapply_id}", headers=headers_a)
