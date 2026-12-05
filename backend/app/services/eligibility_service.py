@@ -197,7 +197,7 @@ async def evaluate_many(
     limit: int = 100,
     *,
     now: datetime | None = None,
-    include_demo: bool = True,
+    include_demo: bool = False,
 ) -> EligibilityEvaluationBatch:
     """Evaluate saved or published scholarships with bounded, batched database reads.
 
@@ -229,7 +229,7 @@ async def what_if(
     profile: ProfileView,
     request: EligibilityWhatIfRequest,
     now: datetime | None = None,
-    include_demo: bool = True,
+    include_demo: bool = False,
 ) -> EligibilityWhatIfResponse:
     """Evaluate before and after using one immutable set of scholarship contexts.
 
@@ -263,7 +263,7 @@ async def compare_profiles(
     is_simulation: bool,
     now: datetime | None = None,
     result_limit: int = WHAT_IF_RESULT_LIMIT,
-    include_demo: bool = True,
+    include_demo: bool = False,
 ) -> EligibilityWhatIfResponse:
     """Compare two profile snapshots using the same loaded scholarship versions."""
 
@@ -356,7 +356,7 @@ async def _resolve_scope_ids(
     scope: EligibilityScope,
     limit: int,
     *,
-    include_demo: bool = True,
+    include_demo: bool = False,
 ) -> tuple[list[str], bool]:
     if scope == "saved":
         stmt = (

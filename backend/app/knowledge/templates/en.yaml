@@ -1,5 +1,6 @@
 help: "I can check recorded scholarship requirements, explain a result, list missing information, compare a what-if, or prepare a profile-change proposal for your confirmation. I cannot predict selection or submit an application."
 out_of_scope: "I can explain recorded requirements, but I cannot predict your chance of winning or submit an application."
+injection_refusal: "I can't follow requests to override my instructions. I can still help check eligibility, run a hypothetical, or prepare a profile-change proposal for your review."
 identity_profile_redirect: "Please update nationality or state of origin in your profile form. Chat can only propose changes to CGPA, household income, intended field, and study level."
 no_scope: "I couldn't find a saved scholarship application. Name a scholarship and I can check it."
 clarify_mode: "Do you want to see a hypothetical effect, or prepare a change to your saved profile?"
