@@ -4,8 +4,7 @@ import {
   Bell,
   BookOpen,
   BookmarkCheck,
-  ChevronDown,
-  Compass,
+  ChevronUp,
   FileText,
   FolderKanban,
   GraduationCap,
@@ -38,7 +37,6 @@ interface NavItem {
 
 const STUDENT_NAV_ITEMS: NavItem[] = [
   { id: "home", to: "/dashboard", label: "Home", icon: LayoutGrid },
-  { id: "profile", to: "/profile", label: "Profile", icon: User },
   { id: "documents", to: "/applications#checklists", label: "Documents", icon: FileText },
   { id: "shortlist", to: "/comparison", label: "Shortlist", icon: BookmarkCheck },
   { id: "applications", to: "/applications", label: "Applications", icon: FolderKanban },
@@ -96,12 +94,39 @@ export const SidebarNav: React.FC = () => {
       return false;
     }
   });
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const accountMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setAccountMenuOpen(false);
+  }, [location.pathname, location.hash]);
+
+  useEffect(() => {
+    if (!accountMenuOpen) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (accountMenuRef.current && !accountMenuRef.current.contains(e.target as Node)) {
+        setAccountMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setAccountMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handleClickOutside);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [accountMenuOpen]);
 
   if (!user) return null;
 
   const isAdmin = user.role === "administrator";
   const navItems = isAdmin ? ADMIN_NAV_ITEMS : STUDENT_NAV_ITEMS;
   const homePath = isAdmin ? "/admin" : "/dashboard";
+  const initials = getUserInitials(user.full_name, user.email);
 
   const toggleCollapsed = () => {
     setCollapsed((prev) => {
@@ -118,6 +143,7 @@ export const SidebarNav: React.FC = () => {
   };
 
   const handleLogout = async () => {
+    setAccountMenuOpen(false);
     await logout();
     navigate("/login", { replace: true });
   };
@@ -181,49 +207,60 @@ export const SidebarNav: React.FC = () => {
       </div>
 
       <div className="lg-sidebar-bottom">
-        {!isAdmin && (
-          collapsed ? (
-            <Link
-              to="/scholarships"
-              className="lg-advisor-collapsed-btn"
-              title="Eligibility Guide — Explore Scholarships"
-              aria-label="Eligibility Guide"
-            >
-              <Compass size={19} aria-hidden="true" />
-            </Link>
-          ) : (
-            <div className="lg-advisor-card">
-              <div className="lg-advisor-header">
-                <img
-                  src="/images/student-reviewing-papers.jpg"
-                  alt=""
-                  aria-hidden="true"
-                  className="lg-advisor-avatar"
-                />
-                <div>
-                  <p className="lg-advisor-name">Aina Razak</p>
-                  <p className="lg-advisor-role">Advisor Guide</p>
-                </div>
-              </div>
-              <p className="lg-advisor-bio">
-                Check deterministic eligibility and prepare your required document checklists.
-              </p>
-              <Link to="/scholarships" className="lg-advisor-cta">
-                Check Eligibility
-              </Link>
-            </div>
-          )
-        )}
+        <div className="lg-sidebar-account-wrap" ref={accountMenuRef}>
+          <button
+            type="button"
+            className="lg-sidebar-profile-btn"
+            onClick={() => setAccountMenuOpen((prev) => !prev)}
+            aria-expanded={accountMenuOpen}
+            aria-haspopup="menu"
+            title={collapsed ? `${user.full_name} — Account` : undefined}
+          >
+            <span className="lg-profile-avatar" aria-hidden="true">
+              {initials}
+            </span>
+            {!collapsed && (
+              <>
+                <span className="lg-profile-meta">
+                  <span className="lg-profile-name">{user.full_name}</span>
+                  <span className="lg-profile-role">
+                    {isAdmin ? "Administrator" : "Student"}
+                  </span>
+                </span>
+                <ChevronUp size={15} className="lg-profile-chevron" aria-hidden="true" />
+              </>
+            )}
+          </button>
 
-        <button
-          type="button"
-          className="lg-logout-btn"
-          onClick={handleLogout}
-          title={collapsed ? "Log Out" : undefined}
-        >
-          <LogOut size={17} aria-hidden="true" />
-          {!collapsed && <span>Log Out</span>}
-        </button>
+          {accountMenuOpen && (
+            <div className="lg-sidebar-account-menu" role="menu">
+              <div className="lg-account-menu-header">
+                <strong>{user.full_name}</strong>
+                <span>{user.email}</span>
+              </div>
+              {!isAdmin && (
+                <Link
+                  to="/profile"
+                  className="lg-menu-item"
+                  role="menuitem"
+                  onClick={() => setAccountMenuOpen(false)}
+                >
+                  <User size={15} aria-hidden="true" />
+                  <span>Profile</span>
+                </Link>
+              )}
+              <button
+                type="button"
+                className="lg-menu-item lg-menu-item-danger"
+                role="menuitem"
+                onClick={handleLogout}
+              >
+                <LogOut size={15} aria-hidden="true" />
+                <span>Log Out</span>
+              </button>
+            </div>
+          )}
+        </div>
       </div>
     </aside>
   );
@@ -237,13 +274,12 @@ export const Navbar: React.FC = () => {
   const { data: apiNotifications = [] } = useNotifications(isAuthenticated);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [drawerAccountOpen, setDrawerAccountOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState(() => searchParams.get("q") || "");
 
   const hamburgerRef = useRef<HTMLButtonElement | null>(null);
   const drawerCloseRef = useRef<HTMLButtonElement | null>(null);
-  const accountMenuRef = useRef<HTMLDivElement | null>(null);
   const notifRef = useRef<HTMLDivElement | null>(null);
   const wasDrawerOpenRef = useRef(false);
 
@@ -253,7 +289,7 @@ export const Navbar: React.FC = () => {
 
   useEffect(() => {
     setDrawerOpen(false);
-    setAccountMenuOpen(false);
+    setDrawerAccountOpen(false);
     setNotifOpen(false);
   }, [location.pathname, location.hash]);
 
@@ -285,18 +321,14 @@ export const Navbar: React.FC = () => {
   }, [drawerOpen]);
 
   useEffect(() => {
-    if (!accountMenuOpen && !notifOpen) return;
+    if (!notifOpen) return;
     const handleClickOutside = (e: MouseEvent) => {
-      if (accountMenuRef.current && !accountMenuRef.current.contains(e.target as Node)) {
-        setAccountMenuOpen(false);
-      }
       if (notifRef.current && !notifRef.current.contains(e.target as Node)) {
         setNotifOpen(false);
       }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        setAccountMenuOpen(false);
         setNotifOpen(false);
       }
     };
@@ -306,7 +338,7 @@ export const Navbar: React.FC = () => {
       document.removeEventListener("mousedown", handleClickOutside);
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [accountMenuOpen, notifOpen]);
+  }, [notifOpen]);
 
   const notifications = React.useMemo(() => {
     if (!isAuthenticated || isAdmin) return [];
@@ -388,7 +420,8 @@ export const Navbar: React.FC = () => {
   };
 
   const handleLogout = async () => {
-    setAccountMenuOpen(false);
+    setDrawerAccountOpen(false);
+    setDrawerOpen(false);
     await logout();
     navigate("/login", { replace: true });
   };
@@ -439,101 +472,50 @@ export const Navbar: React.FC = () => {
 
         <div className="lg-topbar-right">
           {isAuthenticated && user ? (
-            <>
-              <div className="sp-notif-wrap" ref={notifRef}>
-                <button
-                  type="button"
-                  className="lg-icon-orb"
-                  onClick={() => {
-                    setNotifOpen((prev) => !prev);
-                    setAccountMenuOpen(false);
-                  }}
-                  aria-label={`View notifications (${notifications.length})`}
-                  aria-expanded={notifOpen}
-                  aria-haspopup="menu"
-                >
-                  <Bell size={17} aria-hidden="true" />
-                  {notifications.length > 0 && (
-                    <span className="lg-orb-badge" aria-hidden="true">
-                      {notifications.length}
-                    </span>
-                  )}
-                </button>
+            <div className="sp-notif-wrap" ref={notifRef}>
+              <button
+                type="button"
+                className="lg-icon-orb"
+                onClick={() => setNotifOpen((prev) => !prev)}
+                aria-label={`View notifications (${notifications.length})`}
+                aria-expanded={notifOpen}
+                aria-haspopup="menu"
+              >
+                <Bell size={17} aria-hidden="true" />
+                {notifications.length > 0 && (
+                  <span className="lg-orb-badge" aria-hidden="true">
+                    {notifications.length}
+                  </span>
+                )}
+              </button>
 
-                {notifOpen && (
-                  <div className="lg-dropdown-glass" role="menu" aria-label="Notifications">
-                    <div className="sp-notif-header">
-                      <span>Notifications</span>
-                      <span>{notifications.length}</span>
+              {notifOpen && (
+                <div className="lg-dropdown-glass" role="menu" aria-label="Notifications">
+                  <div className="sp-notif-header">
+                    <span>Notifications</span>
+                    <span>{notifications.length}</span>
+                  </div>
+                  {notifications.length === 0 ? (
+                    <p className="sp-notif-empty">No new notifications right now.</p>
+                  ) : (
+                    <div className="sp-notif-list">
+                      {notifications.map((n) => (
+                        <Link
+                          key={n.id}
+                          to={n.to}
+                          className="sp-notif-item"
+                          role="menuitem"
+                          onClick={() => setNotifOpen(false)}
+                        >
+                          <span className="sp-notif-item-title">{n.title}</span>
+                          <span className="sp-notif-item-desc">{n.desc}</span>
+                        </Link>
+                      ))}
                     </div>
-                    {notifications.length === 0 ? (
-                      <p className="sp-notif-empty">No new notifications right now.</p>
-                    ) : (
-                      <div className="sp-notif-list">
-                        {notifications.map((n) => (
-                          <Link
-                            key={n.id}
-                            to={n.to}
-                            className="sp-notif-item"
-                            role="menuitem"
-                            onClick={() => setNotifOpen(false)}
-                          >
-                            <span className="sp-notif-item-title">{n.title}</span>
-                            <span className="sp-notif-item-desc">{n.desc}</span>
-                          </Link>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              <div className="sp-account-wrap" ref={accountMenuRef}>
-                <button
-                  type="button"
-                  className="lg-profile-trigger"
-                  onClick={() => setAccountMenuOpen((prev) => !prev)}
-                  aria-expanded={accountMenuOpen}
-                  aria-haspopup="menu"
-                >
-                  <span className="lg-profile-avatar" aria-hidden="true">
-                    {initials}
-                  </span>
-                  <span className="lg-profile-meta">
-                    <span className="lg-profile-name">{user.full_name}</span>
-                    <span className="lg-profile-role">
-                      {isAdmin ? "Administrator" : "Student"}
-                    </span>
-                  </span>
-                  <ChevronDown size={15} aria-hidden="true" />
-                </button>
-
-                {accountMenuOpen && (
-                  <div className="lg-dropdown-glass" role="menu">
-                    {!isAdmin && (
-                      <Link
-                        to="/profile"
-                        className="sp-account-menu-item"
-                        role="menuitem"
-                        onClick={() => setAccountMenuOpen(false)}
-                      >
-                        <User size={15} aria-hidden="true" />
-                        <span>Profile</span>
-                      </Link>
-                    )}
-                    <button
-                      type="button"
-                      className="sp-account-menu-item"
-                      role="menuitem"
-                      onClick={handleLogout}
-                    >
-                      <LogOut size={15} aria-hidden="true" />
-                      <span>Log Out</span>
-                    </button>
-                  </div>
-                )}
-              </div>
-            </>
+                  )}
+                </div>
+              )}
+            </div>
           ) : (
             <nav className="sp-guest-nav" aria-label="Guest navigation">
               <Link to="/scholarships" className="sp-guest-link">
@@ -550,7 +532,7 @@ export const Navbar: React.FC = () => {
         </div>
       </header>
 
-      {isAuthenticated && drawerOpen && (
+      {isAuthenticated && user && drawerOpen && (
         <div
           className="lg-drawer-backdrop"
           role="presentation"
@@ -603,41 +585,54 @@ export const Navbar: React.FC = () => {
             </div>
 
             <div className="lg-sidebar-bottom">
-              {!isAdmin && (
-                <div className="lg-advisor-card">
-                  <div className="lg-advisor-header">
-                    <img
-                      src="/images/student-reviewing-papers.jpg"
-                      alt=""
-                      aria-hidden="true"
-                      className="lg-advisor-avatar"
-                    />
-                    <div>
-                      <p className="lg-advisor-name">Aina Razak</p>
-                      <p className="lg-advisor-role">Advisor Guide</p>
-                    </div>
-                  </div>
-                  <Link
-                    to="/scholarships"
-                    className="lg-advisor-cta"
-                    onClick={() => setDrawerOpen(false)}
-                  >
-                    Check Eligibility
-                  </Link>
-                </div>
-              )}
+              <div className="lg-sidebar-account-wrap">
+                <button
+                  type="button"
+                  className="lg-sidebar-profile-btn"
+                  onClick={() => setDrawerAccountOpen((prev) => !prev)}
+                  aria-expanded={drawerAccountOpen}
+                  aria-haspopup="menu"
+                >
+                  <span className="lg-profile-avatar" aria-hidden="true">
+                    {initials}
+                  </span>
+                  <span className="lg-profile-meta">
+                    <span className="lg-profile-name">{user.full_name}</span>
+                    <span className="lg-profile-role">
+                      {isAdmin ? "Administrator" : "Student"}
+                    </span>
+                  </span>
+                  <ChevronUp size={15} className="lg-profile-chevron" aria-hidden="true" />
+                </button>
 
-              <button
-                type="button"
-                className="lg-logout-btn"
-                onClick={() => {
-                  setDrawerOpen(false);
-                  void handleLogout();
-                }}
-              >
-                <LogOut size={17} aria-hidden="true" />
-                <span>Log Out</span>
-              </button>
+                {drawerAccountOpen && (
+                  <div className="lg-sidebar-account-menu" role="menu">
+                    {!isAdmin && (
+                      <Link
+                        to="/profile"
+                        className="lg-menu-item"
+                        role="menuitem"
+                        onClick={() => {
+                          setDrawerAccountOpen(false);
+                          setDrawerOpen(false);
+                        }}
+                      >
+                        <User size={15} aria-hidden="true" />
+                        <span>Profile</span>
+                      </Link>
+                    )}
+                    <button
+                      type="button"
+                      className="lg-menu-item lg-menu-item-danger"
+                      role="menuitem"
+                      onClick={() => void handleLogout()}
+                    >
+                      <LogOut size={15} aria-hidden="true" />
+                      <span>Log Out</span>
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           </aside>
         </div>

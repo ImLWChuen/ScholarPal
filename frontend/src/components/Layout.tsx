@@ -8,8 +8,10 @@ export function Layout() {
     <div className="lg-app-shell">
       <SidebarNav />
       <div className="lg-main-column">
-        <div className="lg-workspace-canvas">
+        <div className="lg-topbar-card">
           <Navbar />
+        </div>
+        <div className="lg-workspace-canvas">
           <main className="lg-content-outlet">
             <Outlet />
           </main>
