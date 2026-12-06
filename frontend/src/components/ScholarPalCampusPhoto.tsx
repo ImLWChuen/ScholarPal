@@ -59,7 +59,7 @@ export const ScholarPalCampusPhoto: React.FC<ScholarPalCampusPhotoProps> = ({
       <div className="signin-photo-gradient" aria-hidden="true" />
       <div className={`signin-photo-caption align-${align}`}>
         <img
-          src="/logo-long.svg"
+          src="/logo-long-light.svg"
           alt="ScholarPal"
           className="signin-photo-logo"
         />
