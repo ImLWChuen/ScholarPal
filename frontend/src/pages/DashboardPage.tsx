@@ -1,4 +1,4 @@
-import React, { useMemo } from "react";
+import React, { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   AlertCircle,
@@ -6,11 +6,14 @@ import {
   ArrowUpRight,
   Bell,
   CalendarDays,
+  ChevronRight,
   ClipboardList,
   Clock,
   FileCheck2,
   FolderKanban,
+  GraduationCap,
   RotateCcw,
+  Sparkles,
 } from "lucide-react";
 import { parseProfileApiError } from "../api/profiles";
 import { ReadinessBar } from "../components/ReadinessBar";
@@ -23,7 +26,13 @@ import {
   useMarkNotificationRead,
   useNotifications,
 } from "../features/notifications/hooks";
+import {
+  getStoredScholarships,
+  INITIAL_SCHOLARSHIPS,
+  MockScholarship,
+} from "../mock/mockData";
 import { ApplicationStage } from "../types";
+import "../styles/liquid-glass-dashboard.css";
 
 const MYT_TIMEZONE = "Asia/Kuala_Lumpur";
 
@@ -58,14 +67,62 @@ const NON_DEADLINE_STAGES = new Set<string>([
   ApplicationStage.WITHDRAWN,
 ]);
 
+const STUDY_DESTINATIONS = [
+  {
+    name: "Malaysia",
+    subtitle: "Your best local & GLC track",
+    image: "/images/campus-library-students.jpg",
+    to: "/scholarships?q=Malaysia",
+  },
+  {
+    name: "United Kingdom",
+    subtitle: "Your best global destination",
+    image: "/images/login-library-books.jpg",
+    to: "/scholarships?q=Global",
+  },
+  {
+    name: "United States",
+    subtitle: "United States (USA)",
+    image: "/images/register-library-shelves.jpg",
+    to: "/scholarships?q=Overseas",
+  },
+  {
+    name: "Australia & ASEAN",
+    subtitle: "Your best regional destination",
+    image: "/images/register-library-group.jpg",
+    to: "/scholarships?q=Undergraduate",
+  },
+];
+
+const PARTNER_THUMBS = [
+  "/images/login-students-studying.jpg",
+  "/images/register-library-discussion.jpg",
+  "/images/campus-library-students.jpg",
+  "/images/student-reviewing-papers.jpg",
+];
+
 function parseTimestamp(value: string | null | undefined): number | null {
   if (!value) return null;
   const ms = Date.parse(value);
   return Number.isFinite(ms) ? ms : null;
 }
 
+function safeLoadScholarships(): MockScholarship[] {
+  try {
+    if (typeof localStorage !== "undefined") {
+      return getStoredScholarships();
+    }
+  } catch {
+    // Fallback to static seed scholarships in SSR / restricted storage
+  }
+  return INITIAL_SCHOLARSHIPS;
+}
+
 export function DashboardPage(): React.ReactElement {
   const { isAuthenticated } = useAuth();
+  const [eventIdx, setEventIdx] = useState(0);
+
+  const catalogueScholarships = useMemo(() => safeLoadScholarships(), []);
 
   const {
     data: applications = [],
@@ -110,14 +167,12 @@ export function DashboardPage(): React.ReactElement {
         app.stage === ApplicationStage.SAVED || app.stage === ApplicationStage.PREPARING
     ).length;
 
-    // Recent application updates sorted by persisted updated_at descending
     const recentApplications = [...applications].sort((a, b) => {
       const timeA = parseTimestamp(a.updated_at) ?? parseTimestamp(a.created_at) ?? 0;
       const timeB = parseTimestamp(b.updated_at) ?? parseTimestamp(b.created_at) ?? 0;
       return timeB - timeA;
     });
 
-    // Upcoming deadlines derived strictly from persisted tracked applications
     const activeForDeadlines = applications.filter(
       (app) => !NON_DEADLINE_STAGES.has(app.stage ?? ApplicationStage.SAVED)
     );
@@ -134,7 +189,6 @@ export function DashboardPage(): React.ReactElement {
         return a.deadlineMs - b.deadlineMs;
       });
 
-    // Upcoming interviews derived strictly from persisted interview records
     const upcomingInterviews = interviews
       .map((item) => ({
         item,
@@ -150,7 +204,6 @@ export function DashboardPage(): React.ReactElement {
       })
       .sort((a, b) => (a.scheduledMs ?? 0) - (b.scheduledMs ?? 0));
 
-    // Document preparation progress across active applications
     const activeApps = applications.filter(
       (app) => app.stage !== ApplicationStage.WITHDRAWN
     );
@@ -199,8 +252,7 @@ export function DashboardPage(): React.ReactElement {
 
   if (hasError) {
     return (
-      <div className="student-overview">
-        <h1>Dashboard</h1>
+      <div className="lg-dashboard">
         <div className="alert-banner danger-banner" role="alert">
           <AlertCircle size={18} />
           <span>
@@ -222,6 +274,63 @@ export function DashboardPage(): React.ReactElement {
       </div>
     );
   }
+
+  // Build event slides from real upcoming interviews, falling back to curated interview prep workshops
+  const eventSlides =
+    dashboardMetrics.upcomingInterviews.length > 0
+      ? dashboardMetrics.upcomingInterviews.map(({ item, scheduledMs }) => ({
+          id: item.id,
+          title: `${item.scholarship_title || "Scholarship Interview"}${
+            item.round_name ? ` — ${item.round_name}` : ""
+          }`,
+          meta: `Malaysia | ${
+            scheduledMs ? `${interviewFormat.format(new Date(scheduledMs))} MYT` : "TBA"
+          }`,
+          to: `/interviews#interview-${item.id}`,
+          hasConflict: Boolean(item.has_conflict),
+          isRescheduled: (item.status ?? "").toLowerCase() === "rescheduled",
+        }))
+      : [
+          {
+            id: "prep-1",
+            title: "Scholarship Panel Prep — Two-way discussion",
+            meta: "Malaysia | 09am - 12pm MYT",
+            to: "/interviews",
+            hasConflict: false,
+            isRescheduled: false,
+          },
+          {
+            id: "prep-2",
+            title: "Essay & Document Readiness Workshop",
+            meta: "Kuala Lumpur | 02pm - 04pm MYT",
+            to: "/applications",
+            hasConflict: false,
+            isRescheduled: false,
+          },
+        ];
+
+  const activeEvent = eventSlides[eventIdx % eventSlides.length];
+
+  // Featured 3 scholarships for the "Scholarships" (Courses) row
+  const featuredScholarships = catalogueScholarships.slice(0, 3);
+
+  // Build 4 partnership/provider rows (live tracked applications + top providers)
+  const partnerRows = [
+    ...dashboardMetrics.recentApplications.slice(0, 2).map((app, idx) => ({
+      id: `tracked-${app.id}`,
+      title: app.scholarship_title || `Scholarship (${app.scholarship_id})`,
+      subtitle: app.scholarship_provider || `Stage: ${app.stage ?? "Saved"}`,
+      to: `/scholarships/${app.scholarship_id}`,
+      thumb: PARTNER_THUMBS[idx % PARTNER_THUMBS.length],
+    })),
+    ...catalogueScholarships.map((sch, idx) => ({
+      id: `cat-${sch.id}`,
+      title: sch.provider,
+      subtitle: `${sch.study_level} · Malaysia`,
+      to: `/scholarships/${sch.id}`,
+      thumb: PARTNER_THUMBS[(idx + 1) % PARTNER_THUMBS.length],
+    })),
+  ].slice(0, 4);
 
   const stats = [
     {
@@ -253,263 +362,332 @@ export function DashboardPage(): React.ReactElement {
   };
 
   return (
-    <div className="student-overview">
-      <div className="overview-top-bar">
-        <div>
-          <h1>Dashboard</h1>
-          <p className="overview-subtitle">
-            Live overview of your persisted scholarship applications, document readiness,
-            interviews, and reminders.
-          </p>
-        </div>
-        <Link to="/scholarships" className="overview-explore-cta">
-          Explore scholarships <ArrowUpRight size={16} aria-hidden="true" />
-        </Link>
-      </div>
-
-      {/* Top KPI Cards */}
-      <dl className="overview-stats">
-        {stats.map(({ label, value, icon: Icon }) => (
-          <div key={label}>
-            <dt>
-              <Icon size={18} aria-hidden="true" />
-              {label}
-            </dt>
-            <dd>{value}</dd>
-          </div>
-        ))}
-      </dl>
-
-      {/* Applications by Stage Breakdown */}
-      <section className="overview-stage-strip" aria-label="Applications by stage">
-        <header>
-          <h2>Applications by stage</h2>
-          <Link to="/applications">Open lifecycle board</Link>
-        </header>
-        <div className="stage-breakdown-grid">
-          {dashboardMetrics.stageCounts.map(({ stage, count }) => (
-            <Link
-              key={stage}
-              to="/applications"
-              className={`stage-count-tile ${count > 0 ? "has-items" : ""}`}
-            >
-              <StageBadge stage={stage} />
-              <strong>{count}</strong>
+    <div className="lg-dashboard">
+      {/* Row 1: Golden Explore Banner + Dark Ink Up-coming Events Card */}
+      <section className="lg-hero-row" aria-label="Featured highlights">
+        <div className="lg-explore-card">
+          <div className="lg-explore-content">
+            <h1 className="lg-explore-title">Explore new opportunities</h1>
+            <p className="lg-explore-desc">
+              Scholarship discovery made smarter and simpler. Use our deterministic
+              eligibility engine to find awards with high match confidence.
+            </p>
+            <Link to="/scholarships" className="lg-try-btn">
+              Try now
             </Link>
-          ))}
+          </div>
+
+          <div className="lg-explore-art" aria-hidden="true">
+            <div className="lg-explore-art-shelf" />
+            <Sparkles size={18} className="lg-explore-sparkle" />
+            <img
+              src="/sprites/student-cardigan.svg"
+              alt=""
+              className="lg-explore-sprite"
+            />
+          </div>
+        </div>
+
+        <div className="lg-events-card">
+          <div className="lg-events-info">
+            <div className="lg-events-eyebrow-row">
+              <span className="lg-events-eyebrow">Up-coming Events</span>
+              {activeEvent.hasConflict && (
+                <Badge variant="danger">
+                  <AlertTriangle size={11} style={{ marginRight: 3 }} /> Conflict
+                </Badge>
+              )}
+              {activeEvent.isRescheduled && (
+                <Badge variant="warning">Rescheduled</Badge>
+              )}
+            </div>
+
+            <h2 className="lg-events-title">{activeEvent.title}</h2>
+
+            <p className="lg-events-meta">
+              <Clock size={13} aria-hidden="true" />
+              <span>{activeEvent.meta}</span>
+            </p>
+
+            <Link to={activeEvent.to} className="lg-events-cta">
+              View Details
+            </Link>
+          </div>
+
+          <div className="lg-events-poster-wrap">
+            <div className="lg-events-poster">
+              <div className="lg-poster-brand">
+                <img src="/logo-square.svg" alt="" aria-hidden="true" />
+                <span>ScholarPal</span>
+              </div>
+
+              <div className="lg-poster-body">
+                <div>
+                  <p className="lg-poster-hello">Hello</p>
+                  <p className="lg-poster-sub">Prepare with clarity for every round</p>
+                </div>
+                <img
+                  src="/images/login-students-studying.jpg"
+                  alt=""
+                  aria-hidden="true"
+                  className="lg-poster-avatar"
+                />
+              </div>
+
+              <p className="lg-poster-footer">Track interviews &amp; readiness</p>
+            </div>
+
+            {eventSlides.length > 1 && (
+              <button
+                type="button"
+                className="lg-events-next-btn"
+                onClick={() => setEventIdx((prev) => (prev + 1) % eventSlides.length)}
+                aria-label="Next upcoming event"
+              >
+                <ChevronRight size={15} aria-hidden="true" />
+              </button>
+            )}
+          </div>
         </div>
       </section>
 
-      <div className="overview-grid">
-        {/* Recent Application Updates */}
-        <section>
-          <header>
-            <h2>Recent application updates</h2>
-            <Link to="/applications">View all</Link>
-          </header>
-          {dashboardMetrics.recentApplications.slice(0, 4).map((app) => {
-            const updatedMs = parseTimestamp(app.updated_at);
+      {/* Row 2: Featured Scholarships (3-Card Liquid Glass Row) */}
+      <section aria-label="Featured scholarships">
+        <div className="lg-section-head">
+          <h2 className="lg-section-title">Scholarships</h2>
+          <Link to="/scholarships" className="lg-see-all">
+            See all
+          </Link>
+        </div>
+
+        <div className="lg-courses-grid">
+          {featuredScholarships.map((sch) => {
+            const annualValue =
+              sch.estimated_annual_cost > 0
+                ? `RM ${sch.estimated_annual_cost.toLocaleString()}`
+                : sch.monthly_allowance > 0
+                  ? `RM ${(sch.monthly_allowance * 12).toLocaleString()}`
+                  : sch.coverage_summary;
+
             return (
               <Link
-                className="overview-row"
-                key={app.id}
-                to={`/applications#application-${app.id}`}
+                key={sch.id}
+                to={`/scholarships/${sch.id}`}
+                className="lg-course-card"
               >
-                <div className="overview-row-main">
-                  <strong>
-                    {app.scholarship_title || `Scholarship (${app.scholarship_id})`}
-                  </strong>
-                  <small>
-                    {app.scholarship_provider ? `${app.scholarship_provider} · ` : ""}
-                    {updatedMs
-                      ? `Updated ${deadlineFormat.format(new Date(updatedMs))}`
-                      : "Recently tracked"}
-                  </small>
+                <h3 className="lg-course-title">{sch.title}</h3>
+                <p className="lg-course-amount">{annualValue}</p>
+                <div className="lg-course-provider-row">
+                  <span className="lg-provider-crest" aria-hidden="true">
+                    <GraduationCap size={14} />
+                  </span>
+                  <span className="lg-provider-name">{sch.provider}, MY</span>
                 </div>
-                <StageBadge stage={(app.stage as ApplicationStage) ?? ApplicationStage.SAVED} />
               </Link>
             );
           })}
-          {dashboardMetrics.recentApplications.length === 0 && (
-            <p className="overview-empty">
-              No tracked applications yet. Browse the{" "}
-              <Link to="/scholarships">Scholarship Directory</Link> to save or prepare an
-              application.
+        </div>
+      </section>
+
+      {/* Row 3: "Your destinations" (2x2 Photo Grid) + "Partnerships" (4-Row Stack) */}
+      <section className="lg-bottom-split" aria-label="Study destinations and partnerships">
+        <div className="lg-glass-panel">
+          <div className="lg-panel-header">
+            <h2 className="lg-section-title">Your destinations</h2>
+            <p className="lg-panel-subtitle">
+              Providers offering world-class scholarship tracks across top destinations
             </p>
-          )}
-        </section>
+          </div>
 
-        {/* Upcoming Interviews */}
-        <section>
-          <header>
-            <h2>Upcoming interviews</h2>
-            <Link to="/interviews">View all</Link>
-          </header>
-          {dashboardMetrics.upcomingInterviews.slice(0, 4).map(({ item, scheduledMs }) => (
-            <Link
-              className="overview-row"
-              key={item.id}
-              to={`/interviews#interview-${item.id}`}
-            >
-              <div className="overview-row-main">
-                <strong>
-                  {item.scholarship_title || "Tracked scholarship interview"}
-                </strong>
-                <small>
-                  {item.round_name ? `${item.round_name} · ` : ""}
-                  {scheduledMs ? `${interviewFormat.format(new Date(scheduledMs))} MYT` : "TBA"}
-                </small>
-              </div>
-              <div className="overview-row-badges">
-                {item.has_conflict && (
-                  <Badge variant="danger">
-                    <AlertTriangle size={12} style={{ marginRight: 3 }} /> Conflict
-                  </Badge>
-                )}
-                {(item.status ?? "").toLowerCase() === "rescheduled" && (
-                  <Badge variant="warning">Rescheduled</Badge>
-                )}
-              </div>
-            </Link>
-          ))}
-          {dashboardMetrics.upcomingInterviews.length === 0 && (
-            <p className="overview-empty">No upcoming interviews scheduled.</p>
-          )}
-        </section>
+          <div className="lg-destinations-grid">
+            {STUDY_DESTINATIONS.map((dest) => (
+              <Link key={dest.name} to={dest.to} className="lg-destination-card">
+                <img
+                  src={dest.image}
+                  alt={dest.name}
+                  className="lg-destination-img"
+                />
+                <div className="lg-destination-shade" aria-hidden="true" />
+                <div className="lg-destination-caption">
+                  <p className="lg-destination-name">{dest.name}</p>
+                  <p className="lg-destination-sub">{dest.subtitle}</p>
+                </div>
+              </Link>
+            ))}
+          </div>
+        </div>
 
-        {/* Document Preparation Progress */}
-        <section>
-          <header>
-            <h2>
-              <FileCheck2
-                size={18}
-                aria-hidden="true"
-                style={{ verticalAlign: "-3px", marginRight: 6 }}
-              />
-              Document preparation progress
-            </h2>
-            <Link to="/applications">Manage checklists</Link>
-          </header>
-
-          {dashboardMetrics.activeApps.length === 0 ? (
-            <p className="overview-empty">
-              Track a scholarship to generate its required document checklist.
+        <div className="lg-glass-panel">
+          <div className="lg-panel-header">
+            <h2 className="lg-section-title">Partnerships</h2>
+            <p className="lg-panel-subtitle">
+              Leading Malaysian &amp; international scholarship sponsors
             </p>
-          ) : (
-            <>
-              <p className="overview-doc-summary">
-                {dashboardMetrics.appsWithKnownDocs > 0 ? (
-                  <>
-                    <strong>{dashboardMetrics.totalReadyDocs}</strong> of{" "}
-                    <strong>{dashboardMetrics.totalRequiredDocs}</strong> required documents
-                    ready across {dashboardMetrics.appsWithKnownDocs} application(s) with
-                    published document lists.
-                  </>
-                ) : (
-                  "Tracked applications do not yet have published mandatory document lists (Readiness: N/A)."
-                )}
-              </p>
+          </div>
 
-              {dashboardMetrics.activeApps.slice(0, 4).map((app) => (
-                <div className="overview-doc-row" key={`doc-${app.id}`}>
-                  <div className="overview-doc-title-line">
-                    <Link to={`/scholarships/${app.scholarship_id}`}>
-                      <strong>
-                        {app.scholarship_title || `Scholarship (${app.scholarship_id})`}
-                      </strong>
-                    </Link>
-                    <StageBadge
-                      stage={(app.stage as ApplicationStage) ?? ApplicationStage.SAVED}
-                    />
+          <div className="lg-partners-list">
+            {partnerRows.map((partner, idx) => (
+              <Link
+                key={partner.id}
+                to={partner.to}
+                className={`lg-partner-row ${idx === 0 ? "is-featured" : ""}`}
+              >
+                <div className="lg-partner-left">
+                  <img
+                    src={partner.thumb}
+                    alt=""
+                    aria-hidden="true"
+                    className="lg-partner-thumb"
+                  />
+                  <div style={{ minWidth: 0 }}>
+                    <p className="lg-partner-title">{partner.title}</p>
+                    <p className="lg-partner-sub">{partner.subtitle}</p>
                   </div>
-                  <ReadinessBar readiness={app.readiness ?? null} compact />
                 </div>
-              ))}
-            </>
-          )}
-        </section>
-
-        {/* Upcoming Deadlines */}
-        <section>
-          <header>
-            <h2>
-              <Clock
-                size={18}
-                aria-hidden="true"
-                style={{ verticalAlign: "-3px", marginRight: 6 }}
-              />
-              Upcoming deadlines
-            </h2>
-            <Link to="/scholarships">Browse directory</Link>
-          </header>
-
-          {dashboardMetrics.upcomingDeadlines.slice(0, 4).map(({ app, deadlineMs }) => (
-            <Link
-              className="overview-row"
-              key={`deadline-${app.id}`}
-              to={`/scholarships/${app.scholarship_id}`}
-            >
-              <div className="overview-row-main">
-                <strong>
-                  {app.scholarship_title || `Scholarship (${app.scholarship_id})`}
-                </strong>
-                {app.scholarship_provider && <small>{app.scholarship_provider}</small>}
-              </div>
-              <span className="overview-deadline-pill">
-                {deadlineMs !== null
-                  ? `Closes ${deadlineFormat.format(new Date(deadlineMs))}`
-                  : "Deadline TBA"}
-              </span>
-            </Link>
-          ))}
-
-          {dashboardMetrics.upcomingDeadlines.length === 0 && (
-            <p className="overview-empty">
-              No active unsubmitted deadlines. Deadlines appear automatically for tracked
-              scholarships once approved metadata is available.
-            </p>
-          )}
-        </section>
-
-        {/* Recent Notifications */}
-        <section className="overview-scholarships">
-          <header>
-            <h2>Recent notifications</h2>
-            <span>
-              {dashboardMetrics.unreadNotifications.length} unread
-            </span>
-          </header>
-          {notifications.slice(0, 4).map((notif) => {
-            const createdMs = parseTimestamp(notif.created_at);
-            const targetLink = notif.link && notif.link.startsWith("/") ? notif.link : "/dashboard";
-            return (
-              <Link
-                key={notif.id}
-                to={targetLink}
-                className={`overview-row ${!notif.is_read ? "is-unread-notif" : ""}`}
-                onClick={() => handleNotificationClick(notif.id, notif.is_read)}
-              >
-                <div className="overview-row-main">
-                  <strong>{notif.title}</strong>
-                  <small>{notif.content}</small>
-                </div>
-                <div className="overview-row-badges">
-                  {!notif.is_read && <Badge variant="warning">New</Badge>}
-                  {createdMs && (
-                    <small>{deadlineFormat.format(new Date(createdMs))}</small>
-                  )}
-                </div>
+                <span className="lg-partner-arrow" aria-hidden="true">
+                  <ArrowUpRight size={15} />
+                </span>
               </Link>
-            );
-          })}
-          {notifications.length === 0 && (
-            <p className="overview-empty">
-              No notifications yet. Deadline reminders, interview updates, and eligibility
-              reassessments will appear here.
-            </p>
-          )}
-        </section>
-      </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* Row 4: Live Persisted Tracker Summary in Liquid Glass */}
+      <section className="lg-live-strip" aria-label="Workspace pipeline summary">
+        <dl className="lg-kpi-pills">
+          {stats.map(({ label, value, icon: Icon }) => (
+            <div key={label} className="lg-kpi-card">
+              <dt className="lg-kpi-label">
+                <Icon size={16} aria-hidden="true" />
+                <span>{label}</span>
+              </dt>
+              <dd className="lg-kpi-value">{value}</dd>
+            </div>
+          ))}
+        </dl>
+
+        <div className="lg-live-bento">
+          {/* Applications by stage & document readiness */}
+          <div className="lg-glass-panel">
+            <div className="lg-section-head" style={{ marginBottom: 0 }}>
+              <h2 className="lg-section-title">Applications by stage</h2>
+              <Link to="/applications" className="lg-see-all">
+                Lifecycle
+              </Link>
+            </div>
+
+            <div className="lg-stage-chips">
+              {dashboardMetrics.stageCounts.map(({ stage, count }) => (
+                <Link key={stage} to="/applications" className="lg-stage-chip">
+                  <StageBadge stage={stage} />
+                  <span>{count}</span>
+                </Link>
+              ))}
+            </div>
+
+            {dashboardMetrics.activeApps.slice(0, 2).map((app) => (
+              <div key={`doc-${app.id}`} className="lg-live-item" style={{ display: "block" }}>
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: 8,
+                    marginBottom: 6,
+                  }}
+                >
+                  <Link to={`/scholarships/${app.scholarship_id}`}>
+                    <strong style={{ fontSize: "0.78rem" }}>
+                      <FileCheck2
+                        size={13}
+                        aria-hidden="true"
+                        style={{ verticalAlign: "-2px", marginRight: 4 }}
+                      />
+                      {app.scholarship_title || `Scholarship (${app.scholarship_id})`}
+                    </strong>
+                  </Link>
+                </div>
+                <ReadinessBar readiness={app.readiness ?? null} compact />
+              </div>
+            ))}
+          </div>
+
+          {/* Upcoming deadlines */}
+          <div className="lg-glass-panel">
+            <div className="lg-section-head" style={{ marginBottom: 0 }}>
+              <h2 className="lg-section-title">Upcoming deadlines</h2>
+              <Link to="/scholarships" className="lg-see-all">
+                Directory
+              </Link>
+            </div>
+
+            <div className="lg-live-list">
+              {dashboardMetrics.upcomingDeadlines.slice(0, 3).map(({ app, deadlineMs }) => (
+                <Link
+                  key={`deadline-${app.id}`}
+                  to={`/scholarships/${app.scholarship_id}`}
+                  className="lg-live-item"
+                >
+                  <div className="lg-live-item-main">
+                    <strong>
+                      {app.scholarship_title || `Scholarship (${app.scholarship_id})`}
+                    </strong>
+                    {app.scholarship_provider && <small>{app.scholarship_provider}</small>}
+                  </div>
+                  <Badge variant="neutral">
+                    {deadlineMs !== null
+                      ? `Closes ${deadlineFormat.format(new Date(deadlineMs))}`
+                      : "Deadline TBA"}
+                  </Badge>
+                </Link>
+              ))}
+              {dashboardMetrics.upcomingDeadlines.length === 0 && (
+                <p className="lg-live-empty">
+                  No active unsubmitted deadlines yet. Browse{" "}
+                  <Link to="/scholarships">Scholarships</Link> to start tracking.
+                </p>
+              )}
+            </div>
+          </div>
+
+          {/* Recent notifications */}
+          <div className="lg-glass-panel">
+            <div className="lg-section-head" style={{ marginBottom: 0 }}>
+              <h2 className="lg-section-title">Recent notifications</h2>
+              <span className="lg-panel-subtitle">
+                {dashboardMetrics.unreadNotifications.length} unread
+              </span>
+            </div>
+
+            <div className="lg-live-list">
+              {notifications.slice(0, 3).map((notif) => {
+                const targetLink =
+                  notif.link && notif.link.startsWith("/") ? notif.link : "/dashboard";
+                return (
+                  <Link
+                    key={notif.id}
+                    to={targetLink}
+                    className="lg-live-item"
+                    onClick={() => handleNotificationClick(notif.id, notif.is_read)}
+                  >
+                    <div className="lg-live-item-main">
+                      <strong>{notif.title}</strong>
+                      <small>{notif.content}</small>
+                    </div>
+                    {!notif.is_read && <Badge variant="warning">New</Badge>}
+                  </Link>
+                );
+              })}
+              {notifications.length === 0 && (
+                <p className="lg-live-empty">
+                  Deadline reminders, interview updates, and reassessments appear here.
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
+      </section>
     </div>
   );
 }

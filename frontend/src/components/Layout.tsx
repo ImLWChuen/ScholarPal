@@ -1,25 +1,28 @@
 import { Link, Outlet } from "react-router-dom";
-import { Navbar } from "./Navbar";
+import { Navbar, SidebarNav } from "./Navbar";
 import "./workspace-navigation.css";
+import "../styles/liquid-glass-dashboard.css";
 
 export function Layout() {
-
   return (
-    <div className="app-container workspace-shell">
-      <Navbar />
-      <main className="content-container">
-        <Outlet />
-      </main>
-      <footer className="sp-workspace-footer">
-        <div className="sp-workspace-footer-inner">
-          <span>Copyright © {new Date().getFullYear()} ScholarPal. All rights reserved.</span>
-          <nav className="sp-footer-links" aria-label="Legal">
-            <Link className="sp-footer-link" to="/privacy">Privacy Notice</Link>
-            <Link className="sp-footer-link" to="/terms">Terms of Service</Link>
-          </nav>
-          <span className="sp-footer-region">Malaysia</span>
+    <div className="lg-app-shell">
+      <SidebarNav />
+      <div className="lg-main-column">
+        <div className="lg-workspace-canvas">
+          <Navbar />
+          <main className="lg-content-outlet">
+            <Outlet />
+          </main>
         </div>
-      </footer>
+        <footer className="lg-footer">
+          <span>Copyright © {new Date().getFullYear()} ScholarPal. All rights reserved.</span>
+          <nav className="lg-footer-links" aria-label="Legal">
+            <Link to="/privacy">Privacy Notice</Link>
+            <Link to="/terms">Terms of Service</Link>
+          </nav>
+          <span>Malaysia</span>
+        </footer>
+      </div>
     </div>
   );
 }

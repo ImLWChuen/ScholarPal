@@ -1,0 +1,1488 @@
+/* ==========================================================================
+   ScholarPal — Apple Liquid Glass Workspace & Dashboard Layout
+   Uses ScholarPal brand tokens (--sp-ivory, --sp-gold, --sp-ink, --sp-font-sans, --sp-font-serif)
+   ========================================================================== */
+
+:root {
+  --lg-blur: blur(28px) saturate(190%);
+  --lg-blur-heavy: blur(36px) saturate(210%);
+  --lg-blur-subtle: blur(16px) saturate(170%);
+
+  --lg-surface: linear-gradient(
+    135deg,
+    rgba(255, 253, 248, 0.78) 0%,
+    rgba(255, 248, 235, 0.56) 52%,
+    rgba(255, 253, 248, 0.72) 100%
+  );
+  --lg-surface-elevated: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.88) 0%,
+    rgba(255, 251, 242, 0.72) 100%
+  );
+  --lg-surface-pill: linear-gradient(
+    135deg,
+    rgba(231, 230, 228, 0.52) 0%,
+    rgba(255, 253, 248, 0.68) 100%
+  );
+  --lg-surface-gold: linear-gradient(
+    135deg,
+    rgba(253, 196, 8, 0.94) 0%,
+    rgba(255, 213, 62, 0.86) 52%,
+    rgba(242, 184, 0, 0.94) 100%
+  );
+  --lg-surface-ink: linear-gradient(
+    140deg,
+    rgba(28, 26, 20, 0.92) 0%,
+    rgba(12, 11, 8, 0.96) 65%,
+    rgba(22, 20, 15, 0.94) 100%
+  );
+
+  --lg-border-light: rgba(255, 255, 255, 0.82);
+  --lg-border-warm: rgba(223, 216, 202, 0.62);
+  --lg-border-dark: rgba(255, 255, 255, 0.18);
+
+  --lg-shadow-panel:
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.95),
+    inset 1px 0 0 rgba(255, 255, 255, 0.62),
+    inset 0 -1px 1.5px rgba(12, 11, 8, 0.04),
+    0 20px 48px -16px rgba(12, 11, 8, 0.1),
+    0 4px 14px rgba(12, 11, 8, 0.04);
+
+  --lg-shadow-card:
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.92),
+    inset 1px 0 0 rgba(255, 255, 255, 0.55),
+    0 12px 30px -10px rgba(12, 11, 8, 0.07),
+    0 2px 6px rgba(12, 11, 8, 0.03);
+
+  --lg-shadow-card-hover:
+    inset 0 1.5px 1.5px rgba(255, 255, 255, 1),
+    inset 1px 0 0 rgba(255, 255, 255, 0.72),
+    0 20px 42px -12px rgba(12, 11, 8, 0.13),
+    0 6px 16px rgba(12, 11, 8, 0.05);
+
+  --lg-shadow-ink:
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.24),
+    inset 1px 0 0 rgba(255, 255, 255, 0.1),
+    0 18px 40px -12px rgba(12, 11, 8, 0.34),
+    0 4px 12px rgba(12, 11, 8, 0.16);
+
+  --lg-shadow-gold:
+    inset 0 2px 1.5px rgba(255, 255, 255, 0.75),
+    inset 1px 0 0 rgba(255, 255, 255, 0.45),
+    0 18px 40px -12px rgba(242, 184, 0, 0.32),
+    0 4px 12px rgba(12, 11, 8, 0.06);
+}
+
+/* --------------------------------------------------------------------------
+   1. Ambient Liquid Glass Shell & Layout
+   -------------------------------------------------------------------------- */
+.lg-app-shell {
+  min-height: 100dvh;
+  font-family: var(--sp-font-sans);
+  color: var(--sp-ink);
+  background-color: #f3efe6;
+  background-image:
+    radial-gradient(at 12% 10%, rgba(253, 196, 8, 0.22) 0px, transparent 44%),
+    radial-gradient(at 88% 14%, rgba(41, 171, 226, 0.12) 0px, transparent 42%),
+    radial-gradient(at 76% 84%, rgba(253, 196, 8, 0.16) 0px, transparent 48%),
+    radial-gradient(at 24% 88%, rgba(255, 248, 235, 0.95) 0px, transparent 55%),
+    linear-gradient(160deg, #f7f3ea 0%, #efeae0 50%, #f8f4ec 100%);
+  background-attachment: fixed;
+  display: flex;
+  align-items: stretch;
+  gap: 1.25rem;
+  padding: 1rem;
+  position: relative;
+}
+
+.lg-main-column {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1.15rem;
+}
+
+.lg-workspace-canvas {
+  flex: 1;
+  background: linear-gradient(
+    145deg,
+    rgba(255, 253, 248, 0.62) 0%,
+    rgba(255, 248, 235, 0.44) 100%
+  );
+  backdrop-filter: var(--lg-blur);
+  -webkit-backdrop-filter: var(--lg-blur);
+  border: 1px solid var(--lg-border-light);
+  box-shadow: var(--lg-shadow-panel);
+  border-radius: 28px;
+  padding: 1.15rem 1.45rem 1.65rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1.35rem;
+}
+
+.lg-content-outlet {
+  flex: 1;
+  min-width: 0;
+}
+
+/* --------------------------------------------------------------------------
+   2. Floating & Collapsible Left Sidebar (Liquid Glass)
+   -------------------------------------------------------------------------- */
+.lg-sidebar {
+  width: 252px;
+  flex-shrink: 0;
+  position: sticky;
+  top: 1rem;
+  height: calc(100dvh - 2rem);
+  z-index: 45;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1.25rem 0.95rem 1.1rem;
+  border-radius: 28px;
+  background: var(--lg-surface);
+  backdrop-filter: var(--lg-blur-heavy);
+  -webkit-backdrop-filter: var(--lg-blur-heavy);
+  border: 1px solid var(--lg-border-light);
+  box-shadow: var(--lg-shadow-panel);
+  transition:
+    width 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    padding 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.lg-sidebar.is-collapsed {
+  width: 82px;
+  padding: 1.25rem 0.65rem 1.1rem;
+}
+
+.lg-sidebar-top {
+  display: flex;
+  flex-direction: column;
+  gap: 1.35rem;
+}
+
+.lg-sidebar-brand-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0 0.35rem;
+  min-height: 40px;
+}
+
+.lg-sidebar.is-collapsed .lg-sidebar-brand-row {
+  flex-direction: column;
+  justify-content: center;
+  padding: 0;
+  gap: 0.65rem;
+}
+
+.lg-sidebar-brand-link {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.lg-sidebar-logo-long {
+  height: 32px;
+  width: auto;
+  display: block;
+}
+
+.lg-sidebar-logo-square {
+  height: 36px;
+  width: 36px;
+  display: block;
+}
+
+.lg-collapse-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  border: 1px solid var(--lg-border-light);
+  background: var(--lg-surface-elevated);
+  backdrop-filter: var(--lg-blur-subtle);
+  -webkit-backdrop-filter: var(--lg-blur-subtle);
+  box-shadow:
+    inset 0 1px 0.5px rgba(255, 255, 255, 0.95),
+    0 4px 10px rgba(12, 11, 8, 0.06);
+  color: var(--sp-ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: transform 180ms ease, background 180ms ease, box-shadow 180ms ease;
+}
+
+.lg-collapse-btn:hover {
+  transform: scale(1.05);
+  background: #ffffff;
+}
+
+.lg-sidebar-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 0.32rem;
+}
+
+.lg-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  padding: 0.68rem 0.9rem;
+  border-radius: 14px;
+  font-size: 0.88rem;
+  font-weight: 500;
+  color: #5c574e;
+  border: 1px solid transparent;
+  transition:
+    background 180ms ease,
+    color 180ms ease,
+    transform 180ms ease,
+    box-shadow 180ms ease;
+  white-space: nowrap;
+}
+
+.lg-sidebar.is-collapsed .lg-nav-item {
+  justify-content: center;
+  padding: 0.72rem;
+}
+
+.lg-nav-item:hover {
+  color: var(--sp-ink);
+  background: rgba(255, 255, 255, 0.66);
+  border-color: rgba(255, 255, 255, 0.85);
+  box-shadow:
+    inset 0 1px 0.5px rgba(255, 255, 255, 0.9),
+    0 6px 16px -6px rgba(12, 11, 8, 0.08);
+}
+
+.lg-nav-item.is-active {
+  background: var(--lg-surface-ink);
+  color: var(--sp-ivory);
+  font-weight: 600;
+  border-color: var(--lg-border-dark);
+  box-shadow: var(--lg-shadow-ink);
+}
+
+.lg-nav-icon {
+  flex-shrink: 0;
+  color: #6f695e;
+  transition: color 180ms ease;
+}
+
+.lg-nav-item:hover .lg-nav-icon {
+  color: var(--sp-ink);
+}
+
+.lg-nav-item.is-active .lg-nav-icon {
+  color: var(--sp-gold);
+}
+
+/* Counselor / Advisor Liquid Glass Card at Bottom of Sidebar */
+.lg-sidebar-bottom {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  margin-top: auto;
+}
+
+.lg-advisor-card {
+  padding: 0.95rem;
+  border-radius: 20px;
+  background: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.72) 0%,
+    rgba(247, 242, 232, 0.64) 100%
+  );
+  backdrop-filter: var(--lg-blur-subtle);
+  -webkit-backdrop-filter: var(--lg-blur-subtle);
+  border: 1px solid var(--lg-border-light);
+  box-shadow: var(--lg-shadow-card);
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.lg-advisor-header {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.lg-advisor-avatar {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 2px solid rgba(255, 255, 255, 0.95);
+  box-shadow: 0 4px 10px rgba(12, 11, 8, 0.12);
+  flex-shrink: 0;
+}
+
+.lg-advisor-name {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--sp-ink);
+  line-height: 1.2;
+}
+
+.lg-advisor-role {
+  font-size: 0.72rem;
+  font-weight: 500;
+  color: #6f695e;
+}
+
+.lg-advisor-bio {
+  font-size: 0.72rem;
+  line-height: 1.45;
+  color: #6b655b;
+}
+
+.lg-advisor-cta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  padding: 0.58rem 0.85rem;
+  border-radius: 12px;
+  background: var(--lg-surface-ink);
+  color: var(--sp-ivory);
+  font-size: 0.76rem;
+  font-weight: 600;
+  border: 1px solid var(--lg-border-dark);
+  box-shadow: var(--lg-shadow-ink);
+  transition: transform 160ms ease, background 160ms ease;
+}
+
+.lg-advisor-cta:hover {
+  transform: translateY(-1px);
+  color: var(--sp-gold);
+}
+
+.lg-advisor-collapsed-btn {
+  width: 44px;
+  height: 44px;
+  margin: 0 auto;
+  border-radius: 14px;
+  background: var(--lg-surface-elevated);
+  border: 1px solid var(--lg-border-light);
+  box-shadow: var(--lg-shadow-card);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--sp-ink);
+  transition: transform 160ms ease;
+}
+
+.lg-advisor-collapsed-btn:hover {
+  transform: translateY(-1px);
+}
+
+.lg-logout-btn {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.55rem 0.85rem;
+  border-radius: 12px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #c83a3a;
+  font-family: var(--sp-font-sans);
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 160ms ease, border-color 160ms ease;
+}
+
+.lg-sidebar.is-collapsed .lg-logout-btn {
+  justify-content: center;
+  padding: 0.65rem;
+}
+
+.lg-logout-btn:hover {
+  background: rgba(200, 58, 58, 0.08);
+  border-color: rgba(200, 58, 58, 0.18);
+}
+
+/* --------------------------------------------------------------------------
+   3. Top Liquid Glass Header Bar (Search + Notif Orb + User Pill)
+   -------------------------------------------------------------------------- */
+.lg-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.35rem 0.15rem 0.45rem;
+  position: relative;
+  z-index: 35;
+}
+
+.lg-topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  flex: 1;
+  min-width: 0;
+}
+
+.lg-mobile-menu-btn {
+  display: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 14px;
+  border: 1px solid var(--lg-border-light);
+  background: var(--lg-surface-elevated);
+  backdrop-filter: var(--lg-blur-subtle);
+  -webkit-backdrop-filter: var(--lg-blur-subtle);
+  box-shadow: var(--lg-shadow-card);
+  color: var(--sp-ink);
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.lg-search-form {
+  position: relative;
+  width: 100%;
+  max-width: 340px;
+}
+
+.lg-search-icon {
+  position: absolute;
+  left: 1rem;
+  top: 50%;
+  transform: translateY(-50%);
+  color: #7c7569;
+  pointer-events: none;
+}
+
+.lg-search-input {
+  width: 100%;
+  height: 42px;
+  padding: 0 1rem 0 2.65rem;
+  border-radius: 999px;
+  border: 1px solid var(--lg-border-light);
+  background: var(--lg-surface-pill);
+  backdrop-filter: var(--lg-blur-subtle);
+  -webkit-backdrop-filter: var(--lg-blur-subtle);
+  box-shadow:
+    inset 0 1px 2px rgba(12, 11, 8, 0.04),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.8),
+    0 4px 12px rgba(12, 11, 8, 0.03);
+  font-family: var(--sp-font-sans);
+  font-size: 0.86rem;
+  font-weight: 500;
+  color: var(--sp-ink);
+  transition: background 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
+}
+
+.lg-search-input::placeholder {
+  color: #8b8478;
+}
+
+.lg-search-input:focus {
+  outline: none;
+  background: rgba(255, 255, 255, 0.92);
+  border-color: var(--sp-gold);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 1),
+    0 0 0 3px rgba(253, 196, 8, 0.22);
+}
+
+.lg-topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  flex-shrink: 0;
+}
+
+.lg-icon-orb {
+  position: relative;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: 1px solid var(--lg-border-light);
+  background: var(--lg-surface-elevated);
+  backdrop-filter: var(--lg-blur-subtle);
+  -webkit-backdrop-filter: var(--lg-blur-subtle);
+  box-shadow: var(--lg-shadow-card);
+  color: var(--sp-ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: transform 160ms ease, box-shadow 160ms ease;
+}
+
+.lg-icon-orb:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--lg-shadow-card-hover);
+}
+
+.lg-orb-badge {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--sp-gold);
+  color: var(--sp-ink);
+  font-size: 0.68rem;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1.5px solid #ffffff;
+}
+
+.lg-profile-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.28rem 0.65rem 0.28rem 0.32rem;
+  border-radius: 999px;
+  border: 1px solid var(--lg-border-light);
+  background: var(--lg-surface-elevated);
+  backdrop-filter: var(--lg-blur-subtle);
+  -webkit-backdrop-filter: var(--lg-blur-subtle);
+  box-shadow: var(--lg-shadow-card);
+  color: var(--sp-ink);
+  font-family: var(--sp-font-sans);
+  cursor: pointer;
+  transition: transform 160ms ease, box-shadow 160ms ease;
+}
+
+.lg-profile-trigger:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--lg-shadow-card-hover);
+}
+
+.lg-profile-avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, var(--sp-ink) 0%, #2c2921 100%);
+  color: var(--sp-gold);
+  font-size: 0.8rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid rgba(255, 255, 255, 0.92);
+  flex-shrink: 0;
+}
+
+.lg-profile-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
+  line-height: 1.2;
+}
+
+.lg-profile-name {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--sp-ink);
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lg-profile-role {
+  font-size: 0.72rem;
+  font-weight: 500;
+  color: #7c7569;
+}
+
+.lg-dropdown-glass {
+  position: absolute;
+  top: calc(100% + 0.55rem);
+  right: 0;
+  min-width: 250px;
+  border-radius: 20px;
+  padding: 0.65rem;
+  background: rgba(255, 253, 248, 0.88);
+  backdrop-filter: var(--lg-blur-heavy);
+  -webkit-backdrop-filter: var(--lg-blur-heavy);
+  border: 1px solid var(--lg-border-light);
+  box-shadow: var(--lg-shadow-panel);
+  z-index: 80;
+}
+
+/* --------------------------------------------------------------------------
+   4. Dashboard Exact Reference Layout (Liquid Glass Bento Grid)
+   -------------------------------------------------------------------------- */
+.lg-dashboard {
+  display: flex;
+  flex-direction: column;
+  gap: 1.4rem;
+}
+
+/* Row 1: Golden Hero Card + Dark Ink Up-coming Events Card */
+.lg-hero-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.32fr) minmax(0, 1fr);
+  gap: 1.2rem;
+  align-items: stretch;
+}
+
+.lg-explore-card {
+  position: relative;
+  overflow: hidden;
+  border-radius: 24px;
+  padding: 1.65rem 1.75rem;
+  background: var(--lg-surface-gold);
+  backdrop-filter: var(--lg-blur);
+  -webkit-backdrop-filter: var(--lg-blur);
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  box-shadow: var(--lg-shadow-gold);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  min-height: 206px;
+}
+
+.lg-explore-card::before {
+  content: "";
+  position: absolute;
+  inset: -30% -10% auto -20%;
+  height: 150%;
+  background: linear-gradient(
+    122deg,
+    rgba(255, 255, 255, 0.42) 0%,
+    rgba(255, 255, 255, 0.14) 38%,
+    rgba(255, 255, 255, 0) 60%
+  );
+  pointer-events: none;
+}
+
+.lg-explore-content {
+  position: relative;
+  z-index: 2;
+  max-width: 340px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.65rem;
+}
+
+.lg-explore-title {
+  font-family: var(--sp-font-sans);
+  font-size: 1.25rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--sp-ink);
+  line-height: 1.25;
+}
+
+.lg-explore-desc {
+  font-size: 0.82rem;
+  line-height: 1.5;
+  color: rgba(12, 11, 8, 0.76);
+  font-weight: 500;
+}
+
+.lg-try-btn {
+  margin-top: 0.35rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.62rem 1.45rem;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: var(--lg-blur-subtle);
+  -webkit-backdrop-filter: var(--lg-blur-subtle);
+  border: 1px solid #ffffff;
+  box-shadow:
+    inset 0 1px 1px #ffffff,
+    0 8px 20px -6px rgba(12, 11, 8, 0.16);
+  color: var(--sp-ink);
+  font-size: 0.82rem;
+  font-weight: 700;
+  transition: transform 160ms ease, box-shadow 160ms ease, background 160ms ease;
+}
+
+.lg-try-btn:hover {
+  transform: translateY(-2px);
+  background: #ffffff;
+  box-shadow:
+    inset 0 1px 1px #ffffff,
+    0 12px 24px -6px rgba(12, 11, 8, 0.22);
+}
+
+.lg-explore-art {
+  position: relative;
+  z-index: 2;
+  width: 142px;
+  height: 158px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.lg-explore-art-shelf {
+  position: absolute;
+  inset: 14px 4px 8px 4px;
+  border-radius: 16px;
+  border: 1.5px dashed rgba(12, 11, 8, 0.18);
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.lg-explore-sprite {
+  position: relative;
+  z-index: 2;
+  height: 148px;
+  width: auto;
+  object-fit: contain;
+  filter: drop-shadow(0 8px 14px rgba(12, 11, 8, 0.16));
+}
+
+.lg-explore-sparkle {
+  position: absolute;
+  top: 8px;
+  right: 6px;
+  color: var(--sp-ink);
+  z-index: 3;
+}
+
+/* Right Dark Ink Card: Up-coming Events */
+.lg-events-card {
+  position: relative;
+  border-radius: 24px;
+  padding: 1.35rem 1.35rem 1.35rem 1.5rem;
+  background: var(--lg-surface-ink);
+  backdrop-filter: var(--lg-blur);
+  -webkit-backdrop-filter: var(--lg-blur);
+  border: 1px solid var(--lg-border-dark);
+  box-shadow: var(--lg-shadow-ink);
+  color: var(--sp-ivory);
+  display: flex;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 1rem;
+  min-height: 206px;
+}
+
+.lg-events-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+
+.lg-events-eyebrow-row {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.lg-events-eyebrow {
+  font-size: 0.76rem;
+  font-weight: 500;
+  color: rgba(255, 248, 235, 0.76);
+}
+
+.lg-events-title {
+  font-family: var(--sp-font-sans);
+  font-size: 1rem;
+  font-weight: 700;
+  line-height: 1.35;
+  color: #ffffff;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.lg-events-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.74rem;
+  color: rgba(255, 248, 235, 0.72);
+}
+
+.lg-events-cta {
+  margin-top: 0.25rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.56rem 1.15rem;
+  border-radius: 12px;
+  background: var(--sp-gold);
+  color: var(--sp-ink);
+  font-size: 0.78rem;
+  font-weight: 700;
+  border: 1px solid rgba(255, 255, 255, 0.5);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.65),
+    0 6px 16px rgba(253, 196, 8, 0.3);
+  transition: transform 160ms ease, background 160ms ease;
+}
+
+.lg-events-cta:hover {
+  transform: translateY(-1px);
+  background: var(--sp-gold-hover);
+}
+
+/* Inset White "Hello" Poster inside Up-coming Events Card */
+.lg-events-poster-wrap {
+  position: relative;
+  width: 138px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+}
+
+.lg-events-poster {
+  width: 100%;
+  height: 100%;
+  border-radius: 18px;
+  padding: 0.75rem;
+  background: linear-gradient(155deg, #ffffff 0%, var(--sp-ivory) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.95);
+  box-shadow:
+    inset 0 1px 1px #ffffff,
+    0 10px 24px rgba(0, 0, 0, 0.28);
+  color: var(--sp-ink);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 0.35rem;
+  overflow: hidden;
+}
+
+.lg-poster-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  font-size: 0.62rem;
+  font-weight: 700;
+  color: var(--sp-ink);
+}
+
+.lg-poster-brand img {
+  width: 13px;
+  height: 13px;
+}
+
+.lg-poster-body {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.25rem;
+}
+
+.lg-poster-hello {
+  font-size: 0.95rem;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--sp-ink);
+  line-height: 1.1;
+}
+
+.lg-poster-sub {
+  font-size: 0.55rem;
+  line-height: 1.3;
+  color: #6b655b;
+  margin-top: 0.15rem;
+}
+
+.lg-poster-avatar {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  object-fit: cover;
+  flex-shrink: 0;
+  border: 1px solid var(--sp-outline);
+}
+
+.lg-poster-footer {
+  font-size: 0.54rem;
+  font-weight: 600;
+  color: #5c574e;
+  text-align: center;
+  padding-top: 0.25rem;
+  border-top: 1px solid rgba(223, 216, 202, 0.6);
+}
+
+.lg-events-next-btn {
+  position: absolute;
+  right: -14px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 1px solid #ffffff;
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: var(--lg-blur-subtle);
+  -webkit-backdrop-filter: var(--lg-blur-subtle);
+  box-shadow: 0 6px 16px rgba(12, 11, 8, 0.24);
+  color: var(--sp-ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  z-index: 4;
+  transition: transform 160ms ease, background 160ms ease;
+}
+
+.lg-events-next-btn:hover {
+  transform: translateY(-50%) scale(1.08);
+  background: var(--sp-gold);
+}
+
+/* --------------------------------------------------------------------------
+   Row 2: Scholarships (3-Card Liquid Glass Grid — matches "Courses")
+   -------------------------------------------------------------------------- */
+.lg-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 0.85rem;
+}
+
+.lg-section-title {
+  font-family: var(--sp-font-sans);
+  font-size: 1.05rem;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--sp-ink);
+}
+
+.lg-see-all {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: #6f695e;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  transition: color 150ms ease;
+}
+
+.lg-see-all:hover {
+  color: var(--sp-ink);
+}
+
+.lg-courses-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1.1rem;
+}
+
+.lg-course-card {
+  border-radius: 22px;
+  padding: 1.25rem 1.3rem;
+  background: var(--lg-surface-elevated);
+  backdrop-filter: var(--lg-blur);
+  -webkit-backdrop-filter: var(--lg-blur);
+  border: 1px solid var(--lg-border-light);
+  box-shadow: var(--lg-shadow-card);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 0.85rem;
+  min-height: 158px;
+  transition: transform 180ms ease, box-shadow 180ms ease;
+}
+
+.lg-course-card:hover {
+  transform: translateY(-3px);
+  box-shadow: var(--lg-shadow-card-hover);
+}
+
+.lg-course-title {
+  font-family: var(--sp-font-sans);
+  font-size: 0.94rem;
+  font-weight: 700;
+  line-height: 1.38;
+  color: var(--sp-ink);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.lg-course-amount {
+  font-family: var(--sp-font-sans);
+  font-size: 0.96rem;
+  font-weight: 800;
+  color: var(--sp-ink);
+  letter-spacing: -0.01em;
+}
+
+.lg-course-provider-row {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  min-width: 0;
+}
+
+.lg-provider-crest {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--sp-ink);
+  color: var(--sp-gold);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  box-shadow: inset 0 1px 0.5px rgba(255, 255, 255, 0.25);
+}
+
+.lg-provider-name {
+  font-size: 0.76rem;
+  font-weight: 500;
+  color: #7c7569;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* --------------------------------------------------------------------------
+   Row 3: "Your destinations" (2x2 Photo Grid) + "Partnerships" (4-Row Stack)
+   -------------------------------------------------------------------------- */
+.lg-bottom-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 1.2rem;
+  align-items: stretch;
+}
+
+.lg-glass-panel {
+  border-radius: 24px;
+  padding: 1.35rem 1.4rem;
+  background: var(--lg-surface-elevated);
+  backdrop-filter: var(--lg-blur);
+  -webkit-backdrop-filter: var(--lg-blur);
+  border: 1px solid var(--lg-border-light);
+  box-shadow: var(--lg-shadow-card);
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.lg-panel-header {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.lg-panel-subtitle {
+  font-size: 0.76rem;
+  font-weight: 500;
+  color: #7c7569;
+}
+
+.lg-destinations-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.95rem;
+  flex: 1;
+}
+
+.lg-destination-card {
+  position: relative;
+  border-radius: 20px;
+  overflow: hidden;
+  min-height: 152px;
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  box-shadow: 0 10px 24px -8px rgba(12, 11, 8, 0.18);
+  display: flex;
+  align-items: flex-end;
+  padding: 0.95rem 1.05rem;
+  transition: transform 200ms ease, box-shadow 200ms ease;
+}
+
+.lg-destination-card:hover {
+  transform: translateY(-3px);
+  box-shadow: 0 16px 32px -10px rgba(12, 11, 8, 0.28);
+}
+
+.lg-destination-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 320ms ease;
+}
+
+.lg-destination-card:hover .lg-destination-img {
+  transform: scale(1.05);
+}
+
+.lg-destination-shade {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    180deg,
+    rgba(12, 11, 8, 0.04) 20%,
+    rgba(12, 11, 8, 0.76) 100%
+  );
+}
+
+.lg-destination-caption {
+  position: relative;
+  z-index: 2;
+  color: #ffffff;
+}
+
+.lg-destination-name {
+  font-size: 0.96rem;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.lg-destination-sub {
+  font-size: 0.72rem;
+  color: rgba(255, 248, 235, 0.84);
+  margin-top: 0.12rem;
+}
+
+/* Partnerships 4-item vertical list */
+.lg-partners-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  flex: 1;
+  justify-content: space-between;
+}
+
+.lg-partner-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.8rem;
+  padding: 0.65rem 0.75rem;
+  border-radius: 18px;
+  border: 1px solid transparent;
+  background: rgba(255, 255, 255, 0.42);
+  transition:
+    background 180ms ease,
+    border-color 180ms ease,
+    box-shadow 180ms ease,
+    transform 180ms ease;
+}
+
+.lg-partner-row.is-featured,
+.lg-partner-row:hover {
+  background: rgba(255, 255, 255, 0.92);
+  border-color: rgba(255, 255, 255, 0.98);
+  box-shadow: var(--lg-shadow-card);
+  transform: translateY(-1px);
+}
+
+.lg-partner-left {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.lg-partner-thumb {
+  width: 44px;
+  height: 44px;
+  border-radius: 13px;
+  object-fit: cover;
+  flex-shrink: 0;
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  box-shadow: 0 4px 10px rgba(12, 11, 8, 0.1);
+}
+
+.lg-partner-title {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--sp-ink);
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lg-partner-sub {
+  font-size: 0.72rem;
+  font-weight: 500;
+  color: #7c7569;
+  margin-top: 0.12rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lg-partner-arrow {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: rgba(231, 230, 228, 0.65);
+  color: var(--sp-ink);
+  border: 1px solid rgba(255, 255, 255, 0.8);
+  transition: background 180ms ease, color 180ms ease;
+}
+
+.lg-partner-row.is-featured .lg-partner-arrow,
+.lg-partner-row:hover .lg-partner-arrow {
+  background: var(--sp-ink);
+  color: #ffffff;
+  border-color: var(--sp-ink);
+}
+
+/* --------------------------------------------------------------------------
+   Row 4: Live Workspace Activity & Pipeline Strip (Liquid Glass)
+   -------------------------------------------------------------------------- */
+.lg-live-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  padding-top: 0.25rem;
+}
+
+.lg-kpi-pills {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.9rem;
+}
+
+.lg-kpi-card {
+  border-radius: 20px;
+  padding: 0.95rem 1.1rem;
+  background: var(--lg-surface);
+  backdrop-filter: var(--lg-blur-subtle);
+  -webkit-backdrop-filter: var(--lg-blur-subtle);
+  border: 1px solid var(--lg-border-light);
+  box-shadow: var(--lg-shadow-card);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.lg-kpi-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: #5c574e;
+}
+
+.lg-kpi-value {
+  font-size: 1.2rem;
+  font-weight: 800;
+  color: var(--sp-ink);
+}
+
+.lg-live-bento {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1rem;
+}
+
+.lg-stage-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.lg-stage-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.35rem 0.6rem;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.68);
+  border: 1px solid var(--lg-border-light);
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--sp-ink);
+}
+
+.lg-live-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.lg-live-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  padding: 0.6rem 0.75rem;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.58);
+  border: 1px solid rgba(255, 255, 255, 0.82);
+  transition: background 150ms ease;
+}
+
+.lg-live-item:hover {
+  background: rgba(255, 255, 255, 0.92);
+}
+
+.lg-live-item-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+}
+
+.lg-live-item-main strong {
+  font-size: 0.8rem;
+  color: var(--sp-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lg-live-item-main small {
+  font-size: 0.7rem;
+  color: #7c7569;
+}
+
+.lg-live-empty {
+  font-size: 0.78rem;
+  color: #7c7569;
+  line-height: 1.45;
+}
+
+.lg-live-empty a {
+  color: var(--sp-ink);
+  font-weight: 600;
+  text-decoration: underline;
+}
+
+/* Footer inside Liquid Glass shell */
+.lg-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  padding: 0.35rem 0.65rem;
+  font-size: 0.76rem;
+  color: #7c7569;
+}
+
+.lg-footer-links {
+  display: inline-flex;
+  align-items: center;
+  gap: 1rem;
+}
+
+.lg-footer-links a:hover {
+  color: var(--sp-ink);
+  text-decoration: underline;
+}
+
+/* Mobile Liquid Glass Drawer */
+.lg-drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: rgba(12, 11, 8, 0.28);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  display: flex;
+}
+
+.lg-mobile-drawer {
+  width: min(290px, 86vw);
+  height: calc(100dvh - 1.5rem);
+  margin: 0.75rem;
+  border-radius: 26px;
+  padding: 1.25rem 1rem;
+  background: rgba(255, 253, 248, 0.88);
+  backdrop-filter: var(--lg-blur-heavy);
+  -webkit-backdrop-filter: var(--lg-blur-heavy);
+  border: 1px solid var(--lg-border-light);
+  box-shadow: var(--lg-shadow-panel);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 1rem;
+  overflow-y: auto;
+}
+
+/* --------------------------------------------------------------------------
+   5. Responsive Breakpoints
+   -------------------------------------------------------------------------- */
+@media (max-width: 1180px) {
+  .lg-hero-row,
+  .lg-bottom-split {
+    grid-template-columns: 1fr;
+  }
+
+  .lg-live-bento {
+    grid-template-columns: 1fr;
+  }
+
+  .lg-kpi-pills {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 960px) {
+  .lg-sidebar {
+    display: none;
+  }
+
+  .lg-mobile-menu-btn {
+    display: inline-flex;
+  }
+
+  .lg-courses-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .lg-app-shell {
+    padding: 0.55rem;
+  }
+
+  .lg-workspace-canvas {
+    padding: 0.95rem;
+    border-radius: 22px;
+  }
+
+  .lg-events-card {
+    flex-direction: column;
+  }
+
+  .lg-events-poster-wrap {
+    width: 100%;
+  }
+
+  .lg-destinations-grid,
+  .lg-kpi-pills {
+    grid-template-columns: 1fr;
+  }
+
+  .lg-explore-art {
+    display: none;
+  }
+}

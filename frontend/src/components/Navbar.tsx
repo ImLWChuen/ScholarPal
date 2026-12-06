@@ -2,19 +2,27 @@ import React, { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
   Bell,
-  Calendar,
+  BookOpen,
+  BookmarkCheck,
   ChevronDown,
-  KanbanSquare,
-  LayoutDashboard,
-  LogOut,
+  Compass,
+  FileText,
+  FolderKanban,
+  GraduationCap,
+  LayoutGrid,
   List,
-  Scale,
+  Lock,
+  LogOut,
+  PanelLeftClose,
+  PanelLeftOpen,
   Search,
   ShieldCheck,
   User,
+  Video,
   X,
 } from "lucide-react";
 import { useAuth } from "../features/auth/AuthContext";
+import { useNotifications } from "../features/notifications/hooks";
 import {
   getStoredApplications,
   getStoredInterviews,
@@ -22,23 +30,29 @@ import {
 } from "../mock/mockData";
 
 interface NavItem {
+  id: string;
   to: string;
   label: string;
   icon: React.ComponentType<{ size?: number; className?: string; "aria-hidden"?: boolean }>;
 }
 
 const STUDENT_NAV_ITEMS: NavItem[] = [
-  { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
-  { to: "/profile", label: "Profile", icon: User },
-  { to: "/scholarships", label: "Scholarships", icon: Search },
-  { to: "/applications", label: "Applications", icon: KanbanSquare },
-  { to: "/interviews", label: "Interviews", icon: Calendar },
-  { to: "/comparison", label: "Comparison", icon: Scale },
+  { id: "home", to: "/dashboard", label: "Home", icon: LayoutGrid },
+  { id: "profile", to: "/profile", label: "Profile", icon: User },
+  { id: "documents", to: "/applications#checklists", label: "Documents", icon: FileText },
+  { id: "shortlist", to: "/comparison", label: "Shortlist", icon: BookmarkCheck },
+  { id: "applications", to: "/applications", label: "Applications", icon: FolderKanban },
+  { id: "meet", to: "/interviews", label: "Meet", icon: Video },
+  { id: "scholarships", to: "/scholarships", label: "Scholarships", icon: GraduationCap },
+  { id: "privacy", to: "/privacy", label: "Privacy", icon: Lock },
+  { id: "terms", to: "/terms", label: "Article & Terms", icon: BookOpen },
 ];
 
 const ADMIN_NAV_ITEMS: NavItem[] = [
-  { to: "/admin", label: "Review queue", icon: ShieldCheck },
-  { to: "/scholarships", label: "Scholarships", icon: Search },
+  { id: "admin", to: "/admin", label: "Review Queue", icon: ShieldCheck },
+  { id: "scholarships", to: "/scholarships", label: "Scholarships", icon: GraduationCap },
+  { id: "privacy", to: "/privacy", label: "Privacy", icon: Lock },
+  { id: "terms", to: "/terms", label: "Terms", icon: BookOpen },
 ];
 
 export function getUserInitials(name?: string | null, email?: string | null): string {
@@ -53,10 +67,35 @@ export function getUserInitials(name?: string | null, email?: string | null): st
   return (email || "S").charAt(0).toUpperCase();
 }
 
+function checkNavActive(item: NavItem, pathname: string, hash: string): boolean {
+  if (item.id === "home") {
+    return pathname === "/" || pathname === "/dashboard";
+  }
+  if (item.id === "documents") {
+    return pathname === "/applications" && hash === "#checklists";
+  }
+  if (item.id === "applications") {
+    return pathname.startsWith("/applications") && hash !== "#checklists";
+  }
+  const basePath = item.to.split("#")[0];
+  return pathname.startsWith(basePath);
+}
+
+const SIDEBAR_STORAGE_KEY = "sp_liquid_sidebar_collapsed";
+
 export const SidebarNav: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const { user, logout } = useAuth();
+
+  const [collapsed, setCollapsed] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    try {
+      return window.localStorage.getItem(SIDEBAR_STORAGE_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
 
   if (!user) return null;
 
@@ -64,11 +103,18 @@ export const SidebarNav: React.FC = () => {
   const navItems = isAdmin ? ADMIN_NAV_ITEMS : STUDENT_NAV_ITEMS;
   const homePath = isAdmin ? "/admin" : "/dashboard";
 
-  const isRouteActive = (to: string) => {
-    if (to === "/dashboard") {
-      return location.pathname === "/" || location.pathname === "/dashboard";
-    }
-    return location.pathname.startsWith(to);
+  const toggleCollapsed = () => {
+    setCollapsed((prev) => {
+      const next = !prev;
+      if (typeof window !== "undefined") {
+        try {
+          window.localStorage.setItem(SIDEBAR_STORAGE_KEY, next ? "1" : "0");
+        } catch {
+          // Ignore storage write errors
+        }
+      }
+      return next;
+    });
   };
 
   const handleLogout = async () => {
@@ -77,39 +123,106 @@ export const SidebarNav: React.FC = () => {
   };
 
   return (
-    <aside className="sp-sidebar" aria-label="Workspace navigation">
-      <div className="sp-sidebar-top">
-        <Link to={homePath} className="sp-sidebar-brand" aria-label="ScholarPal home">
-          <img
-            src="/logo-long.svg"
-            alt="ScholarPal"
-            className="sp-brand-logo"
-          />
-          {isAdmin && <span className="sp-drawer-console-label">Admin console</span>}
-        </Link>
+    <aside
+      className={`lg-sidebar ${collapsed ? "is-collapsed" : ""}`}
+      aria-label="Workspace navigation"
+    >
+      <div className="lg-sidebar-top">
+        <div className="lg-sidebar-brand-row">
+          <Link to={homePath} className="lg-sidebar-brand-link" aria-label="ScholarPal home">
+            {collapsed ? (
+              <img
+                src="/logo-square.svg"
+                alt="ScholarPal"
+                className="lg-sidebar-logo-square"
+              />
+            ) : (
+              <img
+                src="/logo-long.svg"
+                alt="ScholarPal"
+                className="lg-sidebar-logo-long"
+              />
+            )}
+          </Link>
 
-        <nav className="sp-sidebar-nav" aria-label="Primary destinations">
-          {navItems.map(({ to, label, icon: Icon }) => {
-            const active = isRouteActive(to);
+          <button
+            type="button"
+            className="lg-collapse-btn"
+            onClick={toggleCollapsed}
+            aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+            title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+          >
+            {collapsed ? (
+              <PanelLeftOpen size={16} aria-hidden="true" />
+            ) : (
+              <PanelLeftClose size={16} aria-hidden="true" />
+            )}
+          </button>
+        </div>
+
+        <nav className="lg-sidebar-nav" aria-label="Primary destinations">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = checkNavActive(item, location.pathname, location.hash);
             return (
               <Link
-                key={to}
-                to={to}
-                className={`sp-sidebar-row ${active ? "is-current" : ""}`}
+                key={item.id}
+                to={item.to}
+                className={`lg-nav-item ${active ? "is-active" : ""}`}
                 aria-current={active ? "page" : undefined}
+                title={collapsed ? item.label : undefined}
               >
-                <Icon size={17} className="sp-sidebar-icon" aria-hidden={true} />
-                <span>{label}</span>
+                <Icon size={18} className="lg-nav-icon" aria-hidden={true} />
+                {!collapsed && <span>{item.label}</span>}
               </Link>
             );
           })}
         </nav>
       </div>
 
-      <div className="sp-sidebar-bottom">
-        <button type="button" className="sp-sidebar-logout" onClick={handleLogout}>
-          <LogOut size={16} aria-hidden="true" />
-          <span>Log out</span>
+      <div className="lg-sidebar-bottom">
+        {!isAdmin && (
+          collapsed ? (
+            <Link
+              to="/scholarships"
+              className="lg-advisor-collapsed-btn"
+              title="Eligibility Guide — Explore Scholarships"
+              aria-label="Eligibility Guide"
+            >
+              <Compass size={19} aria-hidden="true" />
+            </Link>
+          ) : (
+            <div className="lg-advisor-card">
+              <div className="lg-advisor-header">
+                <img
+                  src="/images/student-reviewing-papers.jpg"
+                  alt=""
+                  aria-hidden="true"
+                  className="lg-advisor-avatar"
+                />
+                <div>
+                  <p className="lg-advisor-name">Aina Razak</p>
+                  <p className="lg-advisor-role">Advisor Guide</p>
+                </div>
+              </div>
+              <p className="lg-advisor-bio">
+                Check deterministic eligibility and prepare your required document checklists.
+              </p>
+              <Link to="/scholarships" className="lg-advisor-cta">
+                Check Eligibility
+              </Link>
+            </div>
+          )
+        )}
+
+        <button
+          type="button"
+          className="lg-logout-btn"
+          onClick={handleLogout}
+          title={collapsed ? "Log Out" : undefined}
+        >
+          <LogOut size={17} aria-hidden="true" />
+          {!collapsed && <span>Log Out</span>}
         </button>
       </div>
     </aside>
@@ -121,6 +234,7 @@ export const Navbar: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const { user, isAuthenticated, logout } = useAuth();
+  const { data: apiNotifications = [] } = useNotifications(isAuthenticated);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
@@ -135,14 +249,13 @@ export const Navbar: React.FC = () => {
 
   const isAdmin = user?.role === "administrator";
   const navItems = isAdmin ? ADMIN_NAV_ITEMS : STUDENT_NAV_ITEMS;
-  const homePath = isAdmin ? "/admin" : "/dashboard";
   const initials = getUserInitials(user?.full_name, user?.email);
 
   useEffect(() => {
     setDrawerOpen(false);
     setAccountMenuOpen(false);
     setNotifOpen(false);
-  }, [location.pathname]);
+  }, [location.pathname, location.hash]);
 
   useEffect(() => {
     const q = searchParams.get("q");
@@ -198,56 +311,75 @@ export const Navbar: React.FC = () => {
   const notifications = React.useMemo(() => {
     if (!isAuthenticated || isAdmin) return [];
     const items: { id: string; title: string; desc: string; to: string }[] = [];
-    const interviews = getStoredInterviews();
-    for (let i = 0; i < interviews.length; i += 1) {
-      for (let j = i + 1; j < interviews.length; j += 1) {
-        const a = interviews[i];
-        const b = interviews[j];
-        const sA = Date.parse(a.scheduled_at);
-        const sB = Date.parse(b.scheduled_at);
-        if (!Number.isNaN(sA) && !Number.isNaN(sB)) {
-          const eA = sA + a.duration_minutes * 60000;
-          const eB = sB + b.duration_minutes * 60000;
-          if (sA < eB && sB < eA) {
+
+    for (const n of apiNotifications) {
+      if (!n.is_read) {
+        items.push({
+          id: `api-${n.id}`,
+          title: n.title,
+          desc: n.content,
+          to: n.link && n.link.startsWith("/") ? n.link : "/dashboard",
+        });
+      }
+    }
+
+    if (typeof window !== "undefined") {
+      try {
+        const interviews = getStoredInterviews();
+        for (let i = 0; i < interviews.length; i += 1) {
+          for (let j = i + 1; j < interviews.length; j += 1) {
+            const a = interviews[i];
+            const b = interviews[j];
+            const sA = Date.parse(a.scheduled_at);
+            const sB = Date.parse(b.scheduled_at);
+            if (!Number.isNaN(sA) && !Number.isNaN(sB)) {
+              const eA = sA + a.duration_minutes * 60000;
+              const eB = sB + b.duration_minutes * 60000;
+              if (sA < eB && sB < eA) {
+                items.push({
+                  id: `conflict-${a.id}-${b.id}`,
+                  title: "Interview scheduling overlap",
+                  desc: `${a.scholarship_title} overlaps with ${b.scholarship_title}`,
+                  to: "/interviews",
+                });
+              }
+            }
+          }
+        }
+
+        const nowMs = Date.now();
+        for (const sch of getStoredScholarships()) {
+          const ms = Date.parse(sch.deadline);
+          if (!Number.isNaN(ms) && ms >= nowMs && ms - nowMs <= 14 * 86400000) {
             items.push({
-              id: `conflict-${a.id}-${b.id}`,
-              title: "Interview scheduling overlap",
-              desc: `${a.scholarship_title} overlaps with ${b.scholarship_title}`,
-              to: "/interviews",
+              id: `deadline-${sch.id}`,
+              title: "Approaching deadline",
+              desc: `${sch.title} (${sch.provider})`,
+              to: `/scholarships/${sch.id}`,
             });
           }
         }
+
+        for (const app of getStoredApplications()) {
+          const ready = app.checklist.filter((c) => c.is_ready).length;
+          const total = app.checklist.length;
+          if (total > 0 && ready < total) {
+            items.push({
+              id: `app-${app.id}`,
+              title: "Checklist incomplete",
+              desc: `${ready} of ${total} documents ready`,
+              to: "/applications",
+            });
+            break;
+          }
+        }
+      } catch {
+        // Safe fallback in non-browser contexts
       }
     }
 
-    const nowMs = Date.now();
-    for (const sch of getStoredScholarships()) {
-      const ms = Date.parse(sch.deadline);
-      if (!Number.isNaN(ms) && ms >= nowMs && ms - nowMs <= 14 * 86400000) {
-        items.push({
-          id: `deadline-${sch.id}`,
-          title: "Approaching deadline",
-          desc: `${sch.title} (${sch.provider})`,
-          to: `/scholarships/${sch.id}`,
-        });
-      }
-    }
-
-    for (const app of getStoredApplications()) {
-      const ready = app.checklist.filter((c) => c.is_ready).length;
-      const total = app.checklist.length;
-      if (total > 0 && ready < total) {
-        items.push({
-          id: `app-${app.id}`,
-          title: "Checklist incomplete",
-          desc: `${ready} of ${total} documents ready`,
-          to: "/applications",
-        });
-        break;
-      }
-    }
     return items;
-  }, [isAuthenticated, isAdmin, notifOpen]);
+  }, [isAuthenticated, isAdmin, apiNotifications]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -261,122 +393,115 @@ export const Navbar: React.FC = () => {
     navigate("/login", { replace: true });
   };
 
-  const isRouteActive = (to: string) => {
-    if (to === "/dashboard") {
-      return location.pathname === "/" || location.pathname === "/dashboard";
-    }
-    return location.pathname.startsWith(to);
-  };
-
   return (
     <>
-      <header className="workspace-header">
-        <div className="workspace-header-inner">
-          <div className="sp-header-left">
-            {isAuthenticated ? (
-              <>
-
-                <Link to={homePath} className="workspace-wordmark" aria-label="ScholarPal home">
-                  <img
-                    src="/logo-long.svg"
-                    alt="ScholarPal"
-                    className="sp-brand-logo"
-                  />
-                </Link>
-              </>
-            ) : (
-              <Link to="/scholarships" className="sp-wordmark" aria-label="ScholarPal scholarships">
-                <img
-                  src="/logo-long.svg"
-                  alt="ScholarPal"
-                  className="sp-brand-logo"
-                />
-              </Link>
-            )}
-
-            <form
-              className="sp-header-search"
-              role="search"
-              onSubmit={handleSearchSubmit}
-              aria-label="Search scholarships"
+      <header className="lg-topbar">
+        <div className="lg-topbar-left">
+          {isAuthenticated ? (
+            <button
+              ref={hamburgerRef}
+              type="button"
+              className="lg-mobile-menu-btn"
+              onClick={() => setDrawerOpen((prev) => !prev)}
+              aria-label="Open navigation menu"
+              aria-expanded={drawerOpen}
+              aria-controls="workspace-nav-drawer"
             >
-              <Search size={16} className="sp-header-search-icon" aria-hidden="true" />
-              <input
-                type="search"
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                placeholder="Search scholarships or providers…"
-                className="sp-header-search-input"
-                aria-label="Search scholarships or providers"
+              <List size={20} aria-hidden="true" />
+            </button>
+          ) : (
+            <Link to="/scholarships" className="lg-sidebar-brand-link" aria-label="ScholarPal scholarships">
+              <img
+                src="/logo-long.svg"
+                alt="ScholarPal"
+                className="lg-sidebar-logo-long"
               />
-            </form>
-          </div>
+            </Link>
+          )}
 
-          <div className="sp-header-right">
-            {isAuthenticated && user ? (
-              <>
-                <div className="sp-notif-wrap" ref={notifRef}>
-                  <button
-                    type="button"
-                    className="sp-notif-btn"
-                    onClick={() => {
-                      setNotifOpen((prev) => !prev);
-                      setAccountMenuOpen(false);
-                    }}
-                    aria-label={`View notifications (${notifications.length})`}
-                    aria-expanded={notifOpen}
-                    aria-haspopup="menu"
-                  >
-                    <Bell size={17} aria-hidden="true" />
-                    {notifications.length > 0 && (
-                      <span className="sp-notif-badge" aria-hidden="true">
-                        {notifications.length}
-                      </span>
-                    )}
-                  </button>
+          <form
+            className="lg-search-form"
+            role="search"
+            onSubmit={handleSearchSubmit}
+            aria-label="Search scholarships"
+          >
+            <Search size={16} className="lg-search-icon" aria-hidden="true" />
+            <input
+              type="search"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder="Search..."
+              className="lg-search-input"
+              aria-label="Search scholarships or providers"
+            />
+          </form>
+        </div>
 
-                  {notifOpen && (
-                    <div className="sp-notif-menu" role="menu" aria-label="Notifications">
-                      <div className="sp-notif-header">
-                        <span>Notifications</span>
-                        <span>{notifications.length}</span>
-                      </div>
-                      {notifications.length === 0 ? (
-                        <p className="sp-notif-empty">No new notifications right now.</p>
-                      ) : (
-                        <div className="sp-notif-list">
-                          {notifications.map((n) => (
-                            <Link
-                              key={n.id}
-                              to={n.to}
-                              className="sp-notif-item"
-                              role="menuitem"
-                              onClick={() => setNotifOpen(false)}
-                            >
-                              <span className="sp-notif-item-title">{n.title}</span>
-                              <span className="sp-notif-item-desc">{n.desc}</span>
-                            </Link>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                <div className="sp-account-wrap" ref={accountMenuRef}>
+        <div className="lg-topbar-right">
+          {isAuthenticated && user ? (
+            <>
+              <div className="sp-notif-wrap" ref={notifRef}>
                 <button
                   type="button"
-                  className="sp-account-trigger"
+                  className="lg-icon-orb"
+                  onClick={() => {
+                    setNotifOpen((prev) => !prev);
+                    setAccountMenuOpen(false);
+                  }}
+                  aria-label={`View notifications (${notifications.length})`}
+                  aria-expanded={notifOpen}
+                  aria-haspopup="menu"
+                >
+                  <Bell size={17} aria-hidden="true" />
+                  {notifications.length > 0 && (
+                    <span className="lg-orb-badge" aria-hidden="true">
+                      {notifications.length}
+                    </span>
+                  )}
+                </button>
+
+                {notifOpen && (
+                  <div className="lg-dropdown-glass" role="menu" aria-label="Notifications">
+                    <div className="sp-notif-header">
+                      <span>Notifications</span>
+                      <span>{notifications.length}</span>
+                    </div>
+                    {notifications.length === 0 ? (
+                      <p className="sp-notif-empty">No new notifications right now.</p>
+                    ) : (
+                      <div className="sp-notif-list">
+                        {notifications.map((n) => (
+                          <Link
+                            key={n.id}
+                            to={n.to}
+                            className="sp-notif-item"
+                            role="menuitem"
+                            onClick={() => setNotifOpen(false)}
+                          >
+                            <span className="sp-notif-item-title">{n.title}</span>
+                            <span className="sp-notif-item-desc">{n.desc}</span>
+                          </Link>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="sp-account-wrap" ref={accountMenuRef}>
+                <button
+                  type="button"
+                  className="lg-profile-trigger"
                   onClick={() => setAccountMenuOpen((prev) => !prev)}
                   aria-expanded={accountMenuOpen}
                   aria-haspopup="menu"
                 >
-                  <span className="sp-account-avatar" aria-hidden="true">
+                  <span className="lg-profile-avatar" aria-hidden="true">
                     {initials}
                   </span>
-                  <span className="sp-account-meta">
-                    <span className="sp-account-name">{user.full_name}</span>
-                    <span className="sp-account-role">
+                  <span className="lg-profile-meta">
+                    <span className="lg-profile-name">{user.full_name}</span>
+                    <span className="lg-profile-role">
                       {isAdmin ? "Administrator" : "Student"}
                     </span>
                   </span>
@@ -384,7 +509,7 @@ export const Navbar: React.FC = () => {
                 </button>
 
                 {accountMenuOpen && (
-                  <div className="sp-account-menu" role="menu">
+                  <div className="lg-dropdown-glass" role="menu">
                     {!isAdmin && (
                       <Link
                         to="/profile"
@@ -403,107 +528,115 @@ export const Navbar: React.FC = () => {
                       onClick={handleLogout}
                     >
                       <LogOut size={15} aria-hidden="true" />
-                      <span>Log out</span>
+                      <span>Log Out</span>
                     </button>
                   </div>
                 )}
-                </div>
-              </>
-            ) : (
-              <nav className="sp-guest-nav" aria-label="Guest navigation">
-                <Link to="/scholarships" className="sp-guest-link">
-                  Scholarships
-                </Link>
-                <Link to="/login" className="sp-guest-link">
-                  Sign in
-                </Link>
-                <Link to="/register" className="sp-guest-cta">
-                  Create account
-                </Link>
-              </nav>
-            )}
-          </div>
+              </div>
+            </>
+          ) : (
+            <nav className="sp-guest-nav" aria-label="Guest navigation">
+              <Link to="/scholarships" className="sp-guest-link">
+                Scholarships
+              </Link>
+              <Link to="/login" className="sp-guest-link">
+                Sign in
+              </Link>
+              <Link to="/register" className="sp-guest-cta">
+                Create account
+              </Link>
+            </nav>
+          )}
         </div>
-        {isAuthenticated && (
-          <div className="workspace-menu-strip">
-            <button
-              ref={hamburgerRef}
-              type="button"
-              className="workspace-icon-button workspace-menu-trigger"
-              onClick={() => setDrawerOpen((prev) => !prev)}
-              aria-label="Open navigation menu"
-              aria-expanded={drawerOpen}
-              aria-controls="workspace-nav-drawer"
-            >
-              <List size={20} aria-hidden="true" />
-            </button>
-          </div>
-        )}
       </header>
 
       {isAuthenticated && drawerOpen && (
         <div
-          className="sp-drawer-backdrop"
+          className="lg-drawer-backdrop"
           role="presentation"
           onClick={() => setDrawerOpen(false)}
         >
           <aside
             id="workspace-nav-drawer"
-            className="sp-drawer"
+            className="lg-mobile-drawer"
             role="dialog"
             aria-modal="true"
             aria-label="Workspace navigation"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="sp-drawer-header">
-              <div>
+            <div className="lg-sidebar-top">
+              <div className="lg-sidebar-brand-row">
                 <img
                   src="/logo-long.svg"
                   alt="ScholarPal"
-                  className="sp-brand-logo"
+                  className="lg-sidebar-logo-long"
                 />
-                {isAdmin && <p className="sp-drawer-console-label">Admin console</p>}
+                <button
+                  ref={drawerCloseRef}
+                  type="button"
+                  className="lg-collapse-btn"
+                  onClick={() => setDrawerOpen(false)}
+                  aria-label="Close navigation menu"
+                >
+                  <X size={16} aria-hidden="true" />
+                </button>
               </div>
-              <button
-                ref={drawerCloseRef}
-                type="button"
-                className="sp-drawer-close"
-                onClick={() => setDrawerOpen(false)}
-                aria-label="Close navigation menu"
-              >
-                <X size={18} aria-hidden="true" />
-              </button>
+
+              <nav className="lg-sidebar-nav" aria-label="Primary destinations">
+                {navItems.map((item) => {
+                  const Icon = item.icon;
+                  const active = checkNavActive(item, location.pathname, location.hash);
+                  return (
+                    <Link
+                      key={item.id}
+                      to={item.to}
+                      className={`lg-nav-item ${active ? "is-active" : ""}`}
+                      aria-current={active ? "page" : undefined}
+                      onClick={() => setDrawerOpen(false)}
+                    >
+                      <Icon size={18} className="lg-nav-icon" aria-hidden={true} />
+                      <span>{item.label}</span>
+                    </Link>
+                  );
+                })}
+              </nav>
             </div>
 
-            <nav className="sp-drawer-nav" aria-label="Primary destinations">
-              {navItems.map(({ to, label, icon: Icon }) => {
-                const active = isRouteActive(to);
-                return (
+            <div className="lg-sidebar-bottom">
+              {!isAdmin && (
+                <div className="lg-advisor-card">
+                  <div className="lg-advisor-header">
+                    <img
+                      src="/images/student-reviewing-papers.jpg"
+                      alt=""
+                      aria-hidden="true"
+                      className="lg-advisor-avatar"
+                    />
+                    <div>
+                      <p className="lg-advisor-name">Aina Razak</p>
+                      <p className="lg-advisor-role">Advisor Guide</p>
+                    </div>
+                  </div>
                   <Link
-                    key={to}
-                    to={to}
-                    className={`sp-sidebar-row ${active ? "is-current" : ""}`}
-                    aria-current={active ? "page" : undefined}
+                    to="/scholarships"
+                    className="lg-advisor-cta"
                     onClick={() => setDrawerOpen(false)}
                   >
-                    <Icon size={18} className="sp-sidebar-icon" aria-hidden={true} />
-                    <span>{label}</span>
+                    Check Eligibility
                   </Link>
-                );
-              })}
-            </nav>
+                </div>
+              )}
 
-            <div className="sp-drawer-footer">
               <button
                 type="button"
-                className="sp-sidebar-logout"
+                className="lg-logout-btn"
                 onClick={() => {
                   setDrawerOpen(false);
-                  handleLogout();
+                  void handleLogout();
                 }}
               >
-                <LogOut size={16} aria-hidden="true" />
-                <span>Log out</span>
+                <LogOut size={17} aria-hidden="true" />
+                <span>Log Out</span>
               </button>
             </div>
           </aside>
