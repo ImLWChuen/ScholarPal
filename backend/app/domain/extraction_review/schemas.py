@@ -174,12 +174,12 @@ class ExtractionReviewRead(ExtractionReviewBase):
 # ---------------------------------------------------------------------------
 # Structured LLM Extraction Schemas (Phase 6)
 # ---------------------------------------------------------------------------
-def _strip_optional_text(val: Any) -> str | None:
+def _strip_optional_text(val: Any, *, preserve_whitespace: bool = False) -> str | None:
     if val is None:
         return None
     if not isinstance(val, str):
         raise ValueError(f"Expected string or null, got {type(val).__name__}.")
-    cleaned = " ".join(val.split()).strip()
+    cleaned = val.strip() if preserve_whitespace else " ".join(val.split()).strip()
     if cleaned.lower() in _PLACEHOLDER_STRINGS:
         return None
     return cleaned
@@ -231,6 +231,11 @@ class ExtractedRequirement(BaseModel):
     is_mandatory: bool = True
     is_subjective: bool = False
     source_excerpt: str | None = None
+
+    @field_validator("source_excerpt", mode="before")
+    @classmethod
+    def normalize_source_excerpt(cls, val: Any) -> str | None:
+        return _strip_optional_text(val, preserve_whitespace=True)
 
     @model_validator(mode="after")
     def validate_type_operator_and_value(self) -> ExtractedRequirement:
@@ -323,6 +328,34 @@ class ExtractedRequiredDocument(BaseModel):
     is_mandatory: bool = True
     format_instructions: str | None = None
     source_excerpt: str | None = None
+
+    @field_validator("source_excerpt", mode="before")
+    @classmethod
+    def normalize_source_excerpt(cls, val: Any) -> str | None:
+        return _strip_optional_text(val, preserve_whitespace=True)
+
+
+class EvidenceVerificationHandoff(BaseModel):
+    """
+    Contract payload handing an extracted requirement and its source snapshot
+    reference to the Module 3 evidence-verification owner (Jev).
+    Offline fixture examples supply `fixture_path` with database IDs set to None.
+    """
+
+    retrieval_id: str | None = None
+    scholarship_version_id: str | None = None
+    requirement_id: str | None = None
+    fixture_path: str | None = None
+    programme_scope: str | None = None
+    contextual_claim: str | None = None
+    qualifiers_in_excerpt_only: list[str] = Field(default_factory=list)
+    requirement: ExtractedRequirement
+
+    @model_validator(mode="after")
+    def require_snapshot_reference(self) -> EvidenceVerificationHandoff:
+        if not self.retrieval_id and not self.fixture_path:
+            raise ValueError("Either 'retrieval_id' or 'fixture_path' must be provided.")
+        return self
 
 
 class StructuredScholarshipExtraction(BaseModel):

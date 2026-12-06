@@ -6,6 +6,7 @@ Requirement, and RequiredDocument records inside a single atomic transaction.
 
 from __future__ import annotations
 
+import re
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
@@ -16,11 +17,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.clients.llm.client import LLMClient
 from app.domain.eligibility_impact.models import Requirement
 from app.domain.extraction_review.models import ExtractionReview, RequiredDocument
-from app.domain.extraction_review.schemas import StructuredScholarshipExtraction
-from app.domain.scholarship_discovery.models import Retrieval, ScholarshipVersion
+from app.domain.extraction_review.schemas import (
+    EvidenceVerificationHandoff,
+    StructuredScholarshipExtraction,
+)
+from app.domain.scholarship_discovery.models import Retrieval, ScholarshipVersion, Source
 from app.domain.scholarship_discovery.schemas import RetrievalStatus
 from app.repositories.base import supports_row_locks
-from app.repositories.retrieval_repository import RetrievalRepository, retrieval_repository
+from app.repositories.retrieval_repository import (
+    RetrievalRepository,
+    is_source_entry_url,
+    retrieval_repository,
+)
 from app.services.base import BaseService
 from app.services.ingestion import (
     RetrievalNotFoundError,
@@ -35,6 +43,14 @@ def _review_payload(extracted: StructuredScholarshipExtraction, snapshot: str) -
     for requirement in payload["requirements"]:
         requirement["excerpt_location"] = locate_excerpt(snapshot, requirement["source_excerpt"])
     return payload
+
+
+_NON_SLUG_RE = re.compile(r"[^a-z0-9]+")
+
+
+def _slugify_title(title: str) -> str | None:
+    slug = _NON_SLUG_RE.sub("-", title.lower()).strip("-")
+    return slug or None
 
 
 @dataclass
@@ -98,12 +114,22 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
         self,
         db: AsyncSession,
         *,
+        retrieval_id: str,
+        source: Source | None,
         provider: str,
         retrieval_url: str,
         title: str,
         model_programme_key: str | None,
     ) -> str | None:
-        canonical_key = _derive_programme_key_from_url(retrieval_url)
+        linked = await self.repository.get_scholarship_linked_to_retrieval(db, retrieval_id)
+        if linked is not None and linked.programme_key:
+            return linked.programme_key
+
+        canonical_key = (
+            _slugify_title(title)
+            if is_source_entry_url(source, retrieval_url)
+            else _derive_programme_key_from_url(retrieval_url)
+        )
         if canonical_key is None:
             return model_programme_key
         if not model_programme_key:
@@ -193,8 +219,11 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
             if retrieval is None:
                 raise RetrievalNotFoundError(f"Retrieval '{retrieval_id}' does not exist.")
 
+            source = await self.repository.get_source_by_id(db, source_id)
             programme_key = await self._resolve_programme_key(
                 db,
+                retrieval_id=retrieval_id,
+                source=source,
                 provider=provider,
                 retrieval_url=retrieval_url,
                 title=extracted.title,
@@ -299,6 +328,31 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
         except Exception:
             await db.rollback()
             raise
+
+    def build_evidence_handoffs(
+        self,
+        result: ExtractionPipelineResult,
+        *,
+        programme_scope: str | None = None,
+    ) -> list[EvidenceVerificationHandoff]:
+        """Package persisted requirement IDs and retrieval references for Module 3 verification."""
+        if result.version is None:
+            return []
+        scope = programme_scope or result.extracted.title
+        return [
+            EvidenceVerificationHandoff(
+                retrieval_id=result.retrieval_id,
+                scholarship_version_id=result.version.id,
+                requirement_id=persisted_req.id,
+                programme_scope=scope,
+                requirement=extracted_req,
+            )
+            for persisted_req, extracted_req in zip(
+                result.requirements,
+                result.extracted.requirements,
+                strict=True,
+            )
+        ]
 
 
 extraction_review_service = ExtractionReviewService()

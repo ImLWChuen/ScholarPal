@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
+from pathlib import Path
 from unittest.mock import patch
 
 import httpx
@@ -15,6 +16,8 @@ from app.clients.llm.client import LLMClient, LLMConfigurationError, LLMExtracti
 from app.domain.eligibility_impact.models import Requirement
 from app.domain.extraction_review.models import ExtractionReview, RequiredDocument
 from app.domain.extraction_review.schemas import (
+    EvidenceVerificationHandoff,
+    ExtractedRequiredDocument,
     ExtractedRequirement,
     StructuredScholarshipExtraction,
 )
@@ -609,3 +612,216 @@ async def test_pr22_extraction_cycle_conflict_canonical_key_and_releases_read_tx
         assert res_closed.status == "needs_clarification"
         assert res_closed.version is None
         assert res_closed.clarification is not None
+
+
+@pytest.mark.asyncio
+async def test_module3_evidence_handoff_positive_negative_and_missing_excerpt(async_db):
+    fixture_rel = "crawler/tests/fixtures/yayasan_khazanah_global_cleaned.txt"
+    fixture_path = Path(__file__).resolve().parents[2] / fixture_rel
+    snapshot_text = fixture_path.read_text(encoding="utf-8")
+
+    excerpt = (
+        "Not exceeding 21 years of age as at the enrolment date "
+        "for the Bachelor’s Degree Programme."
+    )
+    assert excerpt in snapshot_text
+
+    # 1. Positive candidate (age_max <= 21) validates cleanly and pairs with offline fixture ref
+    positive_req = ExtractedRequirement.model_validate(
+        {
+            "type": "age_max",
+            "operator": "lte",
+            "value": 21,
+            "is_mandatory": True,
+            "is_subjective": False,
+            "source_excerpt": excerpt,
+        }
+    )
+    offline_handoff = EvidenceVerificationHandoff(
+        fixture_path=fixture_rel,
+        programme_scope="Khazanah Global Scholarship Programme — Undergraduate (Bachelor's Degree)",
+        contextual_claim="Undergraduate applicants must be at most 21 years of age at enrolment.",
+        qualifiers_in_excerpt_only=["as at the enrolment date", "Bachelor's Degree Programme"],
+        requirement=positive_req,
+    )
+    assert offline_handoff.retrieval_id is None
+    assert offline_handoff.scholarship_version_id is None
+    assert offline_handoff.requirement_id is None
+    assert offline_handoff.requirement.value == 21
+
+    # 2. Negative control (age_max <= 18) with the same verbatim excerpt also passes schema check
+    negative_req = ExtractedRequirement.model_validate(
+        {
+            "type": "age_max",
+            "operator": "lte",
+            "value": 18,
+            "is_mandatory": True,
+            "is_subjective": False,
+            "source_excerpt": excerpt,
+        }
+    )
+    assert negative_req.value == 18
+    assert negative_req.source_excerpt == excerpt
+
+    # 3. Missing, blank, and placeholder source excerpts normalize consistently to None,
+    #    while multi-line verbatim excerpts preserve internal newlines and indentation.
+    for missing_excerpt in (None, "", "   ", "N/A", "unknown"):
+        req_missing = ExtractedRequirement.model_validate(
+            {
+                "type": "age_max",
+                "operator": "lte",
+                "value": 21,
+                "source_excerpt": missing_excerpt,
+            }
+        )
+        assert req_missing.source_excerpt is None
+
+    multiline_excerpt = "Obtained a minimum of:\n  - 3As for STPM; or\n  - 3As for A-Level"
+    req_multiline = ExtractedRequirement.model_validate(
+        {
+            "type": "academic_cgpa",
+            "operator": "gte",
+            "value": 3.5,
+            "source_excerpt": f"  {multiline_excerpt}\n",
+        }
+    )
+    assert req_multiline.source_excerpt == multiline_excerpt
+    doc_multiline = ExtractedRequiredDocument.model_validate(
+        {
+            "name": "Academic Transcript",
+            "source_excerpt": multiline_excerpt,
+        }
+    )
+    assert doc_multiline.source_excerpt == multiline_excerpt
+
+    # 4. Persisted handoff exposes retrieval_id, scholarship_version_id, and requirement_id
+    ret = await _seed_source_and_retrieval(
+        async_db,
+        retrieval_suffix="handoff",
+        snapshot=f"# Khazanah Global Scholarship Programme\n\n2027 intake.\n{excerpt}",
+    )
+
+    class _StaticHandoffLLM(LLMClient):
+        def __init__(self) -> None:
+            super().__init__(api_key="test-key")
+
+        async def extract_structured(self, raw_html_or_text: str, response_schema):
+            return response_schema.model_validate(
+                {
+                    "title": "Khazanah Global Scholarship Programme",
+                    "provider": "Yayasan Khazanah",
+                    "application_cycle": "2027",
+                    "requirements": [positive_req.model_dump(mode="json")],
+                }
+            )
+
+    async with async_db() as db:
+        result = await extraction_review_service.extract_from_retrieval(
+            db, ret.id, llm_client=_StaticHandoffLLM()
+        )
+        handoffs = extraction_review_service.build_evidence_handoffs(
+            result,
+            programme_scope="Khazanah Global Scholarship Programme — Undergraduate",
+        )
+        assert len(handoffs) == 1
+        assert handoffs[0].retrieval_id == ret.id
+        assert handoffs[0].scholarship_version_id == result.version.id
+        assert handoffs[0].requirement_id == result.requirements[0].id
+        assert handoffs[0].requirement.source_excerpt == excerpt
+
+
+@pytest.mark.asyncio
+async def test_shared_url_bnm_programmes_stay_distinct_during_structured_extraction(async_db):
+    shared_url = "https://www.bnm.gov.my/careers/scholarships"
+    preu_snapshot = (
+        "# Kijang Pre-University Scholarship\n\n"
+        "2026 intake. Minimum of 8As in SPM. Not exceeding 19 years of age."
+    )
+    undergrad_snapshot = (
+        "# Kijang Undergraduate Scholarship\n\n"
+        "2026 intake. Minimum CGPA of 3.50. Not exceeding 22 years of age."
+    )
+
+    async with async_db() as db:
+        db.add(
+            Source(
+                id="src-bank-negara-malaysia",
+                name="Bank Negara Malaysia",
+                base_url="https://www.bnm.gov.my",
+                config={
+                    "spider_name": "bnm",
+                    "listing_url": shared_url,
+                },
+                schedule="0 4 * * *",
+                is_active=True,
+            )
+        )
+        await db.commit()
+
+        ret_preu = await ingestion_service.record_retrieval(
+            db,
+            RetrievalIngestRequest(
+                source_id="src-bank-negara-malaysia",
+                url=shared_url,
+                status=RetrievalStatus.SUCCESS,
+                http_status_code=200,
+                cleaned_snapshot=preu_snapshot,
+                retrieved_at=datetime(2026, 12, 6, 10, 0, tzinfo=UTC),
+            ),
+        )
+        ret_ug = await ingestion_service.record_retrieval(
+            db,
+            RetrievalIngestRequest(
+                source_id="src-bank-negara-malaysia",
+                url=shared_url,
+                status=RetrievalStatus.SUCCESS,
+                http_status_code=200,
+                cleaned_snapshot=undergrad_snapshot,
+                retrieved_at=datetime(2026, 12, 6, 10, 1, tzinfo=UTC),
+            ),
+        )
+
+    class _SharedUrlLLM(LLMClient):
+        def __init__(self) -> None:
+            super().__init__(api_key="test-key")
+
+        async def extract_structured(self, raw_html_or_text: str, response_schema):
+            if "Pre-University" in raw_html_or_text:
+                return response_schema.model_validate(
+                    {
+                        "title": "Kijang Pre-University Scholarship",
+                        "provider": "Bank Negara Malaysia",
+                        "application_cycle": "2026",
+                        "requirements": [{"type": "age_max", "operator": "lte", "value": 19}],
+                    }
+                )
+            return response_schema.model_validate(
+                {
+                    "title": "Kijang Undergraduate Scholarship",
+                    "provider": "Bank Negara Malaysia",
+                    "application_cycle": "2026",
+                    "requirements": [{"type": "academic_cgpa", "operator": "gte", "value": 3.5}],
+                }
+            )
+
+    async with async_db() as db:
+        llm = _SharedUrlLLM()
+        res_preu = await extraction_review_service.extract_from_retrieval(
+            db, ret_preu.id, llm_client=llm
+        )
+        assert res_preu.version is not None
+        preu_scholarship_id = res_preu.version.scholarship_id
+
+        res_ug = await extraction_review_service.extract_from_retrieval(
+            db, ret_ug.id, llm_client=llm
+        )
+        assert res_ug.version is not None
+        ug_scholarship_id = res_ug.version.scholarship_id
+
+        assert preu_scholarship_id != ug_scholarship_id
+
+        sch_preu = await db.get(Scholarship, preu_scholarship_id)
+        sch_ug = await db.get(Scholarship, ug_scholarship_id)
+        assert sch_preu is not None and sch_ug is not None
+        assert sch_preu.programme_key == "kijang-pre-university-scholarship"
+        assert sch_ug.programme_key == "kijang-undergraduate-scholarship"

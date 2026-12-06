@@ -77,11 +77,26 @@ class RetrievalIngestRequest(RetrievalBase):
     title: str | None = None
     programme_key: str | None = None
     application_cycle: str | None = None
+    attachment_urls: list[str] = Field(default_factory=list)
+    attachment_warnings: list[str] = Field(default_factory=list)
 
 
 class RetrievalRead(RetrievalBase):
     id: str
     retrieved_at: datetime
+
+
+class RetrievalSourceSummary(BaseModel):
+    """Per-source aggregated retrieval counts for administrator history grouping."""
+
+    source_id: str
+    source_name: str
+    base_url: str
+    is_active: bool
+    total_retrievals: int = 0
+    success_count: int = 0
+    failed_count: int = 0
+    latest_retrieved_at: datetime | None = None
 
 
 class RetrievalProcessingClaimBase(BaseModel):

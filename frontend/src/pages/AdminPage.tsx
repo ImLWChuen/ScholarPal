@@ -9,7 +9,6 @@ import {
   HelpCircle,
   History,
   RefreshCw,
-  ShieldCheck,
   XCircle,
 } from "lucide-react";
 import {
@@ -17,9 +16,11 @@ import {
   AdminReviewDetailDto,
   AdminReviewQueueItemDto,
   RetrievalHistoryItemDto,
+  RetrievalSourceSummaryDto,
   getAdminReviewDetail,
   listAdminReviews,
   listRetrievalHistory,
+  listRetrievalSources,
   submitAdminReviewDecision,
 } from "../api/adminReviews";
 import { ApiError } from "../api/client";
@@ -30,6 +31,7 @@ import { FreshnessStatus, RetrievalStatus, VersionStatus } from "../types";
 type QueueFilter = "reviewable" | VersionStatus | "needs_clarification" | "all";
 
 const PAGE_SIZE = 20;
+const RETRIEVAL_PAGE_SIZE = 15;
 
 const FILTER_OPTIONS: { value: QueueFilter; label: string }[] = [
   { value: "reviewable", label: "Actionable Queue" },
@@ -77,10 +79,61 @@ function omitKey<T>(record: Record<string, T>, key: string): Record<string, T> {
   return next;
 }
 
+interface PaginationControlsProps {
+  page: number;
+  totalPages?: number;
+  canNext: boolean;
+  loading: boolean;
+  onPageChange: (nextPage: number) => void;
+}
+
+const PaginationControls: React.FC<PaginationControlsProps> = ({
+  page,
+  totalPages,
+  canNext,
+  loading,
+  onPageChange,
+}) => (
+  <div
+    style={{
+      display: "flex",
+      justifyContent: "space-between",
+      alignItems: "center",
+      marginTop: "1rem",
+    }}
+  >
+    <span className="text-sm text-muted">
+      Page {page + 1}
+      {totalPages !== undefined ? ` of ${Math.max(1, totalPages)}` : ""}
+    </span>
+    <div style={{ display: "flex", gap: "0.5rem" }}>
+      <Button
+        variant="secondary"
+        size="sm"
+        onClick={() => onPageChange(Math.max(0, page - 1))}
+        disabled={loading || page === 0}
+      >
+        Previous
+      </Button>
+      <Button
+        variant="secondary"
+        size="sm"
+        onClick={() => onPageChange(page + 1)}
+        disabled={loading || !canNext}
+      >
+        Next
+      </Button>
+    </div>
+  </div>
+);
+
 export const AdminPage: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState<QueueFilter>("reviewable");
   const [page, setPage] = useState<number>(0);
   const [reviews, setReviews] = useState<AdminReviewQueueItemDto[]>([]);
+  const [retrievalSources, setRetrievalSources] = useState<RetrievalSourceSummaryDto[]>([]);
+  const [selectedSourceId, setSelectedSourceId] = useState<string | null>(null);
+  const [retrievalPage, setRetrievalPage] = useState<number>(0);
   const [retrievals, setRetrievals] = useState<RetrievalHistoryItemDto[]>([]);
   const [detailsById, setDetailsById] = useState<Record<string, AdminReviewDetailDto>>({});
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -88,7 +141,8 @@ export const AdminPage: React.FC = () => {
   const [notesById, setNotesById] = useState<Record<string, string>>({});
   const [submittingIds, setSubmittingIds] = useState<Record<string, boolean>>({});
   const [loadingReviews, setLoadingReviews] = useState<boolean>(true);
-  const [loadingRetrievals, setLoadingRetrievals] = useState<boolean>(true);
+  const [loadingSources, setLoadingSources] = useState<boolean>(true);
+  const [loadingRetrievals, setLoadingRetrievals] = useState<boolean>(false);
   const [reviewsError, setReviewsError] = useState<string | null>(null);
   const [retrievalsError, setRetrievalsError] = useState<string | null>(null);
   const [banner, setBanner] = useState<{ kind: "success" | "danger"; message: string } | null>(
@@ -100,8 +154,13 @@ export const AdminPage: React.FC = () => {
   statusFilterRef.current = statusFilter;
   const pageRef = useRef<number>(page);
   pageRef.current = page;
+  const selectedSourceIdRef = useRef<string | null>(selectedSourceId);
+  selectedSourceIdRef.current = selectedSourceId;
+  const retrievalPageRef = useRef<number>(retrievalPage);
+  retrievalPageRef.current = retrievalPage;
 
   const queueReqIdRef = useRef(0);
+  const sourcesReqIdRef = useRef(0);
   const retrievalReqIdRef = useRef(0);
   const cacheGenRef = useRef(0);
   const detailReqByIdRef = useRef<Record<string, number>>({});
@@ -134,12 +193,21 @@ export const AdminPage: React.FC = () => {
     }
   }, []);
 
-  const loadRetrievals = useCallback(async () => {
+  const loadRetrievals = useCallback(async (sourceId: string | null, targetPage: number) => {
+    if (!sourceId) {
+      setRetrievals([]);
+      setLoadingRetrievals(false);
+      return;
+    }
     const reqId = ++retrievalReqIdRef.current;
     setLoadingRetrievals(true);
     setRetrievalsError(null);
     try {
-      const retrievalItems = await listRetrievalHistory({ limit: 15 });
+      const retrievalItems = await listRetrievalHistory({
+        source_id: sourceId,
+        skip: targetPage * RETRIEVAL_PAGE_SIZE,
+        limit: RETRIEVAL_PAGE_SIZE,
+      });
       if (retrievalReqIdRef.current !== reqId) return;
       setRetrievals(retrievalItems);
     } catch (err) {
@@ -153,18 +221,62 @@ export const AdminPage: React.FC = () => {
     }
   }, []);
 
+  const loadRetrievalSources = useCallback(
+    async (refreshActiveRetrievals = false) => {
+      const reqId = ++sourcesReqIdRef.current;
+      setLoadingSources(true);
+      setRetrievalsError(null);
+      try {
+        const sources = await listRetrievalSources();
+        if (sourcesReqIdRef.current !== reqId) return;
+        setRetrievalSources(sources);
+        const currentSelected = selectedSourceIdRef.current;
+        const stillExists = currentSelected
+          ? sources.some((src) => src.source_id === currentSelected)
+          : false;
+        if (!stillExists) {
+          const defaultSource =
+            sources.find((src) => src.total_retrievals > 0) ?? sources[0] ?? null;
+          setSelectedSourceId(defaultSource ? defaultSource.source_id : null);
+          setRetrievalPage(0);
+        } else if (refreshActiveRetrievals && currentSelected) {
+          void loadRetrievals(currentSelected, retrievalPageRef.current);
+        }
+      } catch (err) {
+        if (sourcesReqIdRef.current !== reqId) return;
+        const msg = err instanceof ApiError ? err.message : "Failed to load retrieval sources.";
+        setRetrievalsError(msg);
+      } finally {
+        if (sourcesReqIdRef.current === reqId) {
+          setLoadingSources(false);
+        }
+      }
+    },
+    [loadRetrievals]
+  );
+
   useEffect(() => {
     void loadQueue(statusFilter, page).catch(() => undefined);
   }, [statusFilter, page, loadQueue]);
 
   useEffect(() => {
-    void loadRetrievals();
-  }, [loadRetrievals]);
+    void loadRetrievalSources();
+  }, [loadRetrievalSources]);
+
+  useEffect(() => {
+    void loadRetrievals(selectedSourceId, retrievalPage);
+  }, [selectedSourceId, retrievalPage, loadRetrievals]);
 
   const handleRefreshAll = () => {
     setRefreshWarning(null);
     void loadQueue(statusFilterRef.current, pageRef.current).catch(() => undefined);
-    void loadRetrievals();
+    void loadRetrievalSources(true);
+  };
+
+  const handleSelectSource = (sourceId: string) => {
+    if (selectedSourceId === sourceId) return;
+    setSelectedSourceId(sourceId);
+    setRetrievalPage(0);
   };
 
   const handleFilterChange = (nextFilter: QueueFilter) => {
@@ -258,6 +370,9 @@ export const AdminPage: React.FC = () => {
     }
   };
 
+  const selectedSource =
+    retrievalSources.find((src) => src.source_id === selectedSourceId) ?? null;
+
   return (
     <div className="page-admin">
       <div className="page-header-row">
@@ -273,7 +388,7 @@ export const AdminPage: React.FC = () => {
             variant="secondary"
             size="sm"
             onClick={handleRefreshAll}
-            disabled={loadingReviews || loadingRetrievals}
+            disabled={loadingReviews || loadingSources || loadingRetrievals}
           >
             <RefreshCw size={14} style={{ marginRight: 6 }} />
             Refresh
@@ -298,91 +413,134 @@ export const AdminPage: React.FC = () => {
         </div>
       )}
 
-      {/* Rule 3 Human-in-the-Loop Callout */}
-      <div className="alert-banner info-banner">
-        <ShieldCheck size={24} className="alert-icon" />
-        <div className="alert-content">
-          <strong>Rule 3 Compliance: Mandatory Human-in-the-Loop Verification</strong>
-          <p>
-            Automated crawlers and LLM extraction produce draft versions, and Jev verdicts assist
-            verification but <strong>NEVER auto-publish</strong>. A human administrator must
-            explicitly approve each version before it replaces the published student-facing record.
-          </p>
-        </div>
-      </div>
-
       {/* Section 1: Recent Ingestion Retrieval History */}
       <Card
-        title="Recent Portal Retrieval History"
-        subtitle="Latest crawl attempts captured by the backend ingestion service"
+        title="Portal Retrieval History"
+        subtitle="Select a scholarship portal below to inspect its dedicated crawl history"
       >
+        {retrievalSources.length > 0 && (
+          <div className="review-filter-bar" role="group" aria-label="Scholarship source filter">
+            {retrievalSources.map((src) => (
+              <button
+                key={src.source_id}
+                type="button"
+                aria-pressed={selectedSourceId === src.source_id}
+                className={`review-filter-pill ${selectedSourceId === src.source_id ? "active" : ""}`}
+                onClick={() => handleSelectSource(src.source_id)}
+              >
+                {src.source_name} ({src.total_retrievals})
+              </button>
+            ))}
+          </div>
+        )}
+
+        {selectedSource && (
+          <div className="review-submeta" style={{ marginBottom: "0.75rem" }}>
+            <span>
+              Portal:{" "}
+              <a
+                href={selectedSource.base_url}
+                target="_blank"
+                rel="noreferrer"
+                className="text-link text-sm"
+              >
+                {selectedSource.source_name} <ExternalLink size={12} />
+              </a>
+            </span>
+            <span>Succeeded: {selectedSource.success_count}</span>
+            <span>Failed: {selectedSource.failed_count}</span>
+            <span>Last Retrieved: {formatDateTime(selectedSource.latest_retrieved_at)}</span>
+          </div>
+        )}
+
         {retrievalsError ? (
           <div className="alert-banner danger-banner">
             <AlertCircle size={18} />
             <span>{retrievalsError}</span>
           </div>
-        ) : loadingRetrievals && retrievals.length === 0 ? (
+        ) : loadingSources || loadingRetrievals ? (
           <p className="text-sm text-muted">Loading retrieval history...</p>
+        ) : retrievalSources.length === 0 ? (
+          <p className="text-sm text-muted">No scholarship sources configured yet.</p>
         ) : retrievals.length === 0 ? (
-          <p className="text-sm text-muted">No crawl retrievals recorded yet.</p>
+          <p className="text-sm text-muted">
+            No crawl retrievals recorded yet for {selectedSource?.source_name ?? "this portal"}.
+          </p>
         ) : (
-          <div className="sources-table-container">
-            <table className="sources-table">
-              <thead>
-                <tr>
-                  <th>Source</th>
-                  <th>Target URL</th>
-                  <th>Outcome</th>
-                  <th>HTTP</th>
-                  <th>Retrieved At</th>
-                  <th>Details</th>
-                </tr>
-              </thead>
-              <tbody>
-                {retrievals.map((ret) => (
-                  <tr key={ret.id}>
-                    <td>
-                      <strong>{ret.source_id}</strong>
-                    </td>
-                    <td>
-                      <a
-                        href={ret.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-link text-sm"
-                      >
-                        {ret.url} <ExternalLink size={12} />
-                      </a>
-                    </td>
-                    <td>
-                      {ret.status === RetrievalStatus.SUCCESS ? (
-                        <Badge variant="success">Success</Badge>
-                      ) : ret.status === RetrievalStatus.FAILED ? (
-                        <Badge variant="danger">Failed</Badge>
-                      ) : (
-                        <Badge variant="warning">{ret.status}</Badge>
-                      )}
-                    </td>
-                    <td>
-                      <span className="text-sm font-mono">{ret.http_status_code ?? "—"}</span>
-                    </td>
-                    <td>
-                      <span className="text-sm">{formatDateTime(ret.retrieved_at)}</span>
-                    </td>
-                    <td>
-                      <span className="text-sm font-mono">
-                        {ret.error
-                          ? ret.error
-                          : ret.content_hash
-                            ? `sha256:${ret.content_hash.slice(0, 12)}...`
-                            : "—"}
-                      </span>
-                    </td>
+          <>
+            <div className="sources-table-container">
+              <table className="sources-table">
+                <thead>
+                  <tr>
+                    <th>Target URL</th>
+                    <th>Outcome</th>
+                    <th>HTTP</th>
+                    <th>Retrieved At</th>
+                    <th>Details</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {retrievals.map((ret) => (
+                    <tr key={ret.id}>
+                      <td>
+                        <a
+                          href={ret.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-link text-sm"
+                        >
+                          {ret.url} <ExternalLink size={12} />
+                        </a>
+                      </td>
+                      <td>
+                        {ret.status === RetrievalStatus.SUCCESS ? (
+                          <Badge variant="success">Success</Badge>
+                        ) : ret.status === RetrievalStatus.FAILED ? (
+                          <Badge variant="danger">Failed</Badge>
+                        ) : (
+                          <Badge variant="warning">{ret.status}</Badge>
+                        )}
+                      </td>
+                      <td>
+                        <span className="text-sm font-mono">{ret.http_status_code ?? "—"}</span>
+                      </td>
+                      <td>
+                        <span className="text-sm">{formatDateTime(ret.retrieved_at)}</span>
+                      </td>
+                      <td>
+                        <span className="text-sm font-mono">
+                          {ret.error
+                            ? ret.error
+                            : ret.content_hash
+                              ? `sha256:${ret.content_hash.slice(0, 12)}...`
+                              : "—"}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            {(retrievalPage > 0 ||
+              (selectedSource !== null &&
+                (retrievalPage + 1) * RETRIEVAL_PAGE_SIZE < selectedSource.total_retrievals)) && (
+              <PaginationControls
+                page={retrievalPage}
+                totalPages={
+                  selectedSource
+                    ? Math.ceil(selectedSource.total_retrievals / RETRIEVAL_PAGE_SIZE)
+                    : undefined
+                }
+                canNext={
+                  selectedSource === null ||
+                  (retrievalPage + 1) * RETRIEVAL_PAGE_SIZE < selectedSource.total_retrievals
+                }
+                loading={loadingRetrievals}
+                onPageChange={setRetrievalPage}
+              />
+            )}
+          </>
         )}
       </Card>
 
@@ -711,34 +869,12 @@ export const AdminPage: React.FC = () => {
         )}
 
         {(page > 0 || reviews.length === PAGE_SIZE) && (
-          <div
-            style={{
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
-              marginTop: "1rem",
-            }}
-          >
-            <span className="text-sm text-muted">Page {page + 1}</span>
-            <div style={{ display: "flex", gap: "0.5rem" }}>
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => setPage((p) => Math.max(0, p - 1))}
-                disabled={loadingReviews || page === 0}
-              >
-                Previous
-              </Button>
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => setPage((p) => p + 1)}
-                disabled={loadingReviews || reviews.length < PAGE_SIZE}
-              >
-                Next
-              </Button>
-            </div>
-          </div>
+          <PaginationControls
+            page={page}
+            canNext={reviews.length === PAGE_SIZE}
+            loading={loadingReviews}
+            onPageChange={setPage}
+          />
         )}
       </Card>
     </div>

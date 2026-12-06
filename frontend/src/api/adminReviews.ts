@@ -118,6 +118,17 @@ export interface RetrievalHistoryItemDto {
   retrieved_at: string;
 }
 
+export interface RetrievalSourceSummaryDto {
+  source_id: string;
+  source_name: string;
+  base_url: string;
+  is_active: boolean;
+  total_retrievals: number;
+  success_count: number;
+  failed_count: number;
+  latest_retrieved_at: string | null;
+}
+
 export async function listAdminReviews(params?: {
   status?: VersionStatus | "needs_clarification" | "all";
   provider?: string;
@@ -166,11 +177,22 @@ export async function submitAdminReviewDecision(
   );
 }
 
+export async function listRetrievalSources(): Promise<RetrievalSourceSummaryDto[]> {
+  return apiClient<RetrievalSourceSummaryDto[]>("/api/v1/ingestion/sources");
+}
+
 export async function listRetrievalHistory(params?: {
+  source_id?: string;
+  skip?: number;
   limit?: number;
 }): Promise<RetrievalHistoryItemDto[]> {
-  const limit = params?.limit ?? 20;
-  return apiClient<RetrievalHistoryItemDto[]>(
-    `/api/v1/ingestion/retrievals?limit=${limit}`
-  );
+  const search = new URLSearchParams();
+  if (params?.source_id) {
+    search.set("source_id", params.source_id);
+  }
+  if (params?.skip !== undefined) {
+    search.set("skip", String(params.skip));
+  }
+  search.set("limit", String(params?.limit ?? 15));
+  return apiClient<RetrievalHistoryItemDto[]>(`/api/v1/ingestion/retrievals?${search.toString()}`);
 }

@@ -4,10 +4,11 @@ import uuid
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import case, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.domain.extraction_review.models import ExtractionReview
 from app.domain.scholarship_discovery.models import (
     Retrieval,
     RetrievalProcessingClaim,
@@ -16,6 +17,7 @@ from app.domain.scholarship_discovery.models import (
     Source,
     VersionStatus,
 )
+from app.domain.scholarship_discovery.schemas import RetrievalSourceSummary
 from app.domain.shared_enums import FreshnessStatus, RetrievalStatus
 from app.repositories.base import BaseRepository, with_row_lock
 
@@ -34,6 +36,20 @@ def _to_utc(dt: datetime) -> datetime:
     return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
 
 
+def _programme_key_legacy_variants(programme_key: str) -> tuple[str, ...]:
+    """Return alternative .html/.htm legacy key forms to avoid duplicate rows."""
+    lower = programme_key.lower()
+    variants: list[str] = []
+    for ext in (".html", ".htm"):
+        if lower.endswith(ext):
+            stem = programme_key[: -len(ext)]
+            if stem:
+                variants.append(stem)
+        else:
+            variants.append(f"{programme_key}{ext}")
+    return tuple(dict.fromkeys(v for v in variants if v != programme_key))
+
+
 def _url_variants(url: str) -> tuple[str, ...]:
     stripped = url.rstrip("/")
     if not stripped:
@@ -47,6 +63,14 @@ def _source_entry_urls(source: Source) -> set[str]:
         if isinstance(raw, str) and raw.strip():
             urls.update(_url_variants(raw.strip()))
     return urls
+
+
+def is_source_entry_url(source: Source | None, url: str) -> bool:
+    """Return True when `url` matches a Source's base_url or configured listing_url."""
+    if source is None:
+        return False
+    entry_urls = _source_entry_urls(source)
+    return any(candidate in entry_urls for candidate in _url_variants(url))
 
 
 class RetrievalRepository(BaseRepository[Retrieval]):
@@ -94,6 +118,56 @@ class RetrievalRepository(BaseRepository[Retrieval]):
         )
         result = await db.execute(stmt)
         return list(result.scalars().all())
+
+    async def list_source_retrieval_summaries(
+        self,
+        db: AsyncSession,
+    ) -> list[RetrievalSourceSummary]:
+        """Return per-source retrieval totals and latest crawl timestamp for admin grouping."""
+        stmt = (
+            select(
+                Source.id,
+                Source.name,
+                Source.base_url,
+                Source.is_active,
+                func.count(Retrieval.id).label("total_retrievals"),
+                func.coalesce(
+                    func.sum(case((Retrieval.status == RetrievalStatus.SUCCESS.value, 1), else_=0)),
+                    0,
+                ).label("success_count"),
+                func.coalesce(
+                    func.sum(case((Retrieval.status == RetrievalStatus.FAILED.value, 1), else_=0)),
+                    0,
+                ).label("failed_count"),
+                func.max(Retrieval.retrieved_at).label("latest_retrieved_at"),
+            )
+            .outerjoin(Retrieval, Retrieval.source_id == Source.id)
+            .group_by(Source.id, Source.name, Source.base_url, Source.is_active)
+        )
+        rows = (await db.execute(stmt)).all()
+        summaries = [
+            RetrievalSourceSummary(
+                source_id=row.id,
+                source_name=row.name,
+                base_url=row.base_url,
+                is_active=bool(row.is_active),
+                total_retrievals=int(row.total_retrievals or 0),
+                success_count=int(row.success_count or 0),
+                failed_count=int(row.failed_count or 0),
+                latest_retrieved_at=row.latest_retrieved_at,
+            )
+            for row in rows
+        ]
+        summaries.sort(
+            key=lambda item: (
+                0 if item.total_retrievals > 0 else 1,
+                -_to_utc(item.latest_retrieved_at).timestamp()
+                if item.latest_retrieved_at is not None
+                else 0.0,
+                item.source_name.casefold(),
+            )
+        )
+        return summaries
 
     async def try_acquire_claim(
         self,
@@ -227,6 +301,21 @@ class RetrievalRepository(BaseRepository[Retrieval]):
             matched = (await db.execute(stmt)).scalars().first()
             if matched is not None:
                 return matched
+
+            legacy_key_variants = _programme_key_legacy_variants(programme_key)
+            if legacy_key_variants:
+                variant_stmt = select(Scholarship).where(
+                    Scholarship.provider == provider,
+                    Scholarship.programme_key.in_(legacy_key_variants),
+                )
+                variant_matches = list((await db.execute(variant_stmt)).scalars().all())
+                if len(variant_matches) == 1:
+                    return variant_matches[0]
+                if official_portal_url and variant_matches:
+                    url_set = set(_url_variants(official_portal_url))
+                    for candidate in variant_matches:
+                        if candidate.official_portal_url in url_set:
+                            return candidate
 
             if official_portal_url and title:
                 legacy_stmt = select(Scholarship).where(
@@ -412,7 +501,7 @@ class RetrievalRepository(BaseRepository[Retrieval]):
         )
         return (await db.execute(stmt)).scalars().first()
 
-    async def _get_latest_version(
+    async def get_latest_version(
         self,
         db: AsyncSession,
         scholarship_id: str,
@@ -427,6 +516,39 @@ class RetrievalRepository(BaseRepository[Retrieval]):
         )
         return (await db.execute(stmt)).scalars().first()
 
+    async def get_scholarship_linked_to_retrieval(
+        self,
+        db: AsyncSession,
+        retrieval_id: str,
+    ) -> Scholarship | None:
+        """
+        Return the Scholarship already associated with `retrieval_id` via an ingested
+        ScholarshipVersion or ExtractionReview clarification record, if any.
+        """
+        ver_stmt = (
+            select(Scholarship)
+            .join(ScholarshipVersion, ScholarshipVersion.scholarship_id == Scholarship.id)
+            .where(ScholarshipVersion.retrieval_id == retrieval_id)
+            .limit(1)
+        )
+        linked = (await db.execute(ver_stmt)).scalars().first()
+        if linked is not None:
+            return linked
+
+        retrieval = await self.get_by_id(db, retrieval_id)
+        if retrieval is None:
+            return None
+
+        rev_stmt = (
+            select(ExtractionReview, Scholarship)
+            .join(Scholarship, ExtractionReview.scholarship_id == Scholarship.id)
+            .where(Scholarship.source_id == retrieval.source_id)
+        )
+        for rev, scholarship in (await db.execute(rev_stmt)).all():
+            if (rev.extracted_data or {}).get("retrieval_id") == retrieval_id:
+                return scholarship
+        return None
+
     async def get_scholarships_for_retrieval(
         self,
         db: AsyncSession,
@@ -437,8 +559,7 @@ class RetrievalRepository(BaseRepository[Retrieval]):
     ) -> list[Scholarship]:
         """Return scholarships impacted by a retrieval attempt for source + url."""
         stmt = select(Scholarship).where(Scholarship.source_id == source.id)
-        entry_urls = _source_entry_urls(source)
-        if not any(candidate in entry_urls for candidate in _url_variants(url)):
+        if not is_source_entry_url(source, url):
             stmt = stmt.where(Scholarship.official_portal_url.in_(_url_variants(url)))
         stmt = stmt.order_by(Scholarship.id.asc())
         if lock_rows:
@@ -551,7 +672,7 @@ class RetrievalRepository(BaseRepository[Retrieval]):
         for scholarship in candidates:
             reference_version = await self.get_latest_approved_version(db, scholarship.id)
             if reference_version is None:
-                reference_version = await self._get_latest_version(db, scholarship.id)
+                reference_version = await self.get_latest_version(db, scholarship.id)
             if reference_version is None or not reference_version.retrieval_id:
                 continue
 

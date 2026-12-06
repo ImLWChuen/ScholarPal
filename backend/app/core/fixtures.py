@@ -81,9 +81,15 @@ FIXTURE_SOURCES: list[dict[str, Any]] = [
     },
     {
         "id": "src-yayasan-petronas",
-        "name": "Yayasan PETRONAS",
-        "base_url": "https://www.yayasanpetronas.com.my",
-        "config": {"is_demo": DEMO_FLAG, "crawl_delay": 2, "timeout": 15},
+        "name": "PETRONAS",
+        "base_url": "https://www.petronas.com/careers/students-graduates",
+        "config": {
+            "is_demo": DEMO_FLAG,
+            "spider_name": "petronas",
+            "listing_url": "https://www.petronas.com/careers/students-graduates",
+            "crawl_delay": 2,
+            "timeout": 15,
+        },
         "schedule": "0 5 * * *",
         "is_active": True,
     },

@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from alembic import command
 from app.core.db import Base
+from app.core.security import create_access_token
 from app.domain.extraction_review.models import ExtractionReview
 from app.domain.profile_preparation.models import User
 from app.domain.scholarship_discovery.models import (
@@ -1015,3 +1016,210 @@ async def test_pr22_failed_idempotent_replay_and_provenance_recovery(async_db):
         )
         await db.refresh(sch)
         assert sch.freshness == FreshnessStatus.UNCERTAIN.value
+
+
+@pytest.mark.asyncio
+async def test_jpa_unreadable_pdf_attachment_flags_version_clarification(async_db):
+    async with async_db() as db:
+        db.add(
+            Source(
+                id="src-jpa-penajaan",
+                name="JPA Penajaan (eSila)",
+                base_url="https://penajaan.jpa.gov.my",
+                config={
+                    "spider_name": "jpa",
+                    "listing_url": "https://penajaan.jpa.gov.my",
+                },
+                schedule="0 3 * * *",
+                is_active=True,
+            )
+        )
+        await db.commit()
+
+        jpa_url = (
+            "https://penajaan.jpa.gov.my/info-penajaan/latihan-sebelum-perkhidmatan/"
+            "program-pelajar/program-penajaan-nasional-ppn.html"
+        )
+        pdf_url = "https://penajaan.jpa.gov.my/images/PDF/scan-ppn.pdf"
+        snapshot = (
+            "# Program Penajaan Nasional (PPN)\n\n"
+            "2027 intake open for Malaysian SPM leavers.\n"
+            "Minimum 9A+ in SPM."
+        )
+        ret, res = await ingestion_service.ingest_and_process_retrieval(
+            db,
+            RetrievalIngestRequest(
+                source_id="src-jpa-penajaan",
+                url=jpa_url,
+                status=RetrievalStatus.SUCCESS,
+                http_status_code=200,
+                cleaned_snapshot=snapshot,
+                title="Program Penajaan Nasional (PPN)",
+                programme_key="program-penajaan-nasional-ppn",
+                attachment_urls=[pdf_url],
+                attachment_warnings=[f"Unreadable PDF ({pdf_url}): scanned or image-only PDF"],
+            ),
+        )
+        assert ret.status == RetrievalStatus.SUCCESS.value
+        assert res is not None
+        assert len(res.created_versions) == 1
+        version = res.created_versions[0]
+        assert version.application_cycle == "2027"
+        assert len(res.clarifications) == 1
+        pdf_review = res.clarifications[0]
+        assert pdf_review.review_status == "needs_clarification"
+        assert pdf_review.extracted_data["clarification_reason"] == "unreadable_pdf_attachment"
+        assert pdf_review.extracted_data["scholarship_version_id"] == version.id
+        assert pdf_review.extracted_data["attachment_urls"] == [pdf_url]
+
+        # Repeat crawl with identical readable snapshot but a new warning:
+        # creates NO duplicate draft version, but DOES record the new warning clarification.
+        ret2, res2 = await ingestion_service.ingest_and_process_retrieval(
+            db,
+            RetrievalIngestRequest(
+                source_id="src-jpa-penajaan",
+                url=jpa_url,
+                status=RetrievalStatus.SUCCESS,
+                http_status_code=200,
+                cleaned_snapshot=snapshot,
+                title="Program Penajaan Nasional (PPN)",
+                programme_key="program-penajaan-nasional-ppn",
+                attachment_urls=[pdf_url],
+                attachment_warnings=[f"Failed to download PDF ({pdf_url}): HTTP 404 error"],
+            ),
+        )
+        assert ret2.status == RetrievalStatus.SUCCESS.value
+        assert res2 is not None
+        assert res2.claim_status == "duplicate_skipped"
+        assert res2.created_versions == []
+        assert len(res2.clarifications) == 1
+        assert res2.clarifications[0].extracted_data["scholarship_version_id"] == version.id
+        assert "HTTP 404 error" in res2.clarifications[0].admin_notes
+
+        # Legacy .html programme_key resolves existing row without creating duplicate Scholarship
+        legacy_url = "https://penajaan.jpa.gov.my/info-penajaan/legacy-programme.html"
+        legacy_sch = Scholarship(
+            id="sch-legacy-html",
+            source_id="src-jpa-penajaan",
+            title="Legacy HTML Programme",
+            provider="JPA Penajaan (eSila)",
+            programme_key="legacy-programme.html",
+            official_portal_url=legacy_url,
+            status="open",
+            freshness=FreshnessStatus.FRESH.value,
+        )
+        db.add(legacy_sch)
+        await db.commit()
+
+        matched = await retrieval_repository.find_scholarship(
+            db,
+            provider="JPA Penajaan (eSila)",
+            programme_key="legacy-programme",
+            official_portal_url=legacy_url,
+            title="Legacy HTML Programme",
+        )
+        assert matched is not None
+        assert matched.id == "sch-legacy-html"
+
+
+@pytest.mark.asyncio
+async def test_list_retrieval_sources_and_filter_history_by_source(async_db, async_client):
+    await _seed_khazanah_source(async_db, include_admin=True)
+    async with async_db() as db:
+        db.add_all(
+            [
+                Source(
+                    id="src-jpa-penajaan",
+                    name="JPA Penajaan (eSila)",
+                    base_url="https://penajaan.jpa.gov.my",
+                    config={"spider_name": "jpa"},
+                    schedule="0 3 * * *",
+                    is_active=True,
+                ),
+                Source(
+                    id="src-bnm",
+                    name="Bank Negara Malaysia",
+                    base_url="https://www.bnm.gov.my",
+                    config={"spider_name": "bnm"},
+                    schedule="0 4 * * *",
+                    is_active=True,
+                ),
+                User(
+                    id="usr-student-1",
+                    email="student1@scholarpal.my",
+                    full_name="Student One",
+                    role=UserRole.STUDENT.value,
+                    is_active=True,
+                    is_verified=True,
+                ),
+            ]
+        )
+        await db.commit()
+
+        await ingestion_service.record_retrieval(
+            db,
+            RetrievalIngestRequest(
+                source_id="src-yayasan-khazanah",
+                url="https://www.yayasankhazanah.com.my/scholarship-programmes/global",
+                status=RetrievalStatus.SUCCESS,
+                http_status_code=200,
+                cleaned_snapshot="Khazanah Global 2027 intake.",
+                retrieved_at=datetime(2026, 12, 6, 8, 0, tzinfo=UTC),
+            ),
+        )
+        await ingestion_service.record_retrieval(
+            db,
+            RetrievalIngestRequest(
+                source_id="src-jpa-penajaan",
+                url="https://penajaan.jpa.gov.my/program-pelajar/ppn.html",
+                status=RetrievalStatus.SUCCESS,
+                http_status_code=200,
+                cleaned_snapshot="JPA PPN 2027 intake.",
+                retrieved_at=datetime(2026, 12, 6, 9, 0, tzinfo=UTC),
+            ),
+        )
+        await ingestion_service.record_retrieval(
+            db,
+            RetrievalIngestRequest(
+                source_id="src-jpa-penajaan",
+                url="https://penajaan.jpa.gov.my/program-pelajar/broken.html",
+                status=RetrievalStatus.FAILED,
+                http_status_code=500,
+                error="HTTP 500 error",
+                retrieved_at=datetime(2026, 12, 6, 9, 5, tzinfo=UTC),
+            ),
+        )
+
+    student_token = create_access_token(subject="usr-student-1", role=UserRole.STUDENT.value)
+    admin_token = create_access_token(subject="usr-admin-1", role=UserRole.ADMINISTRATOR.value)
+    student_headers = {"Authorization": f"Bearer {student_token}"}
+    admin_headers = {"Authorization": f"Bearer {admin_token}"}
+
+    assert (await async_client.get("/api/v1/ingestion/sources")).status_code == 401
+    assert (
+        await async_client.get("/api/v1/ingestion/sources", headers=student_headers)
+    ).status_code == 403
+
+    sources_resp = await async_client.get("/api/v1/ingestion/sources", headers=admin_headers)
+    assert sources_resp.status_code == 200
+    sources_data = sources_resp.json()
+    assert [s["source_id"] for s in sources_data] == [
+        "src-jpa-penajaan",
+        "src-yayasan-khazanah",
+        "src-bnm",
+    ]
+    assert sources_data[0]["total_retrievals"] == 2
+    assert sources_data[0]["success_count"] == 1
+    assert sources_data[0]["failed_count"] == 1
+    assert sources_data[1]["total_retrievals"] == 1
+    assert sources_data[2]["total_retrievals"] == 0
+    assert sources_data[2]["latest_retrieved_at"] is None
+
+    khazanah_resp = await async_client.get(
+        "/api/v1/ingestion/retrievals?source_id=src-yayasan-khazanah&limit=15",
+        headers=admin_headers,
+    )
+    assert khazanah_resp.status_code == 200
+    khazanah_rows = khazanah_resp.json()
+    assert len(khazanah_rows) == 1
+    assert khazanah_rows[0]["source_id"] == "src-yayasan-khazanah"
