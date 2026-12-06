@@ -306,37 +306,16 @@ async def launch_scrapy_spider(source: Source) -> CrawlLaunchResult:
 
 
 async def _run_single_source_crawl(
-    source_id: str,
+    source_snapshot: Source,
+    target_url: str,
     run_started_at: datetime,
     session_factory: async_sessionmaker[AsyncSession],
     spider_launcher: SpiderLauncher,
 ) -> bool:
     """Execute one due crawl under the per-source overlap guard."""
+    source_id = source_snapshot.id
+    spider_name = (source_snapshot.config or {}).get("spider_name")
     try:
-        async with session_factory() as db:
-            source = await retrieval_repository.get_source_by_id(db, source_id)
-            if source is None or not is_source_due(source, run_started_at):
-                return False
-
-            config = dict(source.config or {})
-            spider_name = config.get("spider_name")
-            if not spider_name:
-                logger.debug(f"Skipping source '{source.id}': no spider_name configured.")
-                return False
-
-            source_snapshot = Source(
-                id=source.id,
-                name=source.name,
-                base_url=source.base_url,
-                config=config,
-                schedule=source.schedule,
-                is_active=source.is_active,
-                last_retrieved_at=run_started_at,
-            )
-            # Stamp the scheduled window before launching to prevent same-interval re-triggers
-            await retrieval_repository.update_source_last_retrieved_at(db, source, run_started_at)
-            target_url = str(config.get("listing_url") or source_snapshot.base_url)
-
         logger.info(f"Launching spider '{spider_name}' for source '{source_id}'...")
         result = await spider_launcher(source_snapshot)
         if result.exit_code != 0:
@@ -413,40 +392,69 @@ async def trigger_crawler_sync_job(
     registered_spiders = (
         available_spiders if available_spiders is not None else discover_registered_spiders()
     )
-    async with session_factory() as db:
-        active_sources = await retrieval_repository.get_active_sources(db)
+    due_jobs: list[tuple[Source, str]] = []
+    claimed_ids: list[str] = []
+    try:
+        async with session_factory() as db:
+            active_sources = await retrieval_repository.get_active_sources(db)
+            async with _in_flight_lock:
+                for source in active_sources:
+                    spider_name = (source.config or {}).get("spider_name")
+                    if not spider_name:
+                        continue
+                    if registered_spiders is not None and spider_name not in registered_spiders:
+                        logger.info(
+                            f"Skipping source '{source.id}': spider '{spider_name}' "
+                            "is not implemented yet."
+                        )
+                        continue
+                    if source.id in _in_flight_sources:
+                        logger.info(
+                            f"Source '{source.id}' already crawling; skipping overlapping tick."
+                        )
+                        continue
+                    if is_source_due(source, run_started_at):
+                        _in_flight_sources.add(source.id)
+                        claimed_ids.append(source.id)
+                        config = dict(source.config or {})
+                        # Stamp before launching to prevent same-interval re-triggers
+                        source.last_retrieved_at = run_started_at
+                        snapshot = Source(
+                            id=source.id,
+                            name=source.name,
+                            base_url=source.base_url,
+                            config=config,
+                            schedule=source.schedule,
+                            is_active=source.is_active,
+                            last_retrieved_at=run_started_at,
+                        )
+                        target_url = str(config.get("listing_url") or snapshot.base_url)
+                        due_jobs.append((snapshot, target_url))
+            if due_jobs:
+                await db.commit()
+    except BaseException:
+        if claimed_ids:
+            async with _in_flight_lock:
+                for sid in claimed_ids:
+                    _in_flight_sources.discard(sid)
+        raise
 
-    due_source_ids: list[str] = []
-    async with _in_flight_lock:
-        for source in active_sources:
-            spider_name = (source.config or {}).get("spider_name")
-            if not spider_name:
-                continue
-            if registered_spiders is not None and spider_name not in registered_spiders:
-                logger.info(
-                    f"Skipping source '{source.id}': spider '{spider_name}' is not implemented yet."
-                )
-                continue
-            if source.id in _in_flight_sources:
-                logger.info(f"Source '{source.id}' already crawling; skipping overlapping tick.")
-                continue
-            if is_source_due(source, run_started_at):
-                _in_flight_sources.add(source.id)
-                due_source_ids.append(source.id)
-
-    if not due_source_ids:
+    if not due_jobs:
         logger.info("No active sources due for crawling.")
         return []
 
     results = await asyncio.gather(
         *(
-            _run_single_source_crawl(source_id, run_started_at, session_factory, spider_launcher)
-            for source_id in due_source_ids
+            _run_single_source_crawl(
+                source_snapshot, target_url, run_started_at, session_factory, spider_launcher
+            )
+            for source_snapshot, target_url in due_jobs
         ),
         return_exceptions=True,
     )
     launched_sources: list[str] = []
-    for source_id, result in zip(due_source_ids, results, strict=True):
+    for (source_snapshot, _target_url), result in zip(due_jobs, results, strict=True):
+        source_id = source_snapshot.id
         if isinstance(result, Exception):
             logger.error(
                 f"Unexpected error running crawl for source '{source_id}': {result}",

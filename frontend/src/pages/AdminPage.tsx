@@ -196,8 +196,10 @@ export const AdminPage: React.FC = () => {
 
   const loadRetrievals = useCallback(async (sourceId: string | null, targetPage: number) => {
     if (!sourceId) {
+      retrievalReqIdRef.current += 1;
       setRetrievals([]);
       setLoadingRetrievals(false);
+      setRetrievalsError(null);
       return;
     }
     const reqId = ++retrievalReqIdRef.current;

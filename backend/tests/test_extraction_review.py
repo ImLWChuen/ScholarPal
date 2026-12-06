@@ -989,3 +989,126 @@ async def test_pr33_cycle_independent_keys_legacy_rekey_and_multi_linked_discrim
             await extraction_review_service.extract_from_retrieval(
                 db, ret_multi.id, llm_client=unmatched_llm
             )
+
+
+@pytest.mark.asyncio
+async def test_pr36_provider_scoping_canonical_ownership_and_cycle_phrases(async_db):
+    from app.services.extraction_review import _derive_cycle_independent_title_key
+
+    # Cycle-phrase normalization is identical regardless of intake wording or short ranges
+    assert (
+        _derive_cycle_independent_title_key("Kijang Undergraduate Scholarship 2026 intake")
+        == "kijang-undergraduate-scholarship"
+    )
+    assert (
+        _derive_cycle_independent_title_key("Kijang Undergraduate Scholarship 2026-27")
+        == "kijang-undergraduate-scholarship"
+    )
+    assert _derive_cycle_independent_title_key("2026-27") == "2026-27"
+
+    shared_url = "https://www.bnm.gov.my/careers/scholarships"
+    async with async_db() as db:
+        db.add(
+            Source(
+                id="src-bank-negara-malaysia",
+                name="Bank Negara Malaysia",
+                base_url="https://www.bnm.gov.my",
+                config={"spider_name": "bnm", "listing_url": shared_url},
+                schedule="0 4 * * *",
+                is_active=True,
+            )
+        )
+        await db.flush()
+        ret = await ingestion_service.record_retrieval(
+            db,
+            RetrievalIngestRequest(
+                source_id="src-bank-negara-malaysia",
+                url=shared_url,
+                status=RetrievalStatus.SUCCESS,
+                http_status_code=200,
+                cleaned_snapshot="2027 intake. Kijang Undergraduate Scholarship. Min CGPA 3.50.",
+                retrieved_at=datetime(2027, 4, 1, 10, 0, tzinfo=UTC),
+            ),
+        )
+        # Canonical-keyed scholarship + separate unkeyed linked scholarship for same provider,
+        # plus another linked scholarship under a different provider string ("BNM").
+        canonical_sch = Scholarship(
+            id="sch-bnm-canonical",
+            source_id="src-bank-negara-malaysia",
+            title="Kijang Undergraduate Scholarship",
+            provider="Bank Negara Malaysia",
+            programme_key="kijang-undergraduate-scholarship",
+            official_portal_url=shared_url,
+            status="open",
+            freshness="fresh",
+        )
+        unkeyed_linked_sch = Scholarship(
+            id="sch-bnm-unkeyed",
+            source_id="src-bank-negara-malaysia",
+            title="Kijang Undergraduate Scholarship 2026 intake",
+            provider="Bank Negara Malaysia",
+            programme_key=None,
+            official_portal_url=shared_url,
+            status="open",
+            freshness="fresh",
+        )
+        other_provider_sch = Scholarship(
+            id="sch-bnm-alt-provider",
+            source_id="src-bank-negara-malaysia",
+            title="Kijang Undergraduate Scholarship",
+            provider="BNM",
+            programme_key="kijang-undergraduate-scholarship",
+            official_portal_url=shared_url,
+            status="open",
+            freshness="fresh",
+        )
+        db.add_all([canonical_sch, unkeyed_linked_sch, other_provider_sch])
+        db.add_all(
+            [
+                ScholarshipVersion(
+                    id="ver-unkeyed-link",
+                    scholarship_id=unkeyed_linked_sch.id,
+                    retrieval_id=ret.id,
+                    application_cycle="2026",
+                    version_number=1,
+                    title=unkeyed_linked_sch.title,
+                    status=VersionStatus.DRAFT.value,
+                ),
+                ScholarshipVersion(
+                    id="ver-alt-provider-link",
+                    scholarship_id=other_provider_sch.id,
+                    retrieval_id=ret.id,
+                    application_cycle="2026",
+                    version_number=1,
+                    title=other_provider_sch.title,
+                    status=VersionStatus.DRAFT.value,
+                ),
+            ]
+        )
+        await db.commit()
+
+    class _SingleUgLLM(LLMClient):
+        def __init__(self) -> None:
+            super().__init__(api_key="test-key")
+
+        async def extract_structured(self, raw_html_or_text: str, response_schema):
+            return response_schema.model_validate(
+                {
+                    "title": "Kijang Undergraduate Scholarship 2027 intake",
+                    "provider": "Bank Negara Malaysia",
+                    "application_cycle": "2027",
+                    "requirements": [{"type": "academic_cgpa", "operator": "gte", "value": 3.5}],
+                }
+            )
+
+    async with async_db() as db:
+        res = await extraction_review_service.extract_from_retrieval(
+            db, ret.id, llm_client=_SingleUgLLM()
+        )
+        assert res.version is not None
+        # Reused existing canonical scholarship instead of colliding on unique constraint
+        # and ignored the linked row from the different provider string ("BNM").
+        assert res.version.scholarship_id == "sch-bnm-canonical"
+        unkeyed_after = await db.get(Scholarship, "sch-bnm-unkeyed")
+        assert unkeyed_after is not None
+        assert unkeyed_after.programme_key is None

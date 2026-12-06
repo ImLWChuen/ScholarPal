@@ -110,19 +110,17 @@ class PetronasSpider(BaseScholarshipSpider):
     @classmethod
     def _is_shared_programme_ancestor(cls, container: Tag) -> bool:
         """
-        Return True when a fallback <section>/<article> wraps multiple programme
-        containers (e.g. a Sponsorship article alongside an Internship article).
+        Return True when a fallback <section>/<article> wraps nested programme
+        containers (e.g. a Sponsorship article alongside an Internship article),
+        while keeping sponsorship articles that contain ordinary subsections.
         """
-        nested_containers = container.select("section, article")
-        headed_nested: list[str] = []
-        for nested in nested_containers:
+        for nested in container.select("section, article"):
             heading = cls._first_heading_text(nested)
             if not heading:
                 continue
-            headed_nested.append(heading)
             if cls._is_sponsorship_heading(heading) or _NON_SCHOLARSHIP_TAB_RE.search(heading):
                 return True
-        return len(headed_nested) >= 2
+        return False
 
     def _extract_sponsorship_sections(self, response) -> list[_PetronasProgrammeSection]:
         soup = BeautifulSoup(response.text, "html.parser")

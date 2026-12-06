@@ -185,6 +185,35 @@ def test_petronas_section_fallback_excludes_shared_ancestor_and_rejects_non_scho
     assert "minimum 8As" in nested_items[0]["extracted_text"]
     assert "industrial placement" not in nested_items[0]["extracted_text"]
 
+    # PR #36: Sponsorship article containing two ordinary headed subsections must be kept
+    subsectioned_html = """
+    <html>
+      <body>
+        <main>
+          <article>
+            <h2>Education Sponsorship (SPM Leavers)</h2>
+            <section>
+              <h3>Eligibility Criteria</h3>
+              <p>Malaysian SPM leavers with minimum 8As and CEFR B1.</p>
+            </section>
+            <section>
+              <h3>Application Period</h3>
+              <p>2027 intake opens in April 2027.</p>
+            </section>
+          </article>
+        </main>
+      </body>
+    </html>
+    """
+    subsection_items = [
+        cleaner.process_item(i) for i in spider.parse(_html_response(subsectioned_html))
+    ]
+    assert len(subsection_items) == 1
+    assert subsection_items[0]["retrieval_status"] == "success"
+    assert subsection_items[0]["programme_id"] == "petronas-education-sponsorship-spm-leavers"
+    assert "minimum 8As" in subsection_items[0]["extracted_text"]
+    assert "2027 intake opens in April 2027" in subsection_items[0]["extracted_text"]
+
     # PR #33 Finding #8: page with substantial Internship + GEES tabs but NO sponsorship section
     # must emit a parsing failure rather than ingesting non-scholarship text.
     non_scholarship_only = """
