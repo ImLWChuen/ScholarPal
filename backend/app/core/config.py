@@ -39,6 +39,9 @@ class Settings(BaseSettings):
     # Operational & Startup flags
     RUN_MIGRATIONS: bool = False
     SEED_DATA: bool = False
+    SEED_ADMIN_EMAIL: str | None = None
+    SEED_ADMIN_PASSWORD: str | None = None
+    SEED_ADMIN_FULL_NAME: str = "ScholarPal Admin"
     SCHEDULER_INTERVAL_SECONDS: int = Field(default=60, ge=1)
     CRAWLER_WORKDIR: str = str(ROOT_DIR / "crawler")
     BACKEND_INGESTION_URL: str | None = None
