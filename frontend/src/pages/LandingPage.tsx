@@ -1,6 +1,5 @@
 import {
   ArrowRight,
-  GraduationCap,
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { HeroChibiScene } from "../components/HeroChibiScene";
@@ -16,9 +15,8 @@ export function LandingPage() {
     <div className="landing">
       <div className="landing-shell">
         <header className="landing-header">
-          <Link className="landing-brand" to="/">
-            <GraduationCap size={24} aria-hidden="true" />
-            <span>ScholarPal</span>
+          <Link className="landing-brand" to="/" aria-label="ScholarPal home">
+            <img src="/logo-long.svg" alt="ScholarPal" className="landing-brand-logo" />
           </Link>
           <nav className="landing-nav" aria-label="Public navigation">
             {user ? (

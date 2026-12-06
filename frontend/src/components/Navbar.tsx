@@ -82,8 +82,8 @@ export const SidebarNav: React.FC = () => {
   return (
     <aside className="sp-sidebar" aria-label="Workspace navigation">
       <div className="sp-sidebar-top">
-        <Link to={homePath} className="sp-sidebar-brand">
-          <span className="sp-wordmark">ScholarPal</span>
+        <Link to={homePath} className="sp-sidebar-brand" aria-label="ScholarPal home">
+          <img src="/logo-long.svg" alt="ScholarPal" className="sp-brand-logo" />
           {isAdmin && <span className="sp-drawer-console-label">Admin console</span>}
         </Link>
 
@@ -253,12 +253,12 @@ export const Navbar: React.FC = () => {
         <div className="workspace-header-inner">
           <div className="sp-header-left">
             {isAuthenticated ? (
-              <Link to={homePath} className="workspace-wordmark">
-                ScholarPal
+              <Link to={homePath} className="workspace-wordmark" aria-label="ScholarPal home">
+                <img src="/logo-long.svg" alt="ScholarPal" className="sp-brand-logo" />
               </Link>
             ) : (
-              <Link to="/scholarships" className="sp-wordmark">
-                ScholarPal
+              <Link to="/scholarships" className="sp-wordmark" aria-label="ScholarPal scholarships">
+                <img src="/logo-long.svg" alt="ScholarPal" className="sp-brand-logo" />
               </Link>
             )}
 
@@ -487,7 +487,7 @@ export const Navbar: React.FC = () => {
           >
             <div className="sp-drawer-header">
               <div>
-                <p className="sp-wordmark">ScholarPal</p>
+                <img src="/logo-long.svg" alt="ScholarPal" className="sp-brand-logo" />
                 {isAdmin && <p className="sp-drawer-console-label">Admin console</p>}
               </div>
               <button

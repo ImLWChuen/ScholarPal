@@ -41,6 +41,12 @@
   color: var(--sp-ink);
 }
 
+.landing-brand-logo {
+  height: 36px;
+  width: auto;
+  display: block;
+}
+
 .landing-nav {
   display: flex;
   align-items: center;

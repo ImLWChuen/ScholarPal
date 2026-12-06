@@ -118,7 +118,7 @@ export const FinishSignupPage: React.FC = () => {
             <ScholarPalCampusPhoto align="left" />
           </div>
           <div className="signin-mobile-brand-bar">
-            <p className="signin-brand-wordmark">ScholarPal</p>
+            <img src="/logo-long.svg" alt="ScholarPal" className="signin-brand-logo" />
           </div>
         </header>
 
@@ -133,7 +133,7 @@ export const FinishSignupPage: React.FC = () => {
               <span>Back to sign in</span>
             </Link>
 
-            <p className="signin-brand-wordmark">ScholarPal</p>
+            <img src="/logo-long.svg" alt="ScholarPal" className="signin-brand-logo" />
             <h1 className="signin-heading">Finish creating your account</h1>
             <p className="signin-supporting-text">
               Continuing with {providerLabel}
