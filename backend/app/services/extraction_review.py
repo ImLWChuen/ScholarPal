@@ -50,32 +50,26 @@ _STATUS_TAG_RE = re.compile(
     r"\s*\((?:apply\s+now|applications?\s+(?:open|closed)|open|closed|now\s+open)\)\s*",
     re.IGNORECASE,
 )
+_YEAR_RANGE_FRAGMENT = r"20\d{2}(?:\s*[-/–—]\s*(?:20)?\d{2})?"
 _CYCLE_TOKEN_PATTERNS = (
     re.compile(
-        r"\b(?:intake|cycle|session|ambilan|sesi)\s*[:\-]?\s*20\d{2}(?:\s*[-/–—]\s*20\d{2})?\b",
+        rf"\b(?:intake|cycle|session|ambilan|sesi)\s*[:\-]?\s*{_YEAR_RANGE_FRAGMENT}\b",
         re.IGNORECASE,
     ),
     re.compile(
-        r"\b20\d{2}(?:\s*[-/–—]\s*20\d{2})?\s*(?:intake|cycle|session|ambilan|sesi)\b",
+        rf"\b{_YEAR_RANGE_FRAGMENT}\s*(?:intake|cycle|session|ambilan|sesi)\b",
         re.IGNORECASE,
     ),
-    re.compile(r"\b20\d{2}\s*[-/–—]\s*20\d{2}\b"),
-    re.compile(r"\b20\d{2}\b"),
+    re.compile(rf"\b{_YEAR_RANGE_FRAGMENT}\b"),
 )
 
 
-def _derive_cycle_independent_title_key(
-    title: str,
-    application_cycle: str | None = None,
-) -> str | None:
+def _derive_cycle_independent_title_key(title: str) -> str | None:
     """
     Generate a stable, cycle-independent programme slug from a programme title so
-    year-bearing titles (e.g. '... 2026' vs '... 2027') resolve to the same key.
+    year-bearing titles (e.g. '... 2026 intake' vs '... 2027') resolve to the same key.
     """
     cleaned = _STATUS_TAG_RE.sub(" ", title)
-    if application_cycle:
-        cycle_pattern = re.escape(application_cycle.strip()).replace(r"\/", r"\s*/\s*")
-        cleaned = re.sub(rf"\b{cycle_pattern}\b", " ", cleaned, flags=re.IGNORECASE)
     for pattern in _CYCLE_TOKEN_PATTERNS:
         cleaned = pattern.sub(" ", cleaned)
     cleaned = re.sub(r"\(\s*\)", " ", cleaned)
@@ -152,17 +146,18 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
         provider: str,
         retrieval_url: str,
         title: str,
-        application_cycle: str | None,
         model_programme_key: str | None,
     ) -> str | None:
         is_entry_url = is_source_entry_url(source, retrieval_url)
-        title_key = _derive_cycle_independent_title_key(title, application_cycle)
+        title_key = _derive_cycle_independent_title_key(title)
         url_key = _derive_programme_key_from_url(retrieval_url)
         canonical_key = title_key if is_entry_url else url_key
 
-        linked_scholarships = await self.repository.get_scholarships_linked_to_retrieval(
-            db, retrieval_id
-        )
+        linked_scholarships = [
+            sch
+            for sch in await self.repository.get_scholarships_linked_to_retrieval(db, retrieval_id)
+            if sch.provider == provider
+        ]
         if linked_scholarships:
             candidate_keys = {k for k in (model_programme_key, canonical_key, title_key) if k}
             matched_linked = [
@@ -179,6 +174,13 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
                 if matched_sch.programme_key:
                     return matched_sch.programme_key
                 if canonical_key:
+                    existing_owner = await self.repository.find_scholarship(
+                        db,
+                        provider=provider,
+                        programme_key=canonical_key,
+                    )
+                    if existing_owner is not None and existing_owner.id != matched_sch.id:
+                        return existing_owner.programme_key or canonical_key
                     matched_sch.programme_key = canonical_key
                     return canonical_key
             elif len(matched_linked) > 1:
@@ -307,7 +309,6 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
                 provider=provider,
                 retrieval_url=retrieval_url,
                 title=extracted.title,
-                application_cycle=cycle,
                 model_programme_key=extracted.programme_key,
             )
 
