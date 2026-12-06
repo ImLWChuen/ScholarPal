@@ -119,7 +119,7 @@ export const FinishSignupPage: React.FC = () => {
           </div>
           <div className="signin-mobile-brand-bar">
             <img
-              src="/images/ScholarPal_Logo-02.svg"
+              src="/logo-long.svg"
               alt="ScholarPal"
               className="signin-brand-logo"
             />
@@ -138,7 +138,7 @@ export const FinishSignupPage: React.FC = () => {
             </Link>
 
             <img
-              src="/images/ScholarPal_Logo-02.svg"
+              src="/logo-long.svg"
               alt="ScholarPal"
               className="signin-brand-logo"
             />

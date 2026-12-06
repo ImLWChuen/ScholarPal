@@ -81,7 +81,7 @@ export const SidebarNav: React.FC = () => {
       <div className="sp-sidebar-top">
         <Link to={homePath} className="sp-sidebar-brand" aria-label="ScholarPal home">
           <img
-            src="/images/ScholarPal_Logo-02.svg"
+            src="/logo-long.svg"
             alt="ScholarPal"
             className="sp-brand-logo"
           />
@@ -278,7 +278,7 @@ export const Navbar: React.FC = () => {
 
                 <Link to={homePath} className="workspace-wordmark" aria-label="ScholarPal home">
                   <img
-                    src="/images/ScholarPal_Logo-02.svg"
+                    src="/logo-long.svg"
                     alt="ScholarPal"
                     className="sp-brand-logo"
                   />
@@ -287,7 +287,7 @@ export const Navbar: React.FC = () => {
             ) : (
               <Link to="/scholarships" className="sp-wordmark" aria-label="ScholarPal scholarships">
                 <img
-                  src="/images/ScholarPal_Logo-02.svg"
+                  src="/logo-long.svg"
                   alt="ScholarPal"
                   className="sp-brand-logo"
                 />
@@ -458,7 +458,7 @@ export const Navbar: React.FC = () => {
             <div className="sp-drawer-header">
               <div>
                 <img
-                  src="/images/ScholarPal_Logo-02.svg"
+                  src="/logo-long.svg"
                   alt="ScholarPal"
                   className="sp-brand-logo"
                 />

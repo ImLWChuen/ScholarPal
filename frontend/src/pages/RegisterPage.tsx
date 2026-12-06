@@ -151,7 +151,7 @@ export const RegisterPage: React.FC = () => {
           </div>
           <div className="signin-mobile-brand-bar">
             <img
-              src="/images/ScholarPal_Logo-02.svg"
+              src="/logo-long.svg"
               alt="ScholarPal"
               className="signin-brand-logo"
             />
