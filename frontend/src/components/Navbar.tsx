@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
   Bell,
-  BookOpen,
   BookmarkCheck,
   ChevronUp,
   FileText,
@@ -10,7 +9,6 @@ import {
   GraduationCap,
   LayoutGrid,
   List,
-  Lock,
   LogOut,
   PanelLeftClose,
   PanelLeftOpen,
@@ -42,15 +40,11 @@ const STUDENT_NAV_ITEMS: NavItem[] = [
   { id: "applications", to: "/applications", label: "Applications", icon: FolderKanban },
   { id: "meet", to: "/interviews", label: "Meet", icon: Video },
   { id: "scholarships", to: "/scholarships", label: "Scholarships", icon: GraduationCap },
-  { id: "privacy", to: "/privacy", label: "Privacy", icon: Lock },
-  { id: "terms", to: "/terms", label: "Article & Terms", icon: BookOpen },
 ];
 
 const ADMIN_NAV_ITEMS: NavItem[] = [
   { id: "admin", to: "/admin", label: "Review Queue", icon: ShieldCheck },
   { id: "scholarships", to: "/scholarships", label: "Scholarships", icon: GraduationCap },
-  { id: "privacy", to: "/privacy", label: "Privacy", icon: Lock },
-  { id: "terms", to: "/terms", label: "Terms", icon: BookOpen },
 ];
 
 export function getUserInitials(name?: string | null, email?: string | null): string {
