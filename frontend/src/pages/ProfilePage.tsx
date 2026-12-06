@@ -109,6 +109,12 @@ const BOND_OPTIONS = [
   "Government / GLC Service Bond OK",
 ];
 
+const ENROLLMENT_STATUS_OPTIONS = [
+  "Currently Enrolled",
+  "Going to Enroll",
+  "Not Applicable",
+];
+
 const QUALIFICATION_STATUS_OPTIONS: QualificationStatus[] = [
   "Ongoing",
   "Completed",
@@ -1287,6 +1293,30 @@ export const ProfilePage: React.FC = () => {
                 <span className={`lg-about-value ${!extras.graduationYear ? "is-muted" : ""}`}>
                   {extras.graduationYear || "Not set"}
                 </span>
+              )}
+            </div>
+
+            <div className="lg-about-field">
+              <label className="lg-about-label" htmlFor="sp-enrollment-status">
+                Enrollment Status
+              </label>
+              {showEditMode ? (
+                <select
+                  id="sp-enrollment-status"
+                  className="lg-about-select"
+                  value={extrasDraft.enrollmentStatus}
+                  onChange={(e) =>
+                    setExtrasDraft((p) => ({ ...p, enrollmentStatus: e.target.value }))
+                  }
+                >
+                  {ENROLLMENT_STATUS_OPTIONS.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {opt}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className="lg-about-value">{extras.enrollmentStatus}</span>
               )}
             </div>
           </div>

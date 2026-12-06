@@ -98,6 +98,7 @@ export interface SupplementaryProfileData {
   dateOfBirth: string;
   institution: string;
   graduationYear: string;
+  enrollmentStatus: string;
   preferredDestination: string;
   bondPreference: string;
   leadershipSummary: string;
@@ -115,6 +116,7 @@ export const DEFAULT_SUPPLEMENTARY_PROFILE: SupplementaryProfileData = {
   dateOfBirth: "",
   institution: "",
   graduationYear: "",
+  enrollmentStatus: "Currently Enrolled",
   preferredDestination: "Malaysia & Global",
   bondPreference: "Open to Bond & Non-Bond",
   leadershipSummary: "",
