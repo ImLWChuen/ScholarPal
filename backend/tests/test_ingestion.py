@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 from alembic.config import Config
@@ -12,9 +13,12 @@ from sqlalchemy import create_engine, inspect, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from alembic import command
+from app.clients.llm.client import LLMClient, LLMExtractionError
 from app.core.db import Base
 from app.core.security import create_access_token
-from app.domain.extraction_review.models import ExtractionReview
+from app.domain.eligibility_impact.models import Requirement
+from app.domain.extraction_review.models import EvidenceCheck, ExtractionReview, RequiredDocument
+from app.domain.extraction_review.schemas import StructuredScholarshipExtraction
 from app.domain.profile_preparation.models import User
 from app.domain.scholarship_discovery.models import (
     Retrieval,
@@ -62,6 +66,49 @@ async def _seed_khazanah_source(async_db, *, include_admin: bool = False) -> Non
                 )
             )
         await db.commit()
+
+
+@pytest.mark.parametrize("outage", [False, True])
+async def test_scrapy_extraction_duplicate_and_outage(async_db, outage):
+    await _seed_khazanah_source(async_db)
+    quote = "Minimum CGPA 3.50"
+    payload = RetrievalIngestRequest(
+        source_id="src-yayasan-khazanah",
+        url="https://example.test/global",
+        status="success",
+        title="Global award",
+        cleaned_snapshot=f"Global award, 2027 intake. {quote}.",
+    )
+    client = AsyncMock(spec=LLMClient)
+    if outage:
+        client.extract_structured.side_effect = LLMExtractionError("provider unavailable")
+    else:
+        client.extract_structured.return_value = StructuredScholarshipExtraction(
+            title="Global award",
+            provider="Foundation",
+            application_cycle="2027",
+            requirements=[
+                {"type": "academic_cgpa", "operator": "gte", "value": 3.5, "source_excerpt": quote}
+            ],
+            required_documents=[{"name": "Transcript"}],
+        )
+    async with async_db() as db:
+        retrieval, first = await ingestion_service.ingest_and_process_retrieval(
+            db, payload, llm_client=client
+        )
+        assert retrieval.cleaned_snapshot == payload.cleaned_snapshot
+        assert len(first.created_versions) == 1
+        _, second = await ingestion_service.ingest_and_process_retrieval(
+            db, payload, llm_client=client
+        )
+        assert second.claim_status == "duplicate_skipped"
+        (version,) = (await db.scalars(select(ScholarshipVersion))).all()
+        assert version.status == "draft"
+        for model in (Requirement, RequiredDocument, EvidenceCheck):
+            rows = (await db.scalars(select(model))).all()
+            assert len(rows) == int(not outage)
+            assert all(row.scholarship_version_id == version.id for row in rows)
+        client.extract_structured.assert_awaited_once()
 
 
 def test_compute_content_hash_and_extract_application_cycle():

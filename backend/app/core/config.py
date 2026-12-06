@@ -99,6 +99,8 @@ class Settings(BaseSettings):
     LLM_MODEL: str = "gemini-2.5-flash"
     LLM_API_BASE_URL: str = "https://generativelanguage.googleapis.com/v1beta"
     LLM_TIMEOUT_SECONDS: float = Field(default=30.0, gt=0)
+    LLM_MAX_RETRIES: int = Field(default=2, ge=0, le=5)
+    LLM_OLLAMA_FALLBACK_ENABLED: bool = False
     JEV_API_KEY: str | None = None
     EVIDENCE_VERIFIER_PROVIDER: Literal[
         "gemini_decision", "gemini_flash", "ollama", "local_nli", "jev", "deterministic_only"

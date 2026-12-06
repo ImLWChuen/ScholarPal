@@ -13,6 +13,7 @@ from enum import Enum
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from typing_extensions import TypedDict
 
 from app.domain.common_validators import (
     normalize_and_validate_study_level,
@@ -211,15 +212,24 @@ def _parse_non_negative_exact_int(raw: Any, field_name: str) -> int:
 class ExtractedCoverageDetails(BaseModel):
     """Structured funding and tenure coverage extracted from source text."""
 
-    model_config = ConfigDict(extra="allow", allow_inf_nan=False)
+    model_config = ConfigDict(allow_inf_nan=False)
 
     summary: str | None = None
     tuition: str | None = None
     monthly_allowance: float | None = Field(default=None, ge=0)
     monthly_stipend: float | None = Field(default=None, ge=0)
-    currency: str | None = "MYR"
+    currency: str | None = None
+    other_benefits: list[str] = Field(default_factory=list)
     bond_years: int | None = Field(default=None, ge=0)
     notes: str | None = None
+
+
+class CgpaOrSpmValue(TypedDict, total=False):
+    cgpa: float | int | str | None
+    spm_a_count: int | float | str | bool | None
+
+
+RequirementValue = bool | int | float | str | list[str] | CgpaOrSpmValue
 
 
 class ExtractedRequirement(BaseModel):
@@ -227,10 +237,19 @@ class ExtractedRequirement(BaseModel):
 
     type: RequirementType
     operator: RequirementOperator
-    value: Any
+    model_config = ConfigDict(allow_inf_nan=False)
+    value: RequirementValue
     is_mandatory: bool = True
     is_subjective: bool = False
     source_excerpt: str | None = None
+
+    @field_validator("value", mode="before")
+    @classmethod
+    def reject_boolean_cgpa(cls, value: Any) -> Any:
+        # A typed numeric union can coerce a nested JSON boolean before range validation.
+        if isinstance(value, dict) and isinstance(value.get("cgpa"), bool):
+            raise ValueError("CGPA must be a finite number, got boolean.")
+        return value
 
     @field_validator("source_excerpt", mode="before")
     @classmethod

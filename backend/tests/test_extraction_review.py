@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
@@ -115,6 +116,11 @@ def test_extraction_schema_validation_enforces_types_operators_dates_and_nulls()
     assert valid.deadline == datetime(2026, 4, 30, 23, 59, 59, tzinfo=UTC)
     assert valid.requirements[0].value == 3.5
     assert valid.requirements[2].is_subjective is True
+    assert valid.coverage.currency is None
+    defs = StructuredScholarshipExtraction.model_json_schema()["$defs"]
+    assert defs["ExtractedCoverageDetails"].get("additionalProperties") is not True
+    alternatives = defs["ExtractedRequirement"]["properties"]["value"]["anyOf"]
+    assert all("type" in item or "$ref" in item for item in alternatives)
 
     # Rule 5: optional missing / placeholder fields stay None
     missing_deadline = StructuredScholarshipExtraction(
@@ -356,7 +362,8 @@ async def test_phase6_completion_check_valid_missing_deadline_and_invalid_respon
     async def fake_gemini(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content.decode("utf-8"))
         prompt_text = body["contents"][0]["parts"][0]["text"]
-        raw = responses[prompt_text]
+        source, _, _feedback = prompt_text.partition("\n\nCorrect the previous extraction:")
+        raw = responses[source]
         text_payload = raw if isinstance(raw, str) else json.dumps(raw)
         return httpx.Response(
             200,
@@ -377,6 +384,9 @@ async def test_phase6_completion_check_valid_missing_deadline_and_invalid_respon
             assert res_valid.version.deadline is not None
             assert res_valid.version.deadline.replace(tzinfo=None) == datetime(2027, 3, 31, 23, 59)
             assert len(res_valid.requirements) == 2
+            assert {check.requirement_id for check in res_valid.evidence_checks} == {
+                req.id for req in res_valid.requirements
+            }
             assert res_valid.requirements[0].type == "academic_cgpa"
             assert res_valid.requirements[0].operator == "gte"
             assert res_valid.requirements[0].value == 3.5
@@ -499,6 +509,97 @@ async def test_missing_cycle_routes_to_clarification_and_db_failure_rolls_back_a
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("transport,invalid", [("rest", "not json"), ("sdk", "{}")])
+async def test_structured_retry_transports(transport, invalid):
+    payload = json.dumps({"title": "Award", "provider": "Foundation"})
+    replies = iter([invalid, payload])
+    prompts = []
+
+    def respond(request):
+        prompts.append(json.loads(request.content)["contents"][0]["parts"][0]["text"])
+        return httpx.Response(
+            200, json={"candidates": [{"content": {"parts": [{"text": next(replies)}]}}]}
+        )
+
+    async def generate(**kwargs):
+        assert kwargs["config"]["response_schema"] is StructuredScholarshipExtraction
+        prompts.append(kwargs["contents"])
+        return SimpleNamespace(text=next(replies))
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        sdk = SimpleNamespace(
+            aio=SimpleNamespace(models=SimpleNamespace(generate_content=generate))
+        )
+        client = LLMClient(
+            api_key="offline",
+            max_retries=1,
+            http_client=http if transport == "rest" else None,
+            genai_client=sdk if transport == "sdk" else None,
+        )
+        result = await client.extract_structured("Award source", StructuredScholarshipExtraction)
+    assert result.title == "Award"
+    assert len(prompts) == 2 and prompts[1].startswith(prompts[0])
+    assert ("Expecting value" if transport == "rest" else "Field required") in prompts[1]
+
+
+@pytest.mark.parametrize("corrected", [True, False])
+async def test_quote_feedback_preserves_final_valid_output(corrected):
+    quote = "Minimum CGPA 3.5"
+    absent = "An unrelated invented passage"
+
+    def reply(excerpt):
+        return SimpleNamespace(
+            text=json.dumps(
+                {
+                    "title": "Award",
+                    "provider": "Foundation",
+                    "requirements": [
+                        {
+                            "type": "academic_cgpa",
+                            "operator": "gte",
+                            "value": 3.5,
+                            "source_excerpt": excerpt,
+                        }
+                    ],
+                }
+            )
+        )
+
+    generate = AsyncMock(side_effect=[reply(absent), reply(quote if corrected else absent)])
+    sdk = SimpleNamespace(aio=SimpleNamespace(models=SimpleNamespace(generate_content=generate)))
+    result = await LLMClient(genai_client=sdk, max_retries=1).extract_structured(
+        quote, StructuredScholarshipExtraction
+    )
+    assert absent in generate.await_args.kwargs["contents"]
+    assert result.requirements[0].source_excerpt == (quote if corrected else absent)
+
+
+@pytest.mark.parametrize("gemini_configured", [True, False])
+async def test_ollama_extraction_fallback(gemini_configured):
+    def respond(request):
+        body = json.loads(request.content)
+        assert request.url.path == "/api/chat" and body["format"]["$defs"]
+        return httpx.Response(
+            200, json={"message": {"content": '{"title":"Local","provider":"Found"}'}}
+        )
+
+    generate = AsyncMock(side_effect=RuntimeError("offline"))
+    sdk = SimpleNamespace(aio=SimpleNamespace(models=SimpleNamespace(generate_content=generate)))
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        client = LLMClient(
+            api_key="",
+            genai_client=sdk if gemini_configured else None,
+            max_retries=0,
+            ollama_fallback_enabled=True,
+            ollama_http_client=http,
+        )
+        assert (
+            await client.extract_structured("source", StructuredScholarshipExtraction)
+        ).title == "Local"
+    assert generate.await_count == int(gemini_configured)
+
+
+@pytest.mark.asyncio
 async def test_pr22_schema_and_llm_client_validation_hardening():
     async def list_envelope_handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json=["unexpected", "array"])
@@ -530,6 +631,7 @@ async def test_pr22_schema_and_llm_client_validation_hardening():
             "value": {"cgpa": None, "spm_a_count": None},
         },
         {"type": "academic_cgpa_or_spm", "operator": "gte", "value": {"spm_a_count": True}},
+        {"type": "academic_cgpa_or_spm", "operator": "gte", "value": {"cgpa": True}},
         {"type": "academic_cgpa_or_spm", "operator": "gte", "value": {"spm_a_count": 5.5}},
         {"type": "study_level", "operator": "in", "value": ["undergraduate", ""]},
     ]:
