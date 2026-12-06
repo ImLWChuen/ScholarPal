@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -100,6 +100,21 @@ class Settings(BaseSettings):
     LLM_API_BASE_URL: str = "https://generativelanguage.googleapis.com/v1beta"
     LLM_TIMEOUT_SECONDS: float = Field(default=30.0, gt=0)
     JEV_API_KEY: str | None = None
+    EVIDENCE_VERIFIER_PROVIDER: Literal[
+        "gemini_decision", "gemini_flash", "ollama", "local_nli", "jev", "deterministic_only"
+    ] = "gemini_decision"
+    GEMINI_DECISION_MODEL: str = "gemini-decision-1"
+    EVIDENCE_VERIFIER_TIMEOUT_SECONDS: float = Field(default=30.0, gt=0)
+    AUTO_EXTRACT_ON_INGEST: bool = True
+    AUTO_VERIFY_ON_EXTRACT: bool = True
+
+    @property
+    def resolved_gemini_api_key(self) -> str | None:
+        for candidate in (self.GEMINI_API_KEY, self.LLM_API_KEY):
+            key = (candidate or "").strip()
+            if key and key != "your-llm-api-key-here":
+                return key
+        return None
 
     # Conversational assistant (opt-in; never reuses the extraction client).
     CHAT_ENABLED: bool = False

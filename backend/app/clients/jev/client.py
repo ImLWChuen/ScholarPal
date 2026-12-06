@@ -8,12 +8,20 @@ and NEVER auto-publish records.
 from pydantic import BaseModel
 
 from app.core.config import settings
+from app.domain.shared_enums import EvidenceLabel
 
 
 class JevChoiceOption(str):
     SUPPORTED = "supported"
     CONTRADICTED = "contradicted"
-    INSUFFICIENT_EVIDENCE = "insufficient_evidence"
+    UNCLEAR = "unclear"
+    INSUFFICIENT_EVIDENCE = UNCLEAR
+
+
+def normalize_evidence_label(raw: str | EvidenceLabel) -> EvidenceLabel:
+    token = raw.strip().lower().replace(" ", "_")
+    aliases = {"refuted": "contradicted", "insufficient_evidence": "unclear", "neutral": "unclear"}
+    return EvidenceLabel(aliases.get(token, token))
 
 
 class JevVerificationResult(BaseModel):
