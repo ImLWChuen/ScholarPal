@@ -14,6 +14,7 @@ from sqlalchemy import (
     Boolean,
     DateTime,
     ForeignKey,
+    Index,
     String,
     Text,
     UniqueConstraint,
@@ -26,6 +27,36 @@ from app.core.db import Base
 if TYPE_CHECKING:
     from app.domain.extraction_review.models import EvidenceCheck
     from app.domain.scholarship_discovery.models import ScholarshipVersion
+
+
+class ProfileChangeProposal(Base):
+    """Durable, user-scoped proposal for a profile change awaiting confirmation."""
+
+    __tablename__ = "profile_change_proposals"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        String, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    changes: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    base_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, index=True
+    )
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    result: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+
+    __table_args__ = (
+        Index(
+            "uq_profile_change_proposals_pending_user",
+            "user_id",
+            unique=True,
+            postgresql_where=(status == "pending"),
+            sqlite_where=(status == "pending"),
+        ),
+    )
 
 
 class Requirement(Base):

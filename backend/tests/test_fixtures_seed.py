@@ -6,6 +6,7 @@ Verifies:
 - 2 Fictional administrators seeded with UserRole.ADMINISTRATOR
 - 15 Fictional scholarships seeded across all study levels (Secondary, Pre-U,
   Undergraduate, Postgraduate)
+- 1 additional income-tested demo scholarship for chat examples
 - All 15 fictional scholarships marked with status='demo' and demo flags
   so they never appear as current opportunities
 - 5 Boundary-case student profiles (income exactly at threshold, missing
@@ -71,17 +72,20 @@ def test_fixture_administrators_count_and_roles():
 
 def test_fixture_scholarships_distribution_and_demo_flags():
     """
-    Verify 15 realistic fictional scholarships exist across all study levels,
-    and all are explicitly marked with status='demo' and demo flags so they
-    never appear as current open opportunities.
+    Verify the 15 fictional scholarships exist across all study levels, and
+    are explicitly marked with status='demo' and demo flags. The separate
+    income-tested demo fixture is validated by the chat Phase 3b tests.
     """
-    assert len(FIXTURE_SCHOLARSHIPS) == 15
+    fictional_scholarships = [
+        s for s in FIXTURE_SCHOLARSHIPS if s["title"].startswith("[DEMO FICTIONAL]")
+    ]
+    assert len(fictional_scholarships) == 15
 
     # Check study level distribution across versions
-    secondary_count = sum(1 for s in FIXTURE_SCHOLARSHIPS if "sec" in s["id"])
-    preu_count = sum(1 for s in FIXTURE_SCHOLARSHIPS if "preu" in s["id"])
-    ug_count = sum(1 for s in FIXTURE_SCHOLARSHIPS if "ug" in s["id"])
-    pg_count = sum(1 for s in FIXTURE_SCHOLARSHIPS if "pg" in s["id"])
+    secondary_count = sum(1 for s in fictional_scholarships if "sec" in s["id"])
+    preu_count = sum(1 for s in fictional_scholarships if "preu" in s["id"])
+    ug_count = sum(1 for s in fictional_scholarships if "ug" in s["id"])
+    pg_count = sum(1 for s in fictional_scholarships if "pg" in s["id"])
 
     assert secondary_count == 3
     assert preu_count == 4
@@ -89,7 +93,7 @@ def test_fixture_scholarships_distribution_and_demo_flags():
     assert pg_count == 3
 
     # Safety guarantee: every fictional scholarship is flagged as demo
-    for sch in FIXTURE_SCHOLARSHIPS:
+    for sch in fictional_scholarships:
         assert sch["status"] == "demo", f"Scholarship {sch['id']} must have status='demo'"
         assert sch["freshness"] == "demo_fixture"
         assert sch["title"].startswith("[DEMO FICTIONAL]")
@@ -155,7 +159,7 @@ def test_seed_data_sync_database_execution(sync_session: Session):
     # 3. Verify scholarships and demo isolation
     all_scholarships = sync_session.execute(select(Scholarship)).scalars().all()
     demo_scholarships = [s for s in all_scholarships if s.status == "demo"]
-    assert len(demo_scholarships) == 15
+    assert len(demo_scholarships) == len(FIXTURE_SCHOLARSHIPS)
 
     # Verify query for live open opportunities NEVER includes demo scholarships
     live_open_scholarships = (

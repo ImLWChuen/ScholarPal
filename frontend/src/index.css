@@ -2449,6 +2449,13 @@ a {
   color: #FFF8EB;
 }
 
+.signin-photo-logo {
+  display: inline-block;
+  height: 44px;
+  width: auto;
+  max-width: 100%;
+}
+
 .signin-photo-subtitle {
   font-weight: 400;
   font-size: 0.95rem;
@@ -2702,6 +2709,17 @@ a {
   color: var(--sp-ink);
   text-align: center;
   margin-bottom: 0.85rem;
+}
+
+.signin-brand-logo {
+  display: block;
+  height: 32px;
+  width: auto;
+  margin: 0 auto 0.85rem;
+}
+
+.signin-mobile-brand-bar .signin-brand-logo {
+  margin: 0;
 }
 
 .signin-brand-tagline {
@@ -3707,6 +3725,13 @@ a {
   line-height: 1.15;
   letter-spacing: -0.015em;
   color: var(--sp-ink);
+}
+
+.sp-brand-logo {
+  display: block;
+  height: 34px;
+  width: auto;
+  max-width: 100%;
 }
 
 .sp-drawer-console-label {
@@ -4770,5 +4795,223 @@ a {
 
   .sp-header-search {
     max-width: none;
+  }
+}
+
+
+/* -------------------------------------------------------------------------
+   Phase 1: Student Profile View & Profile Change Proposal Card
+   ------------------------------------------------------------------------- */
+.profile-overview-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1.5rem;
+  flex-wrap: wrap;
+}
+
+.profile-identity-summary {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+}
+
+.profile-avatar-circle {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background-color: var(--sp-gold);
+  color: var(--sp-ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.profile-overview-name {
+  margin: 0;
+  font-size: 1.1rem;
+  font-weight: 700;
+  color: var(--sp-ink);
+}
+
+.profile-overview-email {
+  margin: 0.15rem 0 0;
+  font-size: 0.875rem;
+  color: #4E493F;
+}
+
+.profile-completion-box {
+  min-width: 260px;
+  flex: 0 1 360px;
+}
+
+.profile-completion-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  font-size: 0.85rem;
+  margin-bottom: 0.4rem;
+  color: var(--sp-ink);
+}
+
+.profile-readonly-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.results-header-2col,
+.results-item-2col {
+  grid-template-columns: 1fr auto;
+}
+
+.proposal-card {
+  border-color: var(--sp-gold-hover);
+  background-color: #FFFDF8;
+}
+
+.proposal-section-heading {
+  margin: 0 0 0.65rem;
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--sp-ink);
+}
+
+.proposal-diff-section {
+  margin-bottom: 1.25rem;
+}
+
+.proposal-diff-table {
+  border: 1px solid #DFD8CA;
+  border-radius: 12px;
+  overflow: hidden;
+  background-color: #FFF8EB;
+}
+
+.proposal-diff-header,
+.proposal-diff-row {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr 24px 1fr;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.65rem 0.9rem;
+}
+
+.proposal-diff-header {
+  font-size: 0.78rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: #4E493F;
+  background-color: #F5EFE2;
+  border-bottom: 1px solid #DFD8CA;
+}
+
+.proposal-diff-row {
+  font-size: 0.88rem;
+  border-bottom: 1px solid #EBE3D5;
+}
+
+.proposal-diff-row:last-child {
+  border-bottom: none;
+}
+
+.proposal-field-label {
+  font-weight: 600;
+  color: var(--sp-ink);
+}
+
+.proposal-val-before {
+  color: #5C574E;
+}
+
+.proposal-arrow {
+  display: inline-flex;
+  justify-content: center;
+  color: #5C574E;
+}
+
+.proposal-val-after {
+  font-weight: 600;
+  color: var(--sp-ink);
+}
+
+.proposal-impact-section {
+  margin-bottom: 1.25rem;
+}
+
+.proposal-impact-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+
+.proposal-impact-summary {
+  font-size: 0.85rem;
+  color: #4E493F;
+}
+
+.proposal-impact-empty {
+  margin: 0;
+  font-size: 0.88rem;
+  color: #4E493F;
+}
+
+.proposal-impact-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.proposal-impact-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  flex-wrap: wrap;
+  padding: 0.65rem 0.85rem;
+  border: 1px solid #DFD8CA;
+  border-radius: 10px;
+  background-color: #FFF8EB;
+}
+
+.proposal-impact-title {
+  font-weight: 600;
+  font-size: 0.9rem;
+  color: var(--sp-ink);
+}
+
+.proposal-impact-badges {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.proposal-actions-row {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding-top: 0.75rem;
+  border-top: 1px solid #EBE3D5;
+}
+
+@media (max-width: 720px) {
+  .proposal-diff-header,
+  .proposal-diff-row {
+    grid-template-columns: 1fr;
+    gap: 0.25rem;
+  }
+
+  .proposal-diff-header {
+    display: none;
+  }
+
+  .proposal-arrow {
+    display: none;
   }
 }

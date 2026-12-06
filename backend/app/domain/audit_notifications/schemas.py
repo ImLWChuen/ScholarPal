@@ -5,12 +5,26 @@ Covers system reminders, notifications, and immutable administrative audit logs.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.domain.common_validators import reject_explicit_nulls
+
+MYT_ZONE = ZoneInfo("Asia/Kuala_Lumpur")
+
+
+def _to_utc(dt: datetime | str | None) -> datetime | None:
+    if dt is None:
+        return None
+    parsed = (
+        datetime.fromisoformat(dt.strip().replace("Z", "+00:00")) if isinstance(dt, str) else dt
+    )
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=MYT_ZONE)
+    return parsed.astimezone(UTC)
 
 
 # ---------------------------------------------------------------------------
@@ -30,6 +44,21 @@ class ReminderCreate(ReminderBase):
     id: str | None = None
 
 
+class ReminderCreateRequest(BaseModel):
+    """Student-facing request to schedule a deadline, interview, or custom reminder."""
+
+    application_id: str | None = None
+    interview_id: str | None = None
+    remind_at: datetime | None = None
+    days_before: int | None = Field(default=None, ge=0, le=60)
+    message: str | None = Field(default=None, min_length=1, max_length=500)
+
+    @field_validator("remind_at", mode="before")
+    @classmethod
+    def normalize_remind_at(cls, v: datetime | str | None) -> datetime | None:
+        return _to_utc(v)
+
+
 class ReminderUpdate(BaseModel):
     remind_at: datetime | None = None
     message: str | None = None
@@ -38,6 +67,9 @@ class ReminderUpdate(BaseModel):
 
 class ReminderRead(ReminderBase):
     id: str
+    interview_id: str | None = None
+    task_id: str | None = None
+    reminder_type: str = "custom"
     sent_at: datetime | None = None
     created_at: datetime
 
@@ -69,6 +101,8 @@ class NotificationUpdate(BaseModel):
 
 class NotificationRead(NotificationBase):
     id: str
+    notification_type: str = "general"
+    read_at: datetime | None = None
     created_at: datetime
 
 

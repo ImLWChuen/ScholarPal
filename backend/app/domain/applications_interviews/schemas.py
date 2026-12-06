@@ -8,12 +8,27 @@ Non-negotiable rule 8: Backend enforces record ownership on every student endpoi
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.domain.common_validators import reject_explicit_nulls
 from app.domain.shared_enums import ApplicationStage
+
+MYT_ZONE = ZoneInfo("Asia/Kuala_Lumpur")
+
+
+def _normalize_interview_datetime(value: datetime | str | None) -> datetime | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    else:
+        parsed = value
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=MYT_ZONE)
+    return parsed.astimezone(UTC)
 
 
 # ---------------------------------------------------------------------------
@@ -33,6 +48,19 @@ class ApplicationBase(BaseModel):
 
 class ApplicationCreate(ApplicationBase):
     id: str | None = None
+    student_id: str | None = None
+
+
+class ApplicationCreateRequest(BaseModel):
+    """Request schema for creating an application (student_id derived from auth token)."""
+
+    id: str | None = None
+    scholarship_id: str
+    stage: ApplicationStage = ApplicationStage.SAVED
+    submitted_at: datetime | None = None
+    submission_reference: str | None = None
+    portal_submission_reference: str | None = None
+    notes: str | None = None
 
 
 class ApplicationUpdate(BaseModel):
@@ -51,6 +79,12 @@ class ApplicationRead(ApplicationBase):
     id: str
     created_at: datetime
     updated_at: datetime
+    scholarship_title: str | None = None
+    scholarship_provider: str | None = None
+    application_cycle: str | None = None
+    scholarship_deadline: datetime | None = None
+    official_portal_url: str | None = None
+    readiness: DocumentReadinessRead | None = None
 
 
 # Backward compatibility alias
@@ -138,6 +172,23 @@ class DocumentChecklistItemRead(DocumentChecklistItemBase):
     id: str
     uploaded_at: datetime | None = None
     created_at: datetime
+    document_name: str | None = None
+    document_description: str | None = None
+    is_mandatory: bool | None = None
+    format_instructions: str | None = None
+    scholarship_version_id: str | None = None
+    is_current_version: bool = True
+
+
+class MissingRequiredDocumentRead(BaseModel):
+    """Required document from the latest approved scholarship version missing from the checklist."""
+
+    required_document_id: str
+    name: str
+    description: str | None = None
+    is_mandatory: bool = True
+    format_instructions: str | None = None
+    scholarship_version_id: str
 
 
 class DocumentReadinessRead(BaseModel):
@@ -156,6 +207,8 @@ class ApplicationChecklistRead(BaseModel):
     application_id: str
     readiness: DocumentReadinessRead
     items: list[DocumentChecklistItemRead]
+    missing_documents: list[MissingRequiredDocumentRead] = Field(default_factory=list)
+    has_version_updates: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -166,10 +219,20 @@ class InterviewBase(BaseModel):
 
     application_id: str
     scheduled_at: datetime
+    duration_minutes: int = Field(default=60, ge=15, le=480)
     location_or_link: str | None = None
     round_name: str = "First Round"
+    format: str = "in-person"
     status: str = "scheduled"  # scheduled, completed, cancelled, rescheduled
     feedback: str | None = None
+
+    @field_validator("scheduled_at", mode="before")
+    @classmethod
+    def normalize_scheduled_at(cls, v: datetime | str) -> datetime:
+        normalized = _normalize_interview_datetime(v)
+        if normalized is None:
+            raise ValueError("scheduled_at cannot be null")
+        return normalized
 
 
 class InterviewCreate(InterviewBase):
@@ -178,19 +241,34 @@ class InterviewCreate(InterviewBase):
 
 class InterviewUpdate(BaseModel):
     scheduled_at: datetime | None = None
+    duration_minutes: int | None = Field(default=None, ge=15, le=480)
     location_or_link: str | None = None
     round_name: str | None = None
+    format: str | None = None
     status: str | None = None
     feedback: str | None = None
 
+    @field_validator("scheduled_at", mode="before")
+    @classmethod
+    def normalize_scheduled_at(cls, v: datetime | str | None) -> datetime | None:
+        return _normalize_interview_datetime(v)
+
     @model_validator(mode="after")
     def validate_non_nullable_fields(self) -> InterviewUpdate:
-        return reject_explicit_nulls(self, ("scheduled_at", "round_name", "status"))
+        return reject_explicit_nulls(
+            self, ("scheduled_at", "duration_minutes", "round_name", "format", "status")
+        )
 
 
 class InterviewRead(InterviewBase):
     id: str
     created_at: datetime
+    end_at: datetime | None = None
+    scholarship_id: str | None = None
+    scholarship_title: str | None = None
+    scholarship_provider: str | None = None
+    has_conflict: bool = False
+    conflicting_interview_ids: list[str] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -228,3 +306,6 @@ class AwardOfferRead(AwardOfferBase):
     received_at: datetime
     decided_at: datetime | None = None
     created_at: datetime
+
+
+ApplicationRead.model_rebuild()

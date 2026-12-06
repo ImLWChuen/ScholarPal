@@ -326,13 +326,17 @@ async def test_update_other_student_record_returns_404_not_403(
         f"{entity_name} fields were unexpectedly mutated after rejected requests!"
     )
 
-    # 4. Legitimate owner Student A updates own record -> 200
+    # 4. Profile updates now go through the proposal and confirmation endpoints.
     resp_a_put = await async_client.put(
         f"{base_url}/{target_record_id}", json=update_payload, headers=headers_a
     )
-    assert resp_a_put.status_code == 200, (
-        f"Owner Student A failed to update own {entity_name}: {resp_a_put.text}"
-    )
+    if entity_name == "profile":
+        assert resp_a_put.status_code == 409
+        assert resp_a_put.json()["detail"]["code"] == "profile_change_proposal_required"
+    else:
+        assert resp_a_put.status_code == 200, (
+            f"Owner Student A failed to update own {entity_name}: {resp_a_put.text}"
+        )
 
 
 @pytest.mark.parametrize(

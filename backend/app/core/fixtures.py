@@ -452,6 +452,18 @@ FIXTURE_SCHOLARSHIPS: list[dict[str, Any]] = [
         "freshness": DEMO_FRESHNESS,
         "last_verified_at": datetime.now(UTC),
     },
+    {
+        "id": "sch-demo-income-tested",
+        "source_id": "src-yayasan-khazanah",
+        "title": "[DEMO] Income-tested scholarship",
+        "provider": "ScholarPal Demo",
+        "official_portal_url": f"{DEMO_PORTAL_BASE}/income-tested",
+        "deadline": datetime(2026, 12, 31, 23, 59, 59, tzinfo=UTC),
+        "status": DEMO_STATUS,
+        "is_demo": DEMO_FLAG,
+        "freshness": DEMO_FRESHNESS,
+        "last_verified_at": datetime.now(UTC),
+    },
 ]
 
 # ---------------------------------------------------------------------------
@@ -788,6 +800,20 @@ FIXTURE_SCHOLARSHIP_VERSIONS: list[dict[str, Any]] = [
             "monthly_stipend": 3500.0,
             "bond_years": 3,
         },
+        "deadline": datetime(2026, 12, 31, 23, 59, 59, tzinfo=UTC),
+        "status": VersionStatus.APPROVED.value,
+        "approved_by": "admin-demo-tan",
+        "approved_at": datetime.now(UTC),
+        "raw_extracted_data": {"is_demo": DEMO_FLAG},
+    },
+    {
+        "id": "ver-demo-income-tested-v1",
+        "scholarship_id": "sch-demo-income-tested",
+        "application_cycle": "2026",
+        "version_number": 1,
+        "title": "[DEMO] Income-tested scholarship",
+        "description": "Demo B40 income-tested scholarship fixture for §11 example 7.",
+        "coverage_details": {"is_demo": DEMO_FLAG},
         "deadline": datetime(2026, 12, 31, 23, 59, 59, tzinfo=UTC),
         "status": VersionStatus.APPROVED.value,
         "approved_by": "admin-demo-tan",
@@ -1158,6 +1184,26 @@ FIXTURE_REQUIREMENTS: list[dict[str, Any]] = [
         "source_excerpt": (
             "Malaysian citizens committed to 3 years industrial research contribution."
         ),
+        "is_subjective": False,
+    },
+    {
+        "id": "req-demo-income-tested-income",
+        "scholarship_version_id": "ver-demo-income-tested-v1",
+        "type": "household_income",
+        "operator": "lt",
+        "value": 5860,
+        "is_mandatory": True,
+        "source_excerpt": "Gross monthly household income below RM5,860 (B40 threshold).",
+        "is_subjective": False,
+    },
+    {
+        "id": "req-demo-income-tested-cgpa",
+        "scholarship_version_id": "ver-demo-income-tested-v1",
+        "type": "academic_cgpa",
+        "operator": "gte",
+        "value": 3.50,
+        "is_mandatory": True,
+        "source_excerpt": "Minimum CGPA of 3.50.",
         "is_subjective": False,
     },
 ]

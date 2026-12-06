@@ -15,6 +15,7 @@ from app.domain.audit_notifications.models import (
 from app.domain.comparison.models import ComparisonSet
 from app.domain.eligibility_impact.models import (
     EligibilityRule,
+    ProfileChangeProposal,
     Requirement,
 )
 from app.domain.extraction_review.models import (
@@ -44,6 +45,7 @@ from app.domain.shared_enums import (
     RetrievalStatus,
     ScholarshipStatus,
     StudyLevel,
+    UnresolvedReason,
 )
 
 __all__ = [
@@ -58,6 +60,7 @@ __all__ = [
     "ScholarshipVersion",
     "Requirement",
     "EligibilityRule",
+    "ProfileChangeProposal",
     "RequiredDocument",
     "EvidenceCheck",
     "ExtractionReview",
@@ -76,6 +79,7 @@ __all__ = [
     "VersionStatus",
     "ApplicationStage",
     "RequirementOutcome",
+    "UnresolvedReason",
     "OverallEligibility",
     "EvidenceLabel",
     "StudyLevel",

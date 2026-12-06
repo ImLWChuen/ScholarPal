@@ -135,6 +135,7 @@ class Scholarship(Base):
     official_portal_url: Mapped[str] = mapped_column(String, nullable=False)
     deadline: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     status: Mapped[str] = mapped_column(String, default="open", nullable=False, index=True)
+    is_demo: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, index=True)
     # Rule 4: "fresh" or "uncertain"
     freshness: Mapped[str] = mapped_column(String, default="fresh", nullable=False, index=True)
     last_verified_at: Mapped[datetime | None] = mapped_column(
@@ -259,3 +260,13 @@ def enforce_approved_version_immutability(
                 f"Approved scholarship version '{target.id}' is immutable. "
                 "Content modifications must be published as a new version."
             )
+
+
+def published_scholarship_filter(*, include_demo: bool = False) -> tuple[Any, ...]:
+    """Return SQLAlchemy filter clauses for published scholarships."""
+    clauses: list[Any] = [
+        Scholarship.versions.any(ScholarshipVersion.status == VersionStatus.APPROVED.value),
+    ]
+    if not include_demo:
+        clauses.extend([Scholarship.is_demo.is_(False), Scholarship.status != "demo"])
+    return tuple(clauses)

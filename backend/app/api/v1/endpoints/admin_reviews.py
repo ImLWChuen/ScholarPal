@@ -5,6 +5,7 @@ Rule 3: Human administrators explicitly review and approve before public discove
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -26,6 +27,7 @@ from app.repositories.review_repository import (
 )
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 @router.get("", response_model=list[AdminReviewQueueItem])
@@ -88,7 +90,7 @@ async def decide_admin_review(
     """
     client_ip = request.client.host if request.client else None
     try:
-        return await review_repository.apply_decision(
+        result = await review_repository.apply_decision(
             db,
             version_id=version_id,
             admin_id=current_admin.id,
@@ -97,6 +99,21 @@ async def decide_admin_review(
             expected_status=payload.expected_status,
             ip_address=client_ip,
         )
+        if result.review_status == VersionStatus.APPROVED:
+            from app.services.reassessment_service import reassess_after_publish
+
+            try:
+                await reassess_after_publish(
+                    db,
+                    scholarship_id=result.scholarship_id,
+                    new_version_id=result.version_id,
+                )
+            except Exception:
+                logger.exception(
+                    "Approved version reassessment failed; scheduler repair will retry: %s",
+                    result.version_id,
+                )
+        return result
     except ReviewNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

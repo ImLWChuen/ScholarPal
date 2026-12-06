@@ -12,8 +12,13 @@ ScholarPal/
 ├── docker-compose.yml        # Multi-container stack (db, backend, scheduler, frontend)
 ├── backend/                  # FastAPI + SQLAlchemy 2.0 + Alembic + Pydantic v2
 │   ├── alembic/              # Database migration scripts & environments
+│   │   └── versions/0008_scholarship_demo_flag.py # Demo-data marker for chat listings
+│   │   └── versions/0007_profile_change_proposals.py # Proposal and reassessment indexes
 │   ├── app/
 │   │   ├── api/              # API routers, v1 endpoints, and dependencies
+│   │   │   └── v1/endpoints/
+│   │   │       ├── chat.py              # Student chat messages; no confirm/cancel route
+│   │   │       └── profile_changes.py # Profile proposal, confirm, cancel, and read API
 │   │   ├── core/             # Config (pydantic-settings), async DB engine, security & seed
 │   │   │   ├── config.py     # Environment-driven settings (DATABASE_URL assembly, flags)
 │   │   │   ├── seed.py       # Seed data entrypoint (rules, scholarships, profiles)
@@ -23,17 +28,30 @@ ScholarPal/
 │   │   │   ├── scholarship_discovery/
 │   │   │   ├── extraction_review/
 │   │   │   ├── eligibility_impact/
+│   │   │   │   ├── engine.py       # Pure, deterministic requirement evaluation
+│   │   │   │   ├── registry.py     # Profile fields and safe comparison vocabularies
+│   │   │   │   ├── schemas.py      # Evaluation, what-if, and proposal API contracts
+│   │   │   │   ├── models.py       # Requirements and durable profile proposals
+│   │   │   │   ├── whatif.py       # Non-persistent profile override application
+│   │   │   │   └── income_bands.py # Versioned DOSM reference data (not used by engine)
 │   │   │   ├── applications_interviews/
 │   │   │   └── comparison/
 │   │   ├── repositories/     # Generic async database repository patterns
 │   │   ├── services/         # Application service layer
-│   │   ├── clients/          # External AI clients (LLM extraction & Jev evidence check)
+│   │   │   ├── eligibility_service.py # Batched eligibility and what-if orchestration
+│   │   │   ├── profile_change_service.py # Proposal lifecycle and atomic confirmation
+│   │   │   └── reassessment_service.py   # Profile/version impact tasks and repair hook
+│   │   ├── clients/          # External clients
+│   │   │   └── chat_llm/     # Ollama/Gemini NLU providers, router, FakeProvider
+│   │   ├── knowledge/        # Chat prompt/examples, aliases, and response templates
+│   │   ├── services/chat/    # NLU parsing, resolver, state, renderer, and orchestrator
 │   │   └── jobs/             # Scheduled background jobs & runner daemon
 │   │       ├── runner.py     # Scheduler container loop with healthcheck heartbeat
 │   │       └── scheduler.py  # Freshness audits & crawler synchronization
 │   ├── Dockerfile            # Multi-layer backend container with healthcheck
 │   ├── entrypoint.sh         # Migration runner, seed entrypoint, and Uvicorn startup
 │   ├── tests/                # Pytest async test suite
+│   │   └── fixtures/nlu_cases.yaml # 30 labeled Phase 3 chat examples
 │   ├── alembic.ini           # Alembic configuration
 │   └── pyproject.toml        # Backend dependencies, ruff, and pytest configurations
 │

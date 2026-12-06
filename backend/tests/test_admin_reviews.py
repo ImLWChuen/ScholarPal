@@ -374,20 +374,22 @@ async def test_phase7_completion_check_approve_defer_publish_and_audit_trail(
         assert published_after_v2[1].deadline == v2_deadline.replace(tzinfo=None)
         assert published_after_v2[0].deadline == v2_deadline.replace(tzinfo=None)
 
-    # Audit history identifies both decisions on v2
+    # Audit history identifies both decisions and the successful reassessment on v2.
     v2_detail = await async_client.get(
         f"/api/v1/admin/reviews/{v2_id}",
         headers=admin1_headers,
     )
     assert v2_detail.status_code == 200
     history = v2_detail.json()["audit_history"]
-    assert len(history) == 2
+    assert len(history) == 3
     assert history[0]["action"] == "review_defer"
     assert history[0]["actor_id"] == "usr-admin-1"
     assert history[0]["changes"]["notes"] == "Waiting for sponsor confirmation notice."
     assert history[1]["action"] == "review_approve"
     assert history[1]["actor_id"] == "usr-admin-2"
     assert history[1]["changes"]["notes"] == "Confirmed extended deadline on portal."
+    assert history[2]["action"] == "version_reassessed"
+    assert history[2]["entity_id"] == v2_id
 
 
 @pytest.mark.asyncio
