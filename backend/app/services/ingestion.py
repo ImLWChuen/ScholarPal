@@ -18,7 +18,11 @@ from app.domain.scholarship_discovery.models import (
     Retrieval,
     ScholarshipVersion,
 )
-from app.domain.scholarship_discovery.schemas import RetrievalIngestRequest, RetrievalStatus
+from app.domain.scholarship_discovery.schemas import (
+    RetrievalIngestRequest,
+    RetrievalSourceSummary,
+    RetrievalStatus,
+)
 from app.repositories.retrieval_repository import (
     RetrievalRepository,
     retrieval_repository,
@@ -327,6 +331,12 @@ class IngestionService(BaseService[RetrievalRepository]):
             skip=skip,
             limit=limit,
         )
+
+    async def list_retrieval_source_summaries(
+        self,
+        db: AsyncSession,
+    ) -> list[RetrievalSourceSummary]:
+        return await self.repository.list_source_retrieval_summaries(db)
 
     @staticmethod
     def _build_attachment_warning_clarification(

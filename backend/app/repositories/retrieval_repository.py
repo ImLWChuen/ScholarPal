@@ -4,7 +4,7 @@ import uuid
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import case, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,6 +16,7 @@ from app.domain.scholarship_discovery.models import (
     Source,
     VersionStatus,
 )
+from app.domain.scholarship_discovery.schemas import RetrievalSourceSummary
 from app.domain.shared_enums import FreshnessStatus, RetrievalStatus
 from app.repositories.base import BaseRepository, with_row_lock
 
@@ -108,6 +109,56 @@ class RetrievalRepository(BaseRepository[Retrieval]):
         )
         result = await db.execute(stmt)
         return list(result.scalars().all())
+
+    async def list_source_retrieval_summaries(
+        self,
+        db: AsyncSession,
+    ) -> list[RetrievalSourceSummary]:
+        """Return per-source retrieval totals and latest crawl timestamp for admin grouping."""
+        stmt = (
+            select(
+                Source.id,
+                Source.name,
+                Source.base_url,
+                Source.is_active,
+                func.count(Retrieval.id).label("total_retrievals"),
+                func.coalesce(
+                    func.sum(case((Retrieval.status == RetrievalStatus.SUCCESS.value, 1), else_=0)),
+                    0,
+                ).label("success_count"),
+                func.coalesce(
+                    func.sum(case((Retrieval.status == RetrievalStatus.FAILED.value, 1), else_=0)),
+                    0,
+                ).label("failed_count"),
+                func.max(Retrieval.retrieved_at).label("latest_retrieved_at"),
+            )
+            .outerjoin(Retrieval, Retrieval.source_id == Source.id)
+            .group_by(Source.id, Source.name, Source.base_url, Source.is_active)
+        )
+        rows = (await db.execute(stmt)).all()
+        summaries = [
+            RetrievalSourceSummary(
+                source_id=row.id,
+                source_name=row.name,
+                base_url=row.base_url,
+                is_active=bool(row.is_active),
+                total_retrievals=int(row.total_retrievals or 0),
+                success_count=int(row.success_count or 0),
+                failed_count=int(row.failed_count or 0),
+                latest_retrieved_at=row.latest_retrieved_at,
+            )
+            for row in rows
+        ]
+        summaries.sort(
+            key=lambda item: (
+                0 if item.total_retrievals > 0 else 1,
+                -_to_utc(item.latest_retrieved_at).timestamp()
+                if item.latest_retrieved_at is not None
+                else 0.0,
+                item.source_name.casefold(),
+            )
+        )
+        return summaries
 
     async def try_acquire_claim(
         self,
