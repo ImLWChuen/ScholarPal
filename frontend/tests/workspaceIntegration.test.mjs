@@ -24,6 +24,32 @@ after(async () => {
 });
 
 describe("Frontend API Integration Suite (Shared apiClient, Auth Refresh, and Domain Endpoints)", () => {
+  it("sends draft corrections and re-verification to the selected version and reads its evidence", async () => {
+    const api = await viteServer.ssrLoadModule("/src/api/adminReviews.ts");
+    const originalFetch = globalThis.fetch;
+    const requests = [];
+    const detail = {
+      version_id: "draft/7", review_status: "draft",
+      requirement_verifications: [{requirement_id: "age", jev_label: "supported"}],
+    };
+    globalThis.fetch = async (url, options) => {
+      requests.push([String(url), options.method, options.body]);
+      return Response.json(detail);
+    };
+    try {
+      const payload = {title: "Revised award", expected_status: "draft"};
+      assert.deepEqual(await api.updateAdminReviewDraft(detail.version_id, payload), detail);
+      assert.deepEqual(await api.reverifyAdminReview(detail.version_id), detail);
+      assert.deepEqual(requests, [
+        ["/api/v1/admin/reviews/draft%2F7", "PATCH", JSON.stringify(payload)],
+        ["/api/v1/admin/reviews/draft%2F7/reverify", "POST", undefined],
+      ]);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+
   it("attaches Bearer token, refreshes automatically on 401, and retries request", async () => {
     const clientMod = await viteServer.ssrLoadModule("/src/api/client.ts");
     const appsMod = await viteServer.ssrLoadModule("/src/api/applications.ts");
