@@ -360,8 +360,9 @@ export const ProfilePage: React.FC = () => {
   const [selectedQualificationLevel, setSelectedQualificationLevel] =
     useState<QualificationLevel>("Degree");
 
-  const [newSubject, setNewSubject] = useState("");
-  const [newGrade, setNewGrade] = useState("A");
+  const [qualSubjectInputs, setQualSubjectInputs] = useState<
+    Record<string, { subject: string; grade: string }>
+  >({});
   const [validationError, setValidationError] = useState<string | null>(null);
   const [apiError, setApiError] = useState<ParsedApiError | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -515,10 +516,62 @@ export const ProfilePage: React.FC = () => {
       program: "",
       gradeOrCgpa: "",
       period: "",
+      subjects: [],
     };
     setExtrasDraft((prev) => ({
       ...prev,
       academicQualifications: [...prev.academicQualifications, item],
+    }));
+  };
+
+  const handleAddSubjectToQual = (qualId: string) => {
+    setValidationError(null);
+    const current = qualSubjectInputs[qualId] ?? { subject: "", grade: "A" };
+    const trimmed = current.subject.trim();
+    if (!trimmed) return;
+
+    const validatedGrade = validateGradeInput(current.grade || "A");
+    if (validatedGrade === null) {
+      setValidationError(
+        `Invalid grade "${current.grade}". Use a valid letter grade (A+, A, A-, B+, etc.) or numeric score (0-100).`
+      );
+      return;
+    }
+
+    setExtrasDraft((prev) => ({
+      ...prev,
+      academicQualifications: prev.academicQualifications.map((q) => {
+        if (q.id !== qualId) return q;
+        const existingIdx = q.subjects.findIndex(
+          (s) => s.subject.toLowerCase() === trimmed.toLowerCase()
+        );
+        const nextSubjects = [...q.subjects];
+        if (existingIdx >= 0) {
+          nextSubjects[existingIdx] = {
+            subject: nextSubjects[existingIdx].subject,
+            grade: String(validatedGrade),
+          };
+        } else {
+          nextSubjects.push({ subject: trimmed, grade: String(validatedGrade) });
+        }
+        return { ...q, subjects: nextSubjects };
+      }),
+    }));
+
+    setQualSubjectInputs((prev) => ({
+      ...prev,
+      [qualId]: { subject: "", grade: "A" },
+    }));
+  };
+
+  const handleRemoveSubjectFromQual = (qualId: string, subjectName: string) => {
+    setExtrasDraft((prev) => ({
+      ...prev,
+      academicQualifications: prev.academicQualifications.map((q) =>
+        q.id === qualId
+          ? { ...q, subjects: q.subjects.filter((s) => s.subject !== subjectName) }
+          : q
+      ),
     }));
   };
 
@@ -540,41 +593,6 @@ export const ProfilePage: React.FC = () => {
       ...prev,
       academicQualifications: prev.academicQualifications.filter((q) => q.id !== id),
     }));
-  };
-
-  const handleRemoveSubject = (index: number) => {
-    setDraft((prev) => ({
-      ...prev,
-      academicResults: prev.academicResults.filter((_, i) => i !== index),
-    }));
-  };
-
-  const handleAddSubject = () => {
-    setValidationError(null);
-    const trimmed = newSubject.trim();
-    if (!trimmed) return;
-
-    const validatedGrade = validateGradeInput(newGrade);
-    if (validatedGrade === null) {
-      setValidationError(
-        `Invalid grade "${newGrade}". Use a valid letter grade (A+, A, A-, B+, etc.) or numeric score (0-100).`
-      );
-      return;
-    }
-
-    setDraft((prev) => {
-      const existingIdx = prev.academicResults.findIndex(
-        ([subj]) => subj.toLowerCase() === trimmed.toLowerCase()
-      );
-      const next = [...prev.academicResults];
-      if (existingIdx >= 0) {
-        next[existingIdx] = [next[existingIdx][0], String(validatedGrade)];
-      } else {
-        next.push([trimmed, String(validatedGrade)]);
-      }
-      return { ...prev, academicResults: next };
-    });
-    setNewSubject("");
   };
 
   const emailChanged =
@@ -631,13 +649,17 @@ export const ProfilePage: React.FC = () => {
     const resultsObj: Record<string, string | number> = {};
     for (const [subj, rawGrade] of draft.academicResults) {
       const validated = validateGradeInput(rawGrade);
-      if (validated === null) {
-        setValidationError(
-          `Invalid grade "${rawGrade}" for subject "${subj}". Must be a recognized letter grade or 0-100.`
-        );
-        return null;
+      if (validated !== null) {
+        resultsObj[subj] = validated;
       }
-      resultsObj[subj] = validated;
+    }
+    for (const q of extrasDraft.academicQualifications) {
+      for (const s of q.subjects) {
+        const validated = validateGradeInput(s.grade);
+        if (validated !== null) {
+          resultsObj[`${q.level}: ${s.subject}`] = validated;
+        }
+      }
     }
 
     const trimmedNationality = draft.nationality.trim() || null;
@@ -836,7 +858,6 @@ export const ProfilePage: React.FC = () => {
   const activeQualifications = showEditMode
     ? extrasDraft.academicQualifications
     : extras.academicQualifications;
-  const academicEntries = extractAcademicEntries(profile?.academic_results);
 
   const isBusy =
     createProfileMutation.isPending ||
@@ -1733,17 +1754,6 @@ export const ProfilePage: React.FC = () => {
                 <div className="lg-qual-section-head">
                   <div className="lg-qual-level-title">
                     <span>{qual.level}</span>
-                    <span
-                      className={`lg-qual-status-pill ${
-                        qual.status === "Ongoing"
-                          ? "is-ongoing"
-                          : qual.status === "Completed"
-                            ? "is-completed"
-                            : ""
-                      }`}
-                    >
-                      {qual.status}
-                    </span>
                   </div>
 
                   {showEditMode && (
@@ -1849,87 +1859,91 @@ export const ProfilePage: React.FC = () => {
                     )}
                   </div>
                 </div>
+
+                {/* Optional Exam & Subject Grades inside each qualification section */}
+                {(showEditMode || qual.subjects.length > 0) && (
+                  <div className="lg-about-grades-block" style={{ paddingTop: "0.75rem" }}>
+                    <span className="lg-about-label">
+                      Exam &amp; Subject Grades (Optional)
+                    </span>
+
+                    {qual.subjects.length > 0 && (
+                      <div className="lg-grade-pills">
+                        {qual.subjects.map((s) => (
+                          <span key={s.subject} className="lg-grade-pill">
+                            <span>{s.subject}</span>
+                            <strong>{s.grade}</strong>
+                            {showEditMode && (
+                              <button
+                                type="button"
+                                className="lg-grade-remove-btn"
+                                onClick={() =>
+                                  handleRemoveSubjectFromQual(qual.id, s.subject)
+                                }
+                                aria-label={`Remove ${s.subject}`}
+                              >
+                                <X size={13} aria-hidden="true" />
+                              </button>
+                            )}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    {showEditMode && (
+                      <div className="lg-grade-add-row">
+                        <input
+                          className="lg-about-input"
+                          value={qualSubjectInputs[qual.id]?.subject ?? ""}
+                          onChange={(e) =>
+                            setQualSubjectInputs((prev) => ({
+                              ...prev,
+                              [qual.id]: {
+                                subject: e.target.value,
+                                grade: prev[qual.id]?.grade ?? "A",
+                              },
+                            }))
+                          }
+                          placeholder="Subject (e.g. Mathematics, MUET)"
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              handleAddSubjectToQual(qual.id);
+                            }
+                          }}
+                        />
+                        <input
+                          className="lg-about-input"
+                          value={qualSubjectInputs[qual.id]?.grade ?? "A"}
+                          onChange={(e) =>
+                            setQualSubjectInputs((prev) => ({
+                              ...prev,
+                              [qual.id]: {
+                                subject: prev[qual.id]?.subject ?? "",
+                                grade: e.target.value,
+                              },
+                            }))
+                          }
+                          placeholder="A+ / 92"
+                          aria-label="Grade or score"
+                        />
+                        <button
+                          type="button"
+                          className="lg-btn-secondary-glass"
+                          style={{ height: 38, minWidth: 84, padding: "0 0.85rem" }}
+                          onClick={() => handleAddSubjectToQual(qual.id)}
+                        >
+                          <Plus size={15} aria-hidden="true" />
+                          <span>Add</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             ))}
           </div>
         )}
-
-        {/* Subject & Exam Grades (SPM / STPM / A-Level / MUET) */}
-        <div className="lg-about-grades-block">
-          <span className="lg-about-label">
-            Exam &amp; Subject Grades (SPM / STPM / A-Level / MUET)
-          </span>
-
-          {showEditMode ? (
-            <>
-              <div className="lg-grade-pills">
-                {draft.academicResults.map(([subj, grade], idx) => (
-                  <span key={subj} className="lg-grade-pill">
-                    <span>{subj}</span>
-                    <strong>{grade}</strong>
-                    <button
-                      type="button"
-                      className="lg-grade-remove-btn"
-                      onClick={() => handleRemoveSubject(idx)}
-                      aria-label={`Remove ${subj}`}
-                    >
-                      <X size={13} aria-hidden="true" />
-                    </button>
-                  </span>
-                ))}
-                {draft.academicResults.length === 0 && (
-                  <span className="lg-about-value is-muted" style={{ fontSize: "0.82rem" }}>
-                    Add key subjects (e.g. SPM Mathematics, MUET) for subject-specific eligibility rules.
-                  </span>
-                )}
-              </div>
-
-              <div className="lg-grade-add-row">
-                <input
-                  className="lg-about-input"
-                  value={newSubject}
-                  onChange={(e) => setNewSubject(e.target.value)}
-                  placeholder="Subject (e.g. SPM Mathematics)"
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      handleAddSubject();
-                    }
-                  }}
-                />
-                <input
-                  className="lg-about-input"
-                  value={newGrade}
-                  onChange={(e) => setNewGrade(e.target.value)}
-                  placeholder="A+ / 92"
-                  aria-label="Grade or score"
-                />
-                <button
-                  type="button"
-                  className="lg-btn-secondary-glass"
-                  style={{ height: 38, minWidth: 84, padding: "0 0.85rem" }}
-                  onClick={handleAddSubject}
-                >
-                  <Plus size={15} aria-hidden="true" />
-                  <span>Add</span>
-                </button>
-              </div>
-            </>
-          ) : academicEntries.length > 0 ? (
-            <div className="lg-grade-pills">
-              {academicEntries.map(([subj, grade]) => (
-                <span key={subj} className="lg-grade-pill">
-                  <span>{subj}</span>
-                  <strong>{grade}</strong>
-                </span>
-              ))}
-            </div>
-          ) : (
-            <span className="lg-about-value is-muted" style={{ fontSize: "0.86rem" }}>
-              No subject grades recorded yet
-            </span>
-          )}
-        </div>
       </section>
     </form>
   );

@@ -22,6 +22,11 @@ export const QUALIFICATION_LEVELS: QualificationLevel[] = [
   "PhD",
 ];
 
+export interface AcademicSubjectGrade {
+  subject: string;
+  grade: string;
+}
+
 export interface AcademicQualificationItem {
   id: string;
   level: QualificationLevel;
@@ -30,6 +35,7 @@ export interface AcademicQualificationItem {
   program: string;
   gradeOrCgpa: string;
   period: string;
+  subjects: AcademicSubjectGrade[];
 }
 
 export interface LeadershipHighlightItem {
@@ -142,13 +148,27 @@ export function loadSupplementaryProfile(userId?: string | null): SupplementaryP
         formattedDetails: String(rec.formattedDetails ?? rec.category ?? ""),
       };
     });
+    const rawQuals = Array.isArray(parsed.academicQualifications)
+      ? parsed.academicQualifications
+      : [];
+    const normalizedQuals: AcademicQualificationItem[] = rawQuals.map((q: unknown) => {
+      const rec = (q && typeof q === "object" ? q : {}) as Record<string, unknown>;
+      return {
+        id: String(rec.id || `qual-${Date.now()}`),
+        level: (rec.level as QualificationLevel) || "Degree",
+        status: (rec.status as QualificationStatus) || "Ongoing",
+        institution: String(rec.institution ?? ""),
+        program: String(rec.program ?? ""),
+        gradeOrCgpa: String(rec.gradeOrCgpa ?? ""),
+        period: String(rec.period ?? ""),
+        subjects: Array.isArray(rec.subjects) ? (rec.subjects as AcademicSubjectGrade[]) : [],
+      };
+    });
     return {
       ...DEFAULT_SUPPLEMENTARY_PROFILE,
       ...parsed,
       leadershipItems: normalizedLead,
-      academicQualifications: Array.isArray(parsed.academicQualifications)
-        ? parsed.academicQualifications
-        : [],
+      academicQualifications: normalizedQuals,
     };
   } catch {
     return { ...DEFAULT_SUPPLEMENTARY_PROFILE };
