@@ -1,55 +1,11 @@
 /**
  * Auto-resolves official institution logos using:
- *  1. Live Wikipedia REST summary + MediaWiki search/pageimages API (official university crests/logos)
- *  2. Curated Malaysian & international university domain map -> DuckDuckGo high-res icon fallback
- *  3. LocalStorage caching (v2) + graceful monogram crest fallback
+ *  1. English & Malay Wikipedia REST summary / search APIs (official university & college crests)
+ *  2. Wikimedia Commons file search for school / college logos & crests
+ *  3. LocalStorage caching (v3) + clean monogram crest fallback
  */
 
-const KNOWN_INSTITUTION_DOMAINS: [RegExp, string][] = [
-  [/universiti sains malaysia|\busm\b/i, "usm.my"],
-  [/universiti malaya|\buniversity of malaya\b|\bum\b/i, "um.edu.my"],
-  [/universiti teknologi malaysia|\butm\b/i, "utm.my"],
-  [/universiti putra malaysia|\bupm\b/i, "upm.edu.my"],
-  [/universiti kebangsaan malaysia|\bukm\b/i, "ukm.my"],
-  [/universiti teknologi mara|\buitm\b/i, "uitm.edu.my"],
-  [/international islamic university malaysia|\biium\b|\buiam\b/i, "iium.edu.my"],
-  [/universiti utara malaysia|\buum\b/i, "uum.edu.my"],
-  [/universiti malaysia sarawak|\bunimas\b/i, "unimas.my"],
-  [/universiti malaysia sabah|\bums\b/i, "ums.edu.my"],
-  [/universiti pendidikan sultan idris|\bupsi\b/i, "upsi.edu.my"],
-  [/universiti malaysia pahang|\bump\b|\bumpsa\b/i, "umpsa.edu.my"],
-  [/universiti malaysia perlis|\bunimap\b/i, "unimap.edu.my"],
-  [/universiti tun hussein onn|\buthm\b/i, "uthm.edu.my"],
-  [/universiti teknikal malaysia melaka|\butem\b/i, "utem.edu.my"],
-  [/multimedia university|\bmmu\b/i, "mmu.edu.my"],
-  [/universiti tunku abdul rahman|\butar\b/i, "utar.edu.my"],
-  [/tunku abdul rahman university of management|\btar umt\b|\btarc\b/i, "tarc.edu.my"],
-  [/universiti teknologi petronas|\butp\b/i, "utp.edu.my"],
-  [/universiti tenaga nasional|\buniten\b/i, "uniten.edu.my"],
-  [/taylor'?s university|\btaylor'?s college\b/i, "taylors.edu.my"],
-  [/sunway university|\bsunway college\b/i, "sunway.edu.my"],
-  [/monash university malaysia|\bmonash\b/i, "monash.edu.my"],
-  [/university of nottingham malaysia|\bnottingham\b/i, "nottingham.edu.my"],
-  [/asia pacific university|\bapu\b/i, "apu.edu.my"],
-  [/inti international|\binti\b/i, "newinti.edu.my"],
-  [/heriot-?watt/i, "hw.ac.uk"],
-  [/kolej matrikulasi kedah|\bkmk\b/i, "kmk.matrik.edu.my"],
-  [/kolej matrikulasi pulau pinang|\bkmpp\b/i, "kmpp.matrik.edu.my"],
-  [/kolej matrikulasi perak|\bkmpk\b/i, "kmpk.matrik.edu.my"],
-  [/kolej matrikulasi negeri sembilan|\bkmns\b/i, "kmns.matrik.edu.my"],
-  [/national university of singapore|\bnus\b/i, "nus.edu.sg"],
-  [/nanyang technological university|\bntu\b/i, "ntu.edu.sg"],
-  [/oxford/i, "ox.ac.uk"],
-  [/cambridge/i, "cam.ac.uk"],
-  [/imperial college/i, "imperial.ac.uk"],
-  [/stanford/i, "stanford.edu"],
-  [/massachusetts institute of technology|\bmit\b/i, "mit.edu"],
-  [/harvard/i, "harvard.edu"],
-  [/university of melbourne/i, "unimelb.edu.au"],
-  [/australian national university|\banu\b/i, "anu.edu.au"],
-];
-
-const CACHE_KEY = "sp_inst_logo_cache_v2";
+const CACHE_KEY = "sp_inst_logo_cache_v3";
 
 function readCache(): Record<string, string[]> {
   if (typeof window === "undefined") return {};
@@ -72,15 +28,6 @@ function writeCache(key: string, urls: string[]): void {
   }
 }
 
-export function getKnownInstitutionDomain(name: string): string | null {
-  const trimmed = name.trim();
-  if (!trimmed) return null;
-  for (const [re, domain] of KNOWN_INSTITUTION_DOMAINS) {
-    if (re.test(trimmed)) return domain;
-  }
-  return null;
-}
-
 export function getInstitutionInitials(name: string): string {
   const words = name
     .trim()
@@ -95,20 +42,28 @@ export function getInstitutionInitials(name: string): string {
     .toUpperCase();
 }
 
-function toTitleCaseQuery(name: string): string {
-  return name
-    .trim()
-    .split(/\s+/)
-    .map((w) =>
-      w.length >= 3 && w === w.toUpperCase() ? w[0] + w.slice(1).toLowerCase() : w
-    )
+const KEEP_UPPER = new Set(["SMK", "SMA", "SJK", "SMJK", "MRSM", "USM", "UM", "UTM", "UPM", "UKM", "UITM", "IIUM", "MMU", "UTAR", "UTP"]);
+
+function cleanQueryName(name: string): string {
+  const words = name.trim().split(/\s+/);
+  // Drop duplicate trailing word (e.g. "Kolej Matrikulasi Kedah Kedah")
+  if (words.length >= 2 && words[words.length - 1].toLowerCase() === words[words.length - 2].toLowerCase()) {
+    words.pop();
+  }
+  return words
+    .map((w) => {
+      const upper = w.toUpperCase();
+      if (KEEP_UPPER.has(upper)) return upper;
+      if (w.length >= 3 && w === upper) return w[0] + w.slice(1).toLowerCase();
+      return w;
+    })
     .join(" ");
 }
 
-async function fetchWikipediaSummaryImage(title: string): Promise<string | null> {
+async function fetchWikipediaSummaryImage(lang: "en" | "ms", title: string): Promise<string | null> {
   try {
     const slug = encodeURIComponent(title.replace(/\s+/g, "_"));
-    const res = await fetch(`https://en.wikipedia.org/api/rest_v1/page/summary/${slug}`, {
+    const res = await fetch(`https://${lang}.wikipedia.org/api/rest_v1/page/summary/${slug}`, {
       headers: { Accept: "application/json" },
     });
     if (!res.ok) return null;
@@ -122,10 +77,10 @@ async function fetchWikipediaSummaryImage(title: string): Promise<string | null>
   }
 }
 
-async function searchWikipediaLogoImage(query: string): Promise<string | null> {
+async function searchWikipediaImage(lang: "en" | "ms", query: string): Promise<string | null> {
   try {
     const url =
-      `https://en.wikipedia.org/w/api.php?action=query&generator=search` +
+      `https://${lang}.wikipedia.org/w/api.php?action=query&generator=search` +
       `&gsrsearch=${encodeURIComponent(query)}&gsrlimit=1&prop=pageimages` +
       `&pithumbsize=200&format=json&origin=*`;
     const res = await fetch(url);
@@ -140,32 +95,56 @@ async function searchWikipediaLogoImage(query: string): Promise<string | null> {
   }
 }
 
+async function searchCommonsLogo(query: string): Promise<string | null> {
+  try {
+    const searchTerm = `${query} logo OR crest OR lencana`;
+    const url =
+      `https://commons.wikimedia.org/w/api.php?action=query&generator=search` +
+      `&gsrnamespace=6&gsrsearch=${encodeURIComponent(searchTerm)}&gsrlimit=1` +
+      `&prop=imageinfo&iiprop=url&iiurlwidth=180&format=json&origin=*`;
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      query?: { pages?: Record<string, { imageinfo?: { thumburl?: string; url?: string }[] }> };
+    };
+    const pages = data.query?.pages ? Object.values(data.query.pages) : [];
+    const info = pages[0]?.imageinfo?.[0];
+    return info?.thumburl || info?.url || null;
+  } catch {
+    return null;
+  }
+}
+
 export async function resolveInstitutionLogoUrls(name: string): Promise<string[]> {
   const trimmed = name.trim();
   if (!trimmed || trimmed.length < 3) return [];
 
-  const cacheKey = trimmed.toLowerCase();
+  const normalized = cleanQueryName(trimmed);
+  const cacheKey = normalized.toLowerCase();
   const cached = readCache()[cacheKey];
   if (cached) return cached;
 
   const candidates: string[] = [];
-  const normalizedTitle = toTitleCaseQuery(trimmed);
 
-  // 1. Live Wikipedia summary & search lookup (returns official crest/logo)
-  const directWiki = await fetchWikipediaSummaryImage(normalizedTitle);
-  if (directWiki) {
-    candidates.push(directWiki);
-  } else {
-    const searchedWiki = await searchWikipediaLogoImage(normalizedTitle);
-    if (searchedWiki) {
-      candidates.push(searchedWiki);
-    }
-  }
+  // 1. Check Wikimedia Commons for explicit logo/crest/lencana files first
+  const commonsLogo = await searchCommonsLogo(normalized);
+  if (commonsLogo) candidates.push(commonsLogo);
 
-  // 2. DuckDuckGo favicon fallback only for known domains (no generic blue globe)
-  const domain = getKnownInstitutionDomain(trimmed);
-  if (domain) {
-    candidates.push(`https://icons.duckduckgo.com/ip3/${domain}.ico`);
+  // 2. Check English & Malay Wikipedia summaries & search
+  const [enDirect, msDirect] = await Promise.all([
+    fetchWikipediaSummaryImage("en", normalized),
+    fetchWikipediaSummaryImage("ms", normalized),
+  ]);
+  if (enDirect) candidates.push(enDirect);
+  if (msDirect) candidates.push(msDirect);
+
+  if (candidates.length === 0) {
+    const [enSearch, msSearch] = await Promise.all([
+      searchWikipediaImage("en", normalized),
+      searchWikipediaImage("ms", normalized),
+    ]);
+    if (enSearch) candidates.push(enSearch);
+    if (msSearch) candidates.push(msSearch);
   }
 
   const unique = Array.from(new Set(candidates));
