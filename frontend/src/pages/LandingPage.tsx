@@ -16,7 +16,11 @@ export function LandingPage() {
       <div className="landing-shell">
         <header className="landing-header">
           <Link className="landing-brand" to="/" aria-label="ScholarPal home">
-            <img src="/logo-long.svg" alt="ScholarPal" className="landing-brand-logo" />
+            <img
+              src="/images/ScholarPal_Logo-02.svg"
+              alt="ScholarPal"
+              className="landing-brand-logo"
+            />
           </Link>
           <nav className="landing-nav" aria-label="Public navigation">
             {user ? (

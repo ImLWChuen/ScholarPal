@@ -42,9 +42,9 @@
 }
 
 .landing-brand-logo {
+  display: block;
   height: 36px;
   width: auto;
-  display: block;
 }
 
 .landing-nav {
