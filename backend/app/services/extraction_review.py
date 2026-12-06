@@ -16,7 +16,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.clients.llm.client import LLMClient
 from app.domain.eligibility_impact.models import Requirement
 from app.domain.extraction_review.models import ExtractionReview, RequiredDocument
-from app.domain.extraction_review.schemas import StructuredScholarshipExtraction
+from app.domain.extraction_review.schemas import (
+    EvidenceVerificationHandoff,
+    StructuredScholarshipExtraction,
+)
 from app.domain.scholarship_discovery.models import Retrieval, ScholarshipVersion
 from app.domain.scholarship_discovery.schemas import RetrievalStatus
 from app.repositories.base import supports_row_locks
@@ -291,6 +294,31 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
         except Exception:
             await db.rollback()
             raise
+
+    def build_evidence_handoffs(
+        self,
+        result: ExtractionPipelineResult,
+        *,
+        programme_scope: str | None = None,
+    ) -> list[EvidenceVerificationHandoff]:
+        """Package persisted requirement IDs and retrieval references for Module 3 verification."""
+        if result.version is None:
+            return []
+        scope = programme_scope or result.extracted.title
+        return [
+            EvidenceVerificationHandoff(
+                retrieval_id=result.retrieval_id,
+                scholarship_version_id=result.version.id,
+                requirement_id=persisted_req.id,
+                programme_scope=scope,
+                requirement=extracted_req,
+            )
+            for persisted_req, extracted_req in zip(
+                result.requirements,
+                result.extracted.requirements,
+                strict=True,
+            )
+        ]
 
 
 extraction_review_service = ExtractionReviewService()

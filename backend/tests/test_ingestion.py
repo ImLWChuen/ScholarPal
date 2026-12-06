@@ -1015,3 +1015,58 @@ async def test_pr22_failed_idempotent_replay_and_provenance_recovery(async_db):
         )
         await db.refresh(sch)
         assert sch.freshness == FreshnessStatus.UNCERTAIN.value
+
+
+@pytest.mark.asyncio
+async def test_jpa_unreadable_pdf_attachment_flags_version_clarification(async_db):
+    async with async_db() as db:
+        db.add(
+            Source(
+                id="src-jpa-penajaan",
+                name="JPA Penajaan (eSila)",
+                base_url="https://penajaan.jpa.gov.my",
+                config={
+                    "spider_name": "jpa",
+                    "listing_url": "https://penajaan.jpa.gov.my",
+                },
+                schedule="0 3 * * *",
+                is_active=True,
+            )
+        )
+        await db.commit()
+
+        jpa_url = (
+            "https://penajaan.jpa.gov.my/info-penajaan/latihan-sebelum-perkhidmatan/"
+            "program-pelajar/program-penajaan-nasional-ppn.html"
+        )
+        pdf_url = "https://penajaan.jpa.gov.my/images/PDF/scan-ppn.pdf"
+        snapshot = (
+            "# Program Penajaan Nasional (PPN)\n\n"
+            "2027 intake open for Malaysian SPM leavers.\n"
+            "Minimum 9A+ in SPM."
+        )
+        ret, res = await ingestion_service.ingest_and_process_retrieval(
+            db,
+            RetrievalIngestRequest(
+                source_id="src-jpa-penajaan",
+                url=jpa_url,
+                status=RetrievalStatus.SUCCESS,
+                http_status_code=200,
+                cleaned_snapshot=snapshot,
+                title="Program Penajaan Nasional (PPN)",
+                programme_key="program-penajaan-nasional-ppn",
+                attachment_urls=[pdf_url],
+                attachment_warnings=[f"Unreadable PDF ({pdf_url}): scanned or image-only PDF"],
+            ),
+        )
+        assert ret.status == RetrievalStatus.SUCCESS.value
+        assert res is not None
+        assert len(res.created_versions) == 1
+        version = res.created_versions[0]
+        assert version.application_cycle == "2027"
+        assert len(res.clarifications) == 1
+        pdf_review = res.clarifications[0]
+        assert pdf_review.review_status == "needs_clarification"
+        assert pdf_review.extracted_data["clarification_reason"] == "unreadable_pdf_attachment"
+        assert pdf_review.extracted_data["scholarship_version_id"] == version.id
+        assert pdf_review.extracted_data["attachment_urls"] == [pdf_url]

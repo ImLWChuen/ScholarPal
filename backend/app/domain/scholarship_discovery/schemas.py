@@ -77,6 +77,8 @@ class RetrievalIngestRequest(RetrievalBase):
     title: str | None = None
     programme_key: str | None = None
     application_cycle: str | None = None
+    attachment_urls: list[str] = Field(default_factory=list)
+    attachment_warnings: list[str] = Field(default_factory=list)
 
 
 class RetrievalRead(RetrievalBase):
