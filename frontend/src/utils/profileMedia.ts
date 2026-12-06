@@ -93,6 +93,7 @@ export interface SupplementaryProfileData {
   avatarDataUrl: string | null;
   displayNameOverride: string;
   emailOverride: string;
+  phoneCountryCode: string;
   phone: string;
   secondaryEmail: string;
   dateOfBirth: string;
@@ -111,6 +112,7 @@ export const DEFAULT_SUPPLEMENTARY_PROFILE: SupplementaryProfileData = {
   avatarDataUrl: null,
   displayNameOverride: "",
   emailOverride: "",
+  phoneCountryCode: "+60",
   phone: "",
   secondaryEmail: "",
   dateOfBirth: "",

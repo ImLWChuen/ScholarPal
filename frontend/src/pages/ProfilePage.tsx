@@ -88,6 +88,120 @@ const MALAYSIAN_STATES = [
   "W.P. Putrajaya",
 ];
 
+const STATE_OPTIONS_BY_COUNTRY: Record<string, string[]> = {
+  Malaysian: MALAYSIAN_STATES,
+  Singaporean: [
+    "",
+    "Central Region",
+    "East Region",
+    "North Region",
+    "North-East Region",
+    "West Region",
+  ],
+  Indonesian: [
+    "",
+    "DKI Jakarta",
+    "Jawa Barat",
+    "Jawa Tengah",
+    "Jawa Timur",
+    "DI Yogyakarta",
+    "Bali",
+    "Sumatera Utara",
+    "Other Province",
+  ],
+  Bruneian: ["", "Brunei-Muara", "Belait", "Tutong", "Temburong"],
+  British: ["", "England", "Scotland", "Wales", "Northern Ireland"],
+  Australian: [
+    "",
+    "New South Wales",
+    "Victoria",
+    "Queensland",
+    "Western Australia",
+    "South Australia",
+    "ACT / Tasmania / NT",
+  ],
+  American: [
+    "",
+    "California",
+    "New York",
+    "Texas",
+    "Massachusetts",
+    "Illinois",
+    "Other US State",
+  ],
+};
+
+function getStateOptionsForSelection(nationality: string, citizenship: string): string[] {
+  if (
+    nationality === "Malaysian" ||
+    citizenship === "Malaysian Citizen" ||
+    citizenship === "Malaysian Permanent Resident"
+  ) {
+    return STATE_OPTIONS_BY_COUNTRY.Malaysian;
+  }
+  if (nationality && STATE_OPTIONS_BY_COUNTRY[nationality]) {
+    return STATE_OPTIONS_BY_COUNTRY[nationality];
+  }
+  if (citizenship === "Singaporean Citizen") {
+    return STATE_OPTIONS_BY_COUNTRY.Singaporean;
+  }
+  return [];
+}
+
+const PHONE_COUNTRY_CODES = [
+  { code: "+60", label: "🇲🇾 +60" },
+  { code: "+65", label: "🇸🇬 +65" },
+  { code: "+62", label: "🇮🇩 +62" },
+  { code: "+673", label: "🇧🇳 +673" },
+  { code: "+86", label: "🇨🇳 +86" },
+  { code: "+91", label: "🇮🇳 +91" },
+  { code: "+880", label: "🇧🇩 +880" },
+  { code: "+92", label: "🇵🇰 +92" },
+  { code: "+44", label: "🇬🇧 +44" },
+  { code: "+61", label: "🇦🇺 +61" },
+  { code: "+1", label: "🇺🇸 +1" },
+];
+
+function formatPhoneDigits(countryCode: string, raw: string): string {
+  const digits = raw.replace(/\D/g, "").slice(0, 11);
+  if (!digits) return "";
+  if (countryCode === "+60") {
+    if (digits.length <= 2) return digits;
+    if (digits.length <= 5) return `${digits.slice(0, 2)}-${digits.slice(2)}`;
+    return `${digits.slice(0, 2)}-${digits.slice(2, 5)} ${digits.slice(5)}`;
+  }
+  if (countryCode === "+65" || countryCode === "+673") {
+    if (digits.length <= 4) return digits;
+    return `${digits.slice(0, 4)} ${digits.slice(4)}`;
+  }
+  if (countryCode === "+1") {
+    if (digits.length <= 3) return digits;
+    if (digits.length <= 6) return `${digits.slice(0, 3)}-${digits.slice(3)}`;
+    return `${digits.slice(0, 3)}-${digits.slice(3, 6)}-${digits.slice(6)}`;
+  }
+  if (digits.length <= 4) return digits;
+  return `${digits.slice(0, 4)} ${digits.slice(4)}`;
+}
+
+const HOUSEHOLD_INCOME_OPTIONS: { value: string; label: string }[] = [
+  { value: "", label: "Not disclosed (Optional)" },
+  { value: "2500", label: "2,500 & below" },
+  { value: "4850", label: "2,501 – 4,850 (B40)" },
+  { value: "5250", label: "4,851 – 5,250 (B40)" },
+  { value: "8000", label: "5,251 – 8,000 (M40)" },
+  { value: "11819", label: "8,001 – 11,819 (M40)" },
+  { value: "15000", label: "11,820 – 15,000 (T20)" },
+  { value: "20000", label: "15,001 & above (T20)" },
+];
+
+function FieldRequirementTag({ required }: { required: boolean }) {
+  return (
+    <span className={required ? "lg-req-tag" : "lg-opt-tag"}>
+      {required ? "Required" : "Optional"}
+    </span>
+  );
+}
+
 const STUDY_LEVEL_OPTIONS = [
   StudyLevel.SECONDARY,
   StudyLevel.PRE_UNIVERSITY,
@@ -604,6 +718,20 @@ export const ProfilePage: React.FC = () => {
   const emailChanged =
     draft.primaryEmail.trim().toLowerCase() !== effectiveEmail.trim().toLowerCase();
 
+  const isMalaysianContext =
+    draft.nationality === "Malaysian" ||
+    draft.citizenship === "Malaysian Citizen" ||
+    draft.citizenship === "Malaysian Permanent Resident";
+
+  const isEnrolledOrEnrolling =
+    extrasDraft.enrollmentStatus === "Currently Enrolled" ||
+    extrasDraft.enrollmentStatus === "Going to Enroll";
+
+  const activeStateOptions = getStateOptionsForSelection(
+    draft.nationality,
+    draft.citizenship
+  );
+
   const parseAndValidateDraft = () => {
     setValidationError(null);
 
@@ -1023,9 +1151,12 @@ export const ProfilePage: React.FC = () => {
 
           <div className="lg-about-fields-grid">
             <div className="lg-about-field">
-              <label className="lg-about-label" htmlFor="sp-first-name">
-                First Name
-              </label>
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-first-name">
+                  First Name
+                </label>
+                <FieldRequirementTag required={true} />
+              </div>
               {showEditMode ? (
                 <input
                   id="sp-first-name"
@@ -1042,9 +1173,12 @@ export const ProfilePage: React.FC = () => {
             </div>
 
             <div className="lg-about-field">
-              <label className="lg-about-label" htmlFor="sp-last-name">
-                Last Name
-              </label>
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-last-name">
+                  Last Name
+                </label>
+                <FieldRequirementTag required={false} />
+              </div>
               {showEditMode ? (
                 <input
                   id="sp-last-name"
@@ -1063,17 +1197,29 @@ export const ProfilePage: React.FC = () => {
             </div>
 
             <div className="lg-about-field">
-              <label className="lg-about-label" htmlFor="sp-nationality">
-                Nationality
-              </label>
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-nationality">
+                  Nationality
+                </label>
+                <FieldRequirementTag required={true} />
+              </div>
               {showEditMode ? (
                 <select
                   id="sp-nationality"
                   className="lg-about-select"
                   value={draft.nationality}
-                  onChange={(e) =>
-                    setDraft((p) => ({ ...p, nationality: e.target.value }))
-                  }
+                  onChange={(e) => {
+                    const nextNat = e.target.value;
+                    const nextStates = getStateOptionsForSelection(nextNat, draft.citizenship);
+                    setDraft((p) => ({
+                      ...p,
+                      nationality: nextNat,
+                      state_of_origin:
+                        nextStates.length > 0 && !nextStates.includes(p.state_of_origin)
+                          ? ""
+                          : p.state_of_origin,
+                    }));
+                  }}
                 >
                   {withCurrentOption(NATIONALITY_OPTIONS, draft.nationality).map((opt) => (
                     <option key={opt || "empty"} value={opt}>
@@ -1089,17 +1235,29 @@ export const ProfilePage: React.FC = () => {
             </div>
 
             <div className="lg-about-field">
-              <label className="lg-about-label" htmlFor="sp-citizenship">
-                Citizenship
-              </label>
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-citizenship">
+                  Citizenship
+                </label>
+                <FieldRequirementTag required={true} />
+              </div>
               {showEditMode ? (
                 <select
                   id="sp-citizenship"
                   className="lg-about-select"
                   value={draft.citizenship}
-                  onChange={(e) =>
-                    setDraft((p) => ({ ...p, citizenship: e.target.value }))
-                  }
+                  onChange={(e) => {
+                    const nextCit = e.target.value;
+                    const nextStates = getStateOptionsForSelection(draft.nationality, nextCit);
+                    setDraft((p) => ({
+                      ...p,
+                      citizenship: nextCit,
+                      state_of_origin:
+                        nextStates.length > 0 && !nextStates.includes(p.state_of_origin)
+                          ? ""
+                          : p.state_of_origin,
+                    }));
+                  }}
                 >
                   {withCurrentOption(CITIZENSHIP_OPTIONS, draft.citizenship).map((opt) => (
                     <option key={opt || "empty"} value={opt}>
@@ -1115,24 +1273,42 @@ export const ProfilePage: React.FC = () => {
             </div>
 
             <div className="lg-about-field">
-              <label className="lg-about-label" htmlFor="sp-state">
-                State of Origin
-              </label>
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-state">
+                  {isMalaysianContext ? "State of Origin" : "State / Region of Origin"}
+                </label>
+                <FieldRequirementTag required={isMalaysianContext} />
+              </div>
               {showEditMode ? (
-                <select
-                  id="sp-state"
-                  className="lg-about-select"
-                  value={draft.state_of_origin}
-                  onChange={(e) =>
-                    setDraft((p) => ({ ...p, state_of_origin: e.target.value }))
-                  }
-                >
-                  {MALAYSIAN_STATES.map((st) => (
-                    <option key={st || "empty"} value={st}>
-                      {st || "Select state..."}
-                    </option>
-                  ))}
-                </select>
+                activeStateOptions.length > 0 ? (
+                  <select
+                    id="sp-state"
+                    className="lg-about-select"
+                    value={draft.state_of_origin}
+                    onChange={(e) =>
+                      setDraft((p) => ({ ...p, state_of_origin: e.target.value }))
+                    }
+                  >
+                    {withCurrentOption(activeStateOptions, draft.state_of_origin).map((st) => (
+                      <option key={st || "empty"} value={st}>
+                        {st ||
+                          (isMalaysianContext
+                            ? "Select Malaysian state..."
+                            : "Select state / region...")}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    id="sp-state"
+                    className="lg-about-input"
+                    value={draft.state_of_origin}
+                    onChange={(e) =>
+                      setDraft((p) => ({ ...p, state_of_origin: e.target.value }))
+                    }
+                    placeholder="Enter home state or province"
+                  />
+                )
               ) : (
                 <span className={`lg-about-value ${!profile?.state_of_origin ? "is-muted" : ""}`}>
                   {profile?.state_of_origin || "Not set"}
@@ -1141,9 +1317,12 @@ export const ProfilePage: React.FC = () => {
             </div>
 
             <div className="lg-about-field">
-              <label className="lg-about-label" htmlFor="sp-dob">
-                Date of Birth
-              </label>
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-dob">
+                  Date of Birth
+                </label>
+                <FieldRequirementTag required={false} />
+              </div>
               {showEditMode ? (
                 <input
                   id="sp-dob"
@@ -1162,9 +1341,12 @@ export const ProfilePage: React.FC = () => {
             </div>
 
             <div className="lg-about-field">
-              <label className="lg-about-label" htmlFor="sp-study-level">
-                Current Study Level
-              </label>
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-study-level">
+                  Current Study Level
+                </label>
+                <FieldRequirementTag required={true} />
+              </div>
               {showEditMode ? (
                 <select
                   id="sp-study-level"
@@ -1188,9 +1370,12 @@ export const ProfilePage: React.FC = () => {
             </div>
 
             <div className="lg-about-field">
-              <label className="lg-about-label" htmlFor="sp-cgpa">
-                Current CGPA (4.00)
-              </label>
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-cgpa">
+                  Current CGPA (4.00)
+                </label>
+                <FieldRequirementTag required={isEnrolledOrEnrolling && draft.study_level !== StudyLevel.SECONDARY} />
+              </div>
               {showEditMode ? (
                 <input
                   id="sp-cgpa"
@@ -1213,9 +1398,12 @@ export const ProfilePage: React.FC = () => {
             </div>
 
             <div className="lg-about-field">
-              <label className="lg-about-label" htmlFor="sp-field">
-                Current Field of Study
-              </label>
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-field">
+                  Current Field of Study
+                </label>
+                <FieldRequirementTag required={isEnrolledOrEnrolling} />
+              </div>
               {showEditMode ? (
                 <input
                   id="sp-field"
@@ -1234,9 +1422,12 @@ export const ProfilePage: React.FC = () => {
             </div>
 
             <div className="lg-about-field">
-              <label className="lg-about-label" htmlFor="sp-intended-field">
-                Target Scholarship Major
-              </label>
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-intended-field">
+                  Target Scholarship Major
+                </label>
+                <FieldRequirementTag required={true} />
+              </div>
               {showEditMode ? (
                 <input
                   id="sp-intended-field"
@@ -1255,9 +1446,12 @@ export const ProfilePage: React.FC = () => {
             </div>
 
             <div className="lg-about-field">
-              <label className="lg-about-label" htmlFor="sp-institution">
-                Current Institution
-              </label>
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-institution">
+                  Current Institution
+                </label>
+                <FieldRequirementTag required={isEnrolledOrEnrolling} />
+              </div>
               {showEditMode ? (
                 <input
                   id="sp-institution"
@@ -1276,9 +1470,12 @@ export const ProfilePage: React.FC = () => {
             </div>
 
             <div className="lg-about-field">
-              <label className="lg-about-label" htmlFor="sp-grad-year">
-                Expected Graduation
-              </label>
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-grad-year">
+                  Expected Graduation
+                </label>
+                <FieldRequirementTag required={isEnrolledOrEnrolling} />
+              </div>
               {showEditMode ? (
                 <input
                   id="sp-grad-year"
@@ -1297,9 +1494,12 @@ export const ProfilePage: React.FC = () => {
             </div>
 
             <div className="lg-about-field">
-              <label className="lg-about-label" htmlFor="sp-enrollment-status">
-                Enrollment Status
-              </label>
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-enrollment-status">
+                  Enrollment Status
+                </label>
+                <FieldRequirementTag required={true} />
+              </div>
               {showEditMode ? (
                 <select
                   id="sp-enrollment-status"
@@ -1336,9 +1536,12 @@ export const ProfilePage: React.FC = () => {
 
           <div className="lg-about-fields-grid">
             <div className="lg-about-field">
-              <label className="lg-about-label" htmlFor="sp-primary-email">
-                Primary Email
-              </label>
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-primary-email">
+                  Primary Email
+                </label>
+                <FieldRequirementTag required={true} />
+              </div>
               {showEditMode ? (
                 <input
                   id="sp-primary-email"
@@ -1356,9 +1559,12 @@ export const ProfilePage: React.FC = () => {
             </div>
 
             <div className="lg-about-field">
-              <label className="lg-about-label" htmlFor="sp-sec-email">
-                Secondary Email
-              </label>
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-sec-email">
+                  Secondary Email
+                </label>
+                <FieldRequirementTag required={false} />
+              </div>
               {showEditMode ? (
                 <input
                   id="sp-sec-email"
@@ -1385,9 +1591,12 @@ export const ProfilePage: React.FC = () => {
                   password will be required for all future logins.
                 </p>
                 <div className="lg-about-field">
-                  <label className="lg-about-label" htmlFor="sp-confirm-email">
-                    Confirm New Email
-                  </label>
+                  <div className="lg-field-label-row">
+                    <label className="lg-about-label" htmlFor="sp-confirm-email">
+                      Confirm New Email
+                    </label>
+                    <FieldRequirementTag required={true} />
+                  </div>
                   <input
                     id="sp-confirm-email"
                     type="email"
@@ -1400,9 +1609,12 @@ export const ProfilePage: React.FC = () => {
                   />
                 </div>
                 <div className="lg-about-field">
-                  <label className="lg-about-label" htmlFor="sp-email-password">
-                    Password (for future logins)
-                  </label>
+                  <div className="lg-field-label-row">
+                    <label className="lg-about-label" htmlFor="sp-email-password">
+                      Password (for future logins)
+                    </label>
+                    <FieldRequirementTag required={true} />
+                  </div>
                   <input
                     id="sp-email-password"
                     type="password"
@@ -1418,31 +1630,67 @@ export const ProfilePage: React.FC = () => {
             )}
 
             <div className="lg-about-field">
-              <label className="lg-about-label" htmlFor="sp-phone">
-                Mobile Phone
-              </label>
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-phone">
+                  Mobile Phone
+                </label>
+                <FieldRequirementTag required={false} />
+              </div>
               {showEditMode ? (
-                <input
-                  id="sp-phone"
-                  type="tel"
-                  className="lg-about-input"
-                  value={extrasDraft.phone}
-                  onChange={(e) =>
-                    setExtrasDraft((p) => ({ ...p, phone: e.target.value }))
-                  }
-                  placeholder="e.g. +60 12-345 6789"
-                />
+                <div className="lg-phone-row">
+                  <select
+                    aria-label="Country calling code"
+                    className="lg-about-select"
+                    value={extrasDraft.phoneCountryCode}
+                    onChange={(e) => {
+                      const nextCode = e.target.value;
+                      setExtrasDraft((p) => ({
+                        ...p,
+                        phoneCountryCode: nextCode,
+                        phone: formatPhoneDigits(nextCode, p.phone),
+                      }));
+                    }}
+                  >
+                    {PHONE_COUNTRY_CODES.map((c) => (
+                      <option key={c.code} value={c.code}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    id="sp-phone"
+                    type="tel"
+                    className="lg-about-input"
+                    value={extrasDraft.phone}
+                    onChange={(e) =>
+                      setExtrasDraft((p) => ({
+                        ...p,
+                        phone: formatPhoneDigits(p.phoneCountryCode, e.target.value),
+                      }))
+                    }
+                    placeholder={
+                      extrasDraft.phoneCountryCode === "+60"
+                        ? "12-345 6789"
+                        : "Phone number"
+                    }
+                  />
+                </div>
               ) : (
                 <span className={`lg-about-value ${!extras.phone ? "is-muted" : ""}`}>
-                  {extras.phone || "Not set"}
+                  {extras.phone
+                    ? `${extras.phoneCountryCode || "+60"} ${extras.phone}`
+                    : "Not set"}
                 </span>
               )}
             </div>
 
             <div className="lg-about-field">
-              <label className="lg-about-label" htmlFor="sp-portfolio">
-                Portfolio / LinkedIn
-              </label>
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-portfolio">
+                  Portfolio / LinkedIn
+                </label>
+                <FieldRequirementTag required={false} />
+              </div>
               {showEditMode ? (
                 <input
                   id="sp-portfolio"
@@ -1461,22 +1709,35 @@ export const ProfilePage: React.FC = () => {
             </div>
 
             <div className="lg-about-field">
-              <label className="lg-about-label" htmlFor="sp-income">
-                Household Income (RM / mo)
-              </label>
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-income">
+                  Household Income
+                </label>
+                <FieldRequirementTag required={false} />
+              </div>
               {showEditMode ? (
-                <input
+                <select
                   id="sp-income"
-                  type="number"
-                  min="0"
-                  step="50"
-                  className="lg-about-input"
+                  className="lg-about-select"
                   value={draft.householdIncomeDraft}
                   onChange={(e) =>
                     setDraft((p) => ({ ...p, householdIncomeDraft: e.target.value }))
                   }
-                  placeholder="Optional (leave blank)"
-                />
+                >
+                  {HOUSEHOLD_INCOME_OPTIONS.map((opt) => (
+                    <option key={opt.value || "undisclosed"} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                  {draft.householdIncomeDraft &&
+                    !HOUSEHOLD_INCOME_OPTIONS.some(
+                      (o) => o.value === draft.householdIncomeDraft
+                    ) && (
+                      <option value={draft.householdIncomeDraft}>
+                        RM {Number(draft.householdIncomeDraft).toLocaleString()}
+                      </option>
+                    )}
+                </select>
               ) : (
                 <span
                   className={`lg-about-value ${
@@ -1508,9 +1769,12 @@ export const ProfilePage: React.FC = () => {
             </div>
 
             <div className="lg-about-field">
-              <label className="lg-about-label" htmlFor="sp-destination">
-                Preferred Study Destination
-              </label>
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-destination">
+                  Preferred Study Destination
+                </label>
+                <FieldRequirementTag required={false} />
+              </div>
               {showEditMode ? (
                 <select
                   id="sp-destination"
