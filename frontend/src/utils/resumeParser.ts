@@ -351,6 +351,32 @@ function yearOf(s: string): number | null {
   return m ? +m[0] : null;
 }
 
+const TRAILING_MONTH_RE =
+  /\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?$/i;
+
+const TRAILING_LOCATION_RE =
+  /\s+(?:penang|pulau pinang|kuala lumpur|putrajaya|labuan|selangor|johor(?: bahru)?|kedah|kelantan|melaka|negeri sembilan|pahang|perak|perlis|sabah|sarawak|terengganu)$/i;
+
+const KEEP_ACRONYMS = new Set([
+  "SMK", "SMA", "SJK", "SMJK", "MRSM", "USM", "UM", "UTM", "UPM", "UKM",
+  "UITM", "IIUM", "UIAM", "MMU", "UTAR", "UTP", "UNITEN", "UNIMAS", "UMS",
+  "TAR", "UMT", "KMPK", "KMNS", "KMK", "KMPP", "SPM", "STPM", "MUET",
+]);
+
+function normalizeInstitutionCase(s: string): string {
+  return s
+    .split(/\s+/)
+    .map((word) => {
+      const upper = word.toUpperCase();
+      if (KEEP_ACRONYMS.has(upper)) return upper;
+      if (word.length >= 3 && word === upper) {
+        return word[0] + word.slice(1).toLowerCase();
+      }
+      return word;
+    })
+    .join(" ");
+}
+
 function extractProgram(line: string): string | null {
   const stripped = line.replace(/\((?:hons|honours?)\)/gi, " ");
   const m =
@@ -362,6 +388,8 @@ function extractProgram(line: string): string | null {
   const cleaned = m[1]
     .split(/\s{2,}|\s[|•–—-]\s|\s(?:at|from|@)\s|,|\(|\d/i)[0]
     .replace(/\s+(?:universiti|university|college|institute)\b.*$/i, "")
+    .trim()
+    .replace(TRAILING_MONTH_RE, "")
     .trim();
   if (cleaned.length < 3) return null;
   return isMostlyUpper(cleaned) ? titleCase(cleaned) : cleaned;
@@ -372,12 +400,27 @@ function extractInstitution(line: string): string | null {
     /((?:universiti|university|kolej|college|institut|institute|politeknik|polytechnic|akademi|academy|maktab|sekolah menengah|smk|sma)\b[A-Za-z0-9&'’.\- ]{2,60}|[A-Z][A-Za-z&'’.\-]+(?:\s+[A-Za-z&'’.\-]+){0,5}\s+(?:university|college|institute|polytechnic|academy|school))/i
   );
   if (!m) return null;
-  const cleaned = m[1]
+  let cleaned = m[1]
     .split(/\s[|•–—]\s|,|\(|\d{4}|\s{2,}/)[0]
     .replace(/\s+(?:bachelor|diploma|master|bsc|degree)\b.*$/i, "")
     .trim();
+
+  // Strip trailing city/state appended from two-column resume headers (e.g. "USM Penang", "Kolej Matrikulasi Kedah Kedah")
+  const locMatch = cleaned.match(TRAILING_LOCATION_RE);
+  if (locMatch) {
+    const withoutLoc = cleaned.slice(0, cleaned.length - locMatch[0].length).trim();
+    const locWord = locMatch[0].trim().toLowerCase();
+    const isDuplicate = withoutLoc.toLowerCase().endsWith(locWord);
+    const isPartOfName = /\b(?:universiti|university|kolej matrikulasi|politeknik|of)\s*$/i.test(
+      withoutLoc
+    );
+    if (withoutLoc.length >= 4 && (isDuplicate || !isPartOfName)) {
+      cleaned = withoutLoc;
+    }
+  }
+
   if (cleaned.length < 4) return null;
-  return isMostlyUpper(cleaned) ? titleCase(cleaned) : cleaned;
+  return normalizeInstitutionCase(cleaned);
 }
 
 function extractGradeLine(block: string): string | null {

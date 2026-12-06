@@ -17,6 +17,7 @@ import {
 import { Link } from "react-router-dom";
 import { parseProfileApiError, ParsedApiError } from "../api/profiles";
 import { getUserInitials } from "../components/Navbar";
+import { InstitutionLogo } from "../components/InstitutionLogo";
 import { ProposalCard } from "../components/ProposalCard";
 import { Button } from "../components/ui";
 import { useAuth } from "../features/auth/AuthContext";
@@ -2350,114 +2351,133 @@ export const ProfilePage: React.FC = () => {
           <div className="lg-qual-section-list">
             {activeQualifications.map((qual) => (
               <div key={qual.id} className="lg-qual-section">
-                <div className="lg-qual-section-head">
-                  <div className="lg-qual-level-title">
-                    <span>{qual.level}</span>
-                  </div>
-
-                  {showEditMode && (
-                    <button
-                      type="button"
-                      className="lg-grade-remove-btn"
-                      onClick={() => handleRemoveQualification(qual.id)}
-                      aria-label={`Remove ${qual.level} section`}
-                    >
-                      <Trash2 size={14} aria-hidden="true" />
-                    </button>
-                  )}
-                </div>
-
-                <div className="lg-qual-fields-grid">
-                  <div className="lg-about-field">
-                    <label className="lg-about-label">Status</label>
-                    {showEditMode ? (
-                      <select
-                        className="lg-about-select"
-                        value={qual.status}
-                        onChange={(e) =>
-                          handleUpdateQualification(qual.id, "status", e.target.value)
-                        }
-                      >
-                        {QUALIFICATION_STATUS_OPTIONS.map((st) => (
-                          <option key={st} value={st}>
-                            {st}
-                          </option>
-                        ))}
-                      </select>
-                    ) : (
-                      <span className="lg-about-value">{qual.status}</span>
-                    )}
-                  </div>
-
-                  <div className="lg-about-field">
-                    <label className="lg-about-label">Institution</label>
-                    {showEditMode ? (
-                      <input
-                        className="lg-about-input"
-                        value={qual.institution}
-                        onChange={(e) =>
-                          handleUpdateQualification(qual.id, "institution", e.target.value)
-                        }
-                        placeholder="School / College / University"
-                      />
-                    ) : (
-                      <span className={`lg-about-value ${!qual.institution ? "is-muted" : ""}`}>
-                        {qual.institution || "Not set"}
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="lg-about-field">
-                    <label className="lg-about-label">Program / Stream</label>
-                    {showEditMode ? (
-                      <input
-                        className="lg-about-input"
-                        value={qual.program}
-                        onChange={(e) =>
-                          handleUpdateQualification(qual.id, "program", e.target.value)
-                        }
-                        placeholder="e.g. Science Stream / BSc CS"
-                      />
-                    ) : (
-                      <span className={`lg-about-value ${!qual.program ? "is-muted" : ""}`}>
-                        {qual.program || "Not set"}
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="lg-about-field">
-                    <label className="lg-about-label">Result / CGPA &amp; Year</label>
-                    {showEditMode ? (
-                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
-                        <input
-                          className="lg-about-input"
-                          value={qual.gradeOrCgpa}
-                          onChange={(e) =>
-                            handleUpdateQualification(qual.id, "gradeOrCgpa", e.target.value)
-                          }
-                          placeholder="CGPA / 9A+"
+                {showEditMode ? (
+                  <>
+                    <div className="lg-qual-section-head">
+                      <div className="lg-qual-level-title">
+                        <InstitutionLogo
+                          institution={qual.institution || qual.level}
+                          size={34}
                         />
+                        <span>{qual.level}</span>
+                      </div>
+
+                      <button
+                        type="button"
+                        className="lg-grade-remove-btn"
+                        onClick={() => handleRemoveQualification(qual.id)}
+                        aria-label={`Remove ${qual.level} section`}
+                      >
+                        <Trash2 size={14} aria-hidden="true" />
+                      </button>
+                    </div>
+
+                    <div className="lg-qual-fields-grid">
+                      <div className="lg-about-field">
+                        <label className="lg-about-label">Status</label>
+                        <select
+                          className="lg-about-select"
+                          value={qual.status}
+                          onChange={(e) =>
+                            handleUpdateQualification(qual.id, "status", e.target.value)
+                          }
+                        >
+                          {QUALIFICATION_STATUS_OPTIONS.map((st) => (
+                            <option key={st} value={st}>
+                              {st}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="lg-about-field">
+                        <label className="lg-about-label">Institution</label>
                         <input
                           className="lg-about-input"
-                          value={qual.period}
+                          value={qual.institution}
                           onChange={(e) =>
-                            handleUpdateQualification(qual.id, "period", e.target.value)
+                            handleUpdateQualification(qual.id, "institution", e.target.value)
                           }
-                          placeholder="2023–2027"
+                          placeholder="School / College / University"
                         />
                       </div>
-                    ) : (
-                      <span
-                        className={`lg-about-value ${
-                          !qual.gradeOrCgpa && !qual.period ? "is-muted" : ""
-                        }`}
-                      >
-                        {[qual.gradeOrCgpa, qual.period].filter(Boolean).join(" · ") ||
-                          "Not set"}
-                      </span>
-                    )}
+
+                      <div className="lg-about-field">
+                        <label className="lg-about-label">Program / Stream</label>
+                        <input
+                          className="lg-about-input"
+                          value={qual.program}
+                          onChange={(e) =>
+                            handleUpdateQualification(qual.id, "program", e.target.value)
+                          }
+                          placeholder="e.g. Science Stream / BSc CS"
+                        />
+                      </div>
+
+                      <div className="lg-about-field">
+                        <label className="lg-about-label">Result / CGPA &amp; Year</label>
+                        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
+                          <input
+                            className="lg-about-input"
+                            value={qual.gradeOrCgpa}
+                            onChange={(e) =>
+                              handleUpdateQualification(qual.id, "gradeOrCgpa", e.target.value)
+                            }
+                            placeholder="CGPA / 9A+"
+                          />
+                          <input
+                            className="lg-about-input"
+                            value={qual.period}
+                            onChange={(e) =>
+                              handleUpdateQualification(qual.id, "period", e.target.value)
+                            }
+                            placeholder="2023–2027"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <div className="lg-qual-view-row">
+                    <div className="lg-qual-view-main">
+                      <InstitutionLogo
+                        institution={qual.institution || qual.level}
+                        size={48}
+                      />
+                      <div className="lg-qual-view-text">
+                        <span className="lg-qual-inst-name">
+                          {qual.institution || qual.level}
+                        </span>
+                        <span className="lg-qual-program-line">
+                          {qual.level}
+                          {qual.program ? ` · ${qual.program}` : ""}
+                        </span>
+                        {(qual.period || qual.gradeOrCgpa) && (
+                          <div className="lg-qual-meta-line">
+                            {qual.period && <span>{qual.period}</span>}
+                            {qual.gradeOrCgpa && (
+                              <span className="lg-qual-grade-badge">
+                                Result: {qual.gradeOrCgpa}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <span
+                      className={`lg-qual-status-pill ${
+                        qual.status === "Ongoing"
+                          ? "is-ongoing"
+                          : qual.status === "Completed"
+                            ? "is-completed"
+                            : ""
+                      }`}
+                    >
+                      {qual.status}
+                    </span>
                   </div>
-                </div>
+                )}
 
                 {/* Optional Exam & Subject Grades inside each qualification section */}
                 {(showEditMode || qual.subjects.length > 0) && (

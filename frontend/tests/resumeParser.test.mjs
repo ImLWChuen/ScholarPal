@@ -150,4 +150,29 @@ describe("Resume parser", () => {
     assert.equal(parser.parseDateToIso("14-03-2005"), "2005-03-14");
     assert.equal(parser.parseDateToIso("not a date"), null);
   });
+
+  it("cleans ALL-CAPS institutions, trailing states, and month leaks in program names", () => {
+    const sample = `EDUCATION
+UNIVERSITI SAINS MALAYSIA Penang
+Bachelor of Software Engineering
+Expected 2028 | CGPA: 3.74
+
+KOLEJ MATRIKULASI KEDAH Kedah
+Foundation in Physical Sciences Jul 2023 - May 2024
+CGPA: 4.00
+
+SMK TAMAN INDERAWASIH Penang
+SPM 9A Jan 2018 - Mar 2023`;
+
+    const r = parser.parseResumeText(sample, { now: NOW });
+    const deg = r.qualifications.find((q) => q.level === "Degree");
+    const fnd = r.qualifications.find((q) => q.level === "Foundation");
+    const hs = r.qualifications.find((q) => q.level === "High School");
+
+    assert.equal(deg.institution, "Universiti Sains Malaysia");
+    assert.equal(deg.program, "Software Engineering");
+    assert.equal(fnd.institution, "Kolej Matrikulasi Kedah");
+    assert.equal(fnd.program, "Physical Sciences");
+    assert.equal(hs.institution, "SMK Taman Inderawasih");
+  });
 });
