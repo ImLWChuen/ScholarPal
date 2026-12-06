@@ -17,7 +17,6 @@ import {
 import { Link } from "react-router-dom";
 import { parseProfileApiError, ParsedApiError } from "../api/profiles";
 import { getUserInitials } from "../components/Navbar";
-import { InstitutionLogo } from "../components/InstitutionLogo";
 import { ProposalCard } from "../components/ProposalCard";
 import { Button } from "../components/ui";
 import { useAuth } from "../features/auth/AuthContext";
@@ -2350,15 +2349,14 @@ export const ProfilePage: React.FC = () => {
         ) : (
           <div className="lg-qual-section-list">
             {activeQualifications.map((qual) => (
-              <div key={qual.id} className="lg-qual-section">
+              <div
+                key={qual.id}
+                className={`lg-qual-section ${qual.status === "Ongoing" ? "is-ongoing" : ""}`}
+              >
                 {showEditMode ? (
                   <>
                     <div className="lg-qual-section-head">
                       <div className="lg-qual-level-title">
-                        <InstitutionLogo
-                          institution={qual.institution || qual.level}
-                          size={34}
-                        />
                         <span>{qual.level}</span>
                       </div>
 
@@ -2452,10 +2450,6 @@ export const ProfilePage: React.FC = () => {
 
                     <div className="lg-qual-view-row">
                       <div className="lg-qual-view-main">
-                        <InstitutionLogo
-                          institution={qual.institution || qual.level}
-                          size={48}
-                        />
                         <div className="lg-qual-view-text">
                           <span className="lg-qual-inst-name">
                             {qual.institution || qual.level}

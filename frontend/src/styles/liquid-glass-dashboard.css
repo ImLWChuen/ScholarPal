@@ -2075,6 +2075,19 @@
   gap: 0.65rem;
 }
 
+.lg-qual-section.is-ongoing {
+  background: linear-gradient(
+    135deg,
+    rgba(253, 196, 8, 0.24) 0%,
+    rgba(255, 244, 198, 0.72) 52%,
+    rgba(255, 251, 240, 0.88) 100%
+  );
+  border-color: rgba(253, 196, 8, 0.68);
+  box-shadow:
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.9),
+    0 10px 24px -10px rgba(180, 132, 0, 0.24);
+}
+
 .lg-qual-section-head {
   display: flex;
   align-items: center;
