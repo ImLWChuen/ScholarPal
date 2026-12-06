@@ -96,27 +96,51 @@ class PetronasSpider(BaseScholarshipSpider):
                 disciplines.append(name)
         return disciplines
 
+    @staticmethod
+    def _first_heading_text(node: Tag) -> str:
+        for heading_node in node.select(
+            ".paragraph--type--inner-two-column h2, .paragraph--type--inner-two-column h3, "
+            "h2, h3, h4"
+        ):
+            candidate_text = collapse_node_text(heading_node)
+            if candidate_text:
+                return candidate_text
+        return ""
+
+    @classmethod
+    def _is_shared_programme_ancestor(cls, container: Tag) -> bool:
+        """
+        Return True when a fallback <section>/<article> wraps multiple programme
+        containers (e.g. a Sponsorship article alongside an Internship article).
+        """
+        nested_containers = container.select("section, article")
+        headed_nested: list[str] = []
+        for nested in nested_containers:
+            heading = cls._first_heading_text(nested)
+            if not heading:
+                continue
+            headed_nested.append(heading)
+            if cls._is_sponsorship_heading(heading) or _NON_SCHOLARSHIP_TAB_RE.search(heading):
+                return True
+        return len(headed_nested) >= 2
+
     def _extract_sponsorship_sections(self, response) -> list[_PetronasProgrammeSection]:
         soup = BeautifulSoup(response.text, "html.parser")
         root: Tag | BeautifulSoup = soup.find("main") or soup.body or soup
 
         candidates = root.select(".paragraph--type--page-tabs-item")
         if not candidates:
-            candidates = root.select("section, article")
+            candidates = [
+                cand
+                for cand in root.select("section, article")
+                if not self._is_shared_programme_ancestor(cand)
+            ]
 
         sections: list[_PetronasProgrammeSection] = []
         seen_ids: set[str] = set()
 
         for tab in candidates:
-            raw_heading = ""
-            for heading_node in tab.select(
-                ".paragraph--type--inner-two-column h2, .paragraph--type--inner-two-column h3, "
-                "h2, h3"
-            ):
-                candidate_text = collapse_node_text(heading_node)
-                if candidate_text:
-                    raw_heading = candidate_text
-                    break
+            raw_heading = self._first_heading_text(tab)
             if not raw_heading:
                 continue
             if not self._is_sponsorship_heading(raw_heading):
@@ -134,7 +158,7 @@ class PetronasSpider(BaseScholarshipSpider):
             for selector in _POPUP_NOISE_SELECTORS:
                 for noise in core_clone.select(selector):
                     noise.decompose()
-            for heading in core_clone.find_all(["h2", "h3"]):
+            for heading in core_clone.find_all(["h2", "h3", "h4"]):
                 if collapse_node_text(heading) == raw_heading:
                     heading.decompose()
                     break
@@ -168,15 +192,19 @@ class PetronasSpider(BaseScholarshipSpider):
         """Extract PETRONAS education sponsorship section(s) into RawScholarshipItem records."""
         sections = self._extract_sponsorship_sections(response)
         if not sections:
-            yield self.build_fallback_page_item(response, title_suffixes=_TITLE_SUFFIXES)
+            yield self.build_failed_item(
+                url=response.url,
+                http_status=response.status,
+                error="Parsing failed: no education sponsorship section found",
+            )
             return
 
         for section in sections:
-            yield self.build_raw_item(
+            yield from self.emit_with_pdf_attachments(
                 response,
                 source_url=response.url,
                 title=section.title,
                 programme_id=section.programme_id,
                 raw_html=self._compose_programme_html(section),
-                attachment_urls=section.attachment_urls,
+                pdf_urls=section.attachment_urls,
             )

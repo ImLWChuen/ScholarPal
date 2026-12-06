@@ -825,3 +825,167 @@ async def test_shared_url_bnm_programmes_stay_distinct_during_structured_extract
         assert sch_preu is not None and sch_ug is not None
         assert sch_preu.programme_key == "kijang-pre-university-scholarship"
         assert sch_ug.programme_key == "kijang-undergraduate-scholarship"
+
+
+@pytest.mark.asyncio
+async def test_pr33_cycle_independent_keys_legacy_rekey_and_multi_linked_discrimination(async_db):
+    from app.services.ingestion import ExtractedProgrammeCandidate
+
+    shared_url = "https://www.bnm.gov.my/careers/scholarships"
+    async with async_db() as db:
+        db.add(
+            Source(
+                id="src-bank-negara-malaysia",
+                name="Bank Negara Malaysia",
+                base_url="https://www.bnm.gov.my",
+                config={"spider_name": "bnm", "listing_url": shared_url},
+                schedule="0 4 * * *",
+                is_active=True,
+            )
+        )
+        # Finding #2: Pre-existing scholarship stored under legacy URL-derived key "scholarships"
+        legacy_sch = Scholarship(
+            id="sch-bnm-legacy-ug",
+            source_id="src-bank-negara-malaysia",
+            title="Kijang Undergraduate Scholarship 2025",
+            provider="Bank Negara Malaysia",
+            programme_key="scholarships",
+            official_portal_url=shared_url,
+            status="open",
+            freshness="fresh",
+        )
+        db.add(legacy_sch)
+        await db.commit()
+
+        ret_2026 = await ingestion_service.record_retrieval(
+            db,
+            RetrievalIngestRequest(
+                source_id="src-bank-negara-malaysia",
+                url=shared_url,
+                status=RetrievalStatus.SUCCESS,
+                http_status_code=200,
+                cleaned_snapshot="Kijang Undergraduate Scholarship 2026 intake. Min CGPA 3.50.",
+                retrieved_at=datetime(2026, 4, 1, 10, 0, tzinfo=UTC),
+            ),
+        )
+        ret_2027 = await ingestion_service.record_retrieval(
+            db,
+            RetrievalIngestRequest(
+                source_id="src-bank-negara-malaysia",
+                url=shared_url,
+                status=RetrievalStatus.SUCCESS,
+                http_status_code=200,
+                cleaned_snapshot="Kijang Undergraduate Scholarship 2027 intake. Min CGPA 3.50.",
+                retrieved_at=datetime(2027, 4, 1, 10, 0, tzinfo=UTC),
+            ),
+        )
+
+    class _YearBearingLLM(LLMClient):
+        def __init__(self, mapping: dict[str, dict[str, object]]) -> None:
+            super().__init__(api_key="test-key")
+            self._mapping = mapping
+
+        async def extract_structured(self, raw_html_or_text: str, response_schema):
+            return response_schema.model_validate(self._mapping[raw_html_or_text])
+
+    llm = _YearBearingLLM(
+        {
+            ret_2026.cleaned_snapshot: {
+                "title": "Kijang Undergraduate Scholarship 2026",
+                "provider": "Bank Negara Malaysia",
+                "application_cycle": "2026",
+                "requirements": [{"type": "academic_cgpa", "operator": "gte", "value": 3.5}],
+            },
+            ret_2027.cleaned_snapshot: {
+                "title": "Kijang Undergraduate Scholarship 2027",
+                "provider": "Bank Negara Malaysia",
+                "application_cycle": "2027",
+                "requirements": [{"type": "academic_cgpa", "operator": "gte", "value": 3.5}],
+            },
+        }
+    )
+
+    async with async_db() as db:
+        # Finding #2 & #3: 2026 extraction adopts & rekeys legacy row; 2027 resolves to SAME row
+        res_2026 = await extraction_review_service.extract_from_retrieval(
+            db, ret_2026.id, llm_client=llm
+        )
+        assert res_2026.version is not None
+        sch_id_2026 = res_2026.version.scholarship_id
+        assert sch_id_2026 == "sch-bnm-legacy-ug"
+
+        res_2027 = await extraction_review_service.extract_from_retrieval(
+            db, ret_2027.id, llm_client=llm
+        )
+        assert res_2027.version is not None
+        assert res_2027.version.scholarship_id == "sch-bnm-legacy-ug"
+        assert res_2027.version.application_cycle == "2027"
+
+        rekeyed = await db.get(Scholarship, "sch-bnm-legacy-ug")
+        assert rekeyed is not None
+        assert rekeyed.programme_key == "kijang-undergraduate-scholarship"
+
+        # Finding #1: Multi-programme retrieval linked to BOTH Pre-University and Undergraduate
+        # discriminates strictly by extracted programme identity and rejects unmatched identity.
+        ret_multi = await ingestion_service.record_retrieval(
+            db,
+            RetrievalIngestRequest(
+                source_id="src-bank-negara-malaysia",
+                url=shared_url,
+                status=RetrievalStatus.SUCCESS,
+                http_status_code=200,
+                cleaned_snapshot="2028 intake. Kijang Pre-University and Kijang Undergraduate.",
+                retrieved_at=datetime(2028, 4, 1, 10, 0, tzinfo=UTC),
+            ),
+        )
+        await ingestion_service.process_retrieval(
+            db,
+            ret_multi.id,
+            programmes=[
+                ExtractedProgrammeCandidate(
+                    title="Kijang Pre-University Scholarship",
+                    provider="Bank Negara Malaysia",
+                    official_portal_url=shared_url,
+                    programme_key="kijang-pre-university-scholarship",
+                    application_cycle="2028",
+                ),
+                ExtractedProgrammeCandidate(
+                    title="Kijang Undergraduate Scholarship",
+                    provider="Bank Negara Malaysia",
+                    official_portal_url=shared_url,
+                    programme_key="kijang-undergraduate-scholarship",
+                    application_cycle="2028",
+                ),
+            ],
+        )
+
+        ug_llm = _YearBearingLLM(
+            {
+                ret_multi.cleaned_snapshot: {
+                    "title": "Kijang Undergraduate Scholarship 2028",
+                    "provider": "Bank Negara Malaysia",
+                    "application_cycle": "2028",
+                    "requirements": [{"type": "academic_cgpa", "operator": "gte", "value": 3.5}],
+                }
+            }
+        )
+        res_multi_ug = await extraction_review_service.extract_from_retrieval(
+            db, ret_multi.id, llm_client=ug_llm
+        )
+        assert res_multi_ug.version is not None
+        assert res_multi_ug.version.scholarship_id == "sch-bnm-legacy-ug"
+
+        unmatched_llm = _YearBearingLLM(
+            {
+                ret_multi.cleaned_snapshot: {
+                    "title": "Kijang Doctoral Fellowship 2028",
+                    "provider": "Bank Negara Malaysia",
+                    "application_cycle": "2028",
+                    "requirements": [{"type": "academic_cgpa", "operator": "gte", "value": 3.8}],
+                }
+            }
+        )
+        with pytest.raises(ValueError, match="linked to multiple scholarships"):
+            await extraction_review_service.extract_from_retrieval(
+                db, ret_multi.id, llm_client=unmatched_llm
+            )

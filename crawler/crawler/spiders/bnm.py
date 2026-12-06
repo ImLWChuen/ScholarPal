@@ -106,34 +106,87 @@ class BnmSpider(BaseScholarshipSpider):
         return False
 
     @staticmethod
-    def _extract_panel_heading(panel: Tag, root: Tag | BeautifulSoup) -> tuple[str, Tag | None]:
-        """Find the programme heading inside a tab panel, falling back to its tab trigger."""
-        for selector in (".text-h3", "h1", "h2", "h3", "h4"):
-            heading = panel.select_one(selector)
+    def _extract_trigger_text(trigger: Tag) -> str:
+        """Extract clean tab label text from a trigger without nested inline accordion copy."""
+        label = trigger.select_one("[data-tab-label]")
+        if label is not None:
+            return collapse_node_text(label)
+
+        clone = BeautifulSoup(str(trigger), "html.parser")
+        for inline in clone.select("[data-tab-inline-content]"):
+            inline.decompose()
+        for selector in (".text-h4", ".text-h3"):
+            heading = clone.select_one(selector)
             if heading is not None:
                 text = collapse_node_text(heading)
                 if text:
-                    return text, heading
+                    return text
+        return collapse_node_text(clone)
 
+    @classmethod
+    def _extract_panel_heading(
+        cls, panel: Tag, root: Tag | BeautifulSoup
+    ) -> tuple[str, Tag | None]:
+        """
+        Prefer the tab trigger's programme title over internal panel headings so
+        subsection headings (e.g. 'Eligibility Criteria') never replace programme titles.
+        Falls back to headings inside the panel when no trigger provides a title.
+        """
+        trigger_text = ""
         panel_idx = panel.get("data-tab-panel")
         if panel_idx is not None:
             trigger = root.select_one(f'[data-tab-index="{panel_idx}"]')
             if trigger is not None:
-                # Prefer the trigger heading over any nested mobile accordion copy.
-                trigger_heading = trigger.select_one(".text-h4, .text-h3, span, p")
-                text = collapse_node_text(trigger_heading or trigger)
-                if text:
-                    return text, None
+                trigger_text = cls._extract_trigger_text(trigger)
 
-        panel_id = panel.get("id")
-        if panel_id:
-            trigger = root.select_one(f'[aria-controls="{panel_id}"], a[href="#{panel_id}"]')
-            if trigger is not None:
-                text = collapse_node_text(trigger)
+        if not trigger_text:
+            panel_id = panel.get("id")
+            if panel_id:
+                trigger = root.select_one(f'[aria-controls="{panel_id}"], a[href="#{panel_id}"]')
+                if trigger is not None:
+                    trigger_text = cls._extract_trigger_text(trigger)
+
+        if trigger_text:
+            for selector in (".text-h3", "h1", "h2", "h3", "h4"):
+                for candidate in panel.select(selector):
+                    if collapse_node_text(candidate) == trigger_text:
+                        return trigger_text, candidate
+            return trigger_text, None
+
+        for selector in (".text-h3", "h1", "h2", "h3", "h4"):
+            for heading in panel.select(selector):
+                text = collapse_node_text(heading)
                 if text:
-                    return text, None
+                    return text, heading
 
         return "", None
+
+    @staticmethod
+    def _remove_matched_heading_from_clone(
+        panel: Tag,
+        heading_node: Tag | None,
+        raw_heading: str,
+    ) -> str:
+        """Clone `panel` and remove only the matched descendant heading node, never the panel."""
+        body_clone = BeautifulSoup(str(panel), "html.parser")
+        cloned_panel = body_clone.find(panel.name)
+        if cloned_panel is None:
+            return str(body_clone)
+
+        if heading_node is not None:
+            descendants = [
+                node
+                for node in cloned_panel.find_all(heading_node.name)
+                if collapse_node_text(node) == raw_heading
+            ]
+            target = next(
+                (node for node in descendants if node.attrs == heading_node.attrs),
+                descendants[0] if descendants else None,
+            )
+            if target is not None:
+                target.decompose()
+
+        return str(cloned_panel)
 
     def _extract_programme_sections(self, response) -> tuple[list[_BnmProgrammeSection], str]:
         """
@@ -167,12 +220,9 @@ class BnmSpider(BaseScholarshipSpider):
             if prose is not None:
                 body_html = str(prose)
             else:
-                body_clone = BeautifulSoup(str(panel), "html.parser")
-                if heading_node is not None:
-                    first_h = body_clone.find(heading_node.name)
-                    if first_h is not None:
-                        first_h.decompose()
-                body_html = str(body_clone)
+                body_html = self._remove_matched_heading_from_clone(
+                    panel, heading_node, raw_heading
+                )
 
             if not BeautifulSoup(body_html, "html.parser").get_text(" ", strip=True):
                 continue
@@ -212,11 +262,11 @@ class BnmSpider(BaseScholarshipSpider):
 
         for section in sections:
             section_html = self._compose_programme_html(section, overview_html)
-            yield self.build_raw_item(
+            yield from self.emit_with_pdf_attachments(
                 response,
                 source_url=response.url,
                 title=section.title,
                 programme_id=section.programme_id,
                 raw_html=section_html,
-                attachment_urls=section.attachment_urls,
+                pdf_urls=section.attachment_urls,
             )

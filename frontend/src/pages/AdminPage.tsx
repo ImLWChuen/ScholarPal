@@ -144,6 +144,7 @@ export const AdminPage: React.FC = () => {
   const [loadingSources, setLoadingSources] = useState<boolean>(true);
   const [loadingRetrievals, setLoadingRetrievals] = useState<boolean>(false);
   const [reviewsError, setReviewsError] = useState<string | null>(null);
+  const [sourcesError, setSourcesError] = useState<string | null>(null);
   const [retrievalsError, setRetrievalsError] = useState<string | null>(null);
   const [banner, setBanner] = useState<{ kind: "success" | "danger"; message: string } | null>(
     null
@@ -225,7 +226,7 @@ export const AdminPage: React.FC = () => {
     async (refreshActiveRetrievals = false) => {
       const reqId = ++sourcesReqIdRef.current;
       setLoadingSources(true);
-      setRetrievalsError(null);
+      setSourcesError(null);
       try {
         const sources = await listRetrievalSources();
         if (sourcesReqIdRef.current !== reqId) return;
@@ -245,7 +246,10 @@ export const AdminPage: React.FC = () => {
       } catch (err) {
         if (sourcesReqIdRef.current !== reqId) return;
         const msg = err instanceof ApiError ? err.message : "Failed to load retrieval sources.";
-        setRetrievalsError(msg);
+        setSourcesError(msg);
+        if (refreshActiveRetrievals && selectedSourceIdRef.current) {
+          void loadRetrievals(selectedSourceIdRef.current, retrievalPageRef.current);
+        }
       } finally {
         if (sourcesReqIdRef.current === reqId) {
           setLoadingSources(false);
@@ -453,15 +457,26 @@ export const AdminPage: React.FC = () => {
           </div>
         )}
 
+        {sourcesError && (
+          <div className="alert-banner warning-banner" style={{ marginBottom: "0.75rem" }}>
+            <AlertCircle size={18} />
+            <span>{sourcesError}</span>
+          </div>
+        )}
+
         {retrievalsError ? (
           <div className="alert-banner danger-banner">
             <AlertCircle size={18} />
             <span>{retrievalsError}</span>
           </div>
-        ) : loadingSources || loadingRetrievals ? (
+        ) : loadingSources && retrievalSources.length === 0 ? (
+          <p className="text-sm text-muted">Loading retrieval history...</p>
+        ) : loadingRetrievals ? (
           <p className="text-sm text-muted">Loading retrieval history...</p>
         ) : retrievalSources.length === 0 ? (
-          <p className="text-sm text-muted">No scholarship sources configured yet.</p>
+          sourcesError ? null : (
+            <p className="text-sm text-muted">No scholarship sources configured yet.</p>
+          )
         ) : retrievals.length === 0 ? (
           <p className="text-sm text-muted">
             No crawl retrievals recorded yet for {selectedSource?.source_name ?? "this portal"}.
