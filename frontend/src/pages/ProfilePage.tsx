@@ -45,10 +45,11 @@ import {
   saveSupplementaryProfile,
   SupplementaryProfileData,
 } from "../utils/profileMedia";
+import type { ResumeFieldKey } from "../utils/resumeParser";
 import {
-  extractTextFromUploadedDocument,
-  parseResumeText,
-} from "../utils/resumeParser";
+  ResumeImportModal,
+  ResumeImportSelection,
+} from "../components/ResumeImportModal";
 import "../styles/liquid-glass-dashboard.css";
 
 const VALID_LETTER_GRADES = [
@@ -518,7 +519,7 @@ export const ProfilePage: React.FC = () => {
     useState<ProfileChangeConfirmResponse | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const resumeInputRef = useRef<HTMLInputElement | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
 
   const [cropSrc, setCropSrc] = useState<string | null>(null);
   const [cropZoom, setCropZoom] = useState(1.1);
@@ -584,67 +585,109 @@ export const ProfilePage: React.FC = () => {
     }
   };
 
-  const handleResumeUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (!file) return;
-    setValidationError(null);
-    setApiError(null);
-    try {
-      const rawText = await extractTextFromUploadedDocument(file);
-      const extracted = parseResumeText(rawText);
+  const currentImportValues: Partial<Record<ResumeFieldKey, string>> = {
+    firstName: firstName,
+    lastName: lastName,
+    email: effectiveEmail,
+    secondaryEmail: extras.secondaryEmail,
+    phoneCountryCode: extras.phone ? extras.phoneCountryCode : "",
+    phone: extras.phone.replace(/\D/g, ""),
+    dateOfBirth: extras.dateOfBirth,
+    portfolioUrl: extras.portfolioUrl,
+    nationality: profile?.nationality ?? "",
+    citizenship: profile?.citizenship ?? "",
+    stateOfOrigin: profile?.state_of_origin ?? "",
+    residentialAddress: extras.residentialAddress,
+    studyLevel: profile?.study_level ?? "",
+    enrollmentStatus: extras.enrollmentStatus,
+    fieldOfStudy: profile?.field_of_study ?? "",
+    intendedField: profile?.intended_field ?? "",
+    institution: extras.institution,
+    cgpa: profile?.cgpa != null ? profile.cgpa.toFixed(2) : "",
+    graduationYear: extras.graduationYear,
+  };
 
-      if (extracted.extractedFieldCount === 0 && extracted.qualifications.length === 0) {
-        setValidationError(
-          `Could not auto-extract fields from "${file.name}". Try a text-based PDF, DOCX, or TXT resume.`
+  const handleApplyImport = (selection: ResumeImportSelection) => {
+    const f = selection.fields;
+    const validStudyLevels = STUDY_LEVEL_OPTIONS as string[];
+
+    setDraft((prev) => ({
+      ...prev,
+      firstName: f.firstName ?? prev.firstName,
+      lastName: f.lastName ?? prev.lastName,
+      primaryEmail: f.email ?? prev.primaryEmail,
+      confirmNewEmail: f.email ?? prev.confirmNewEmail,
+      nationality: f.nationality ?? prev.nationality,
+      citizenship: f.citizenship ?? prev.citizenship,
+      state_of_origin: f.stateOfOrigin ?? prev.state_of_origin,
+      study_level:
+        f.studyLevel && validStudyLevels.includes(f.studyLevel)
+          ? f.studyLevel
+          : prev.study_level,
+      cgpaDraft: f.cgpa ?? prev.cgpaDraft,
+      field_of_study: f.fieldOfStudy ?? prev.field_of_study,
+      intended_field: f.intendedField ?? prev.intended_field,
+    }));
+
+    setExtrasDraft((prev) => {
+      const base = isEditing || isFirstTimeSetup ? prev : extras;
+      const code = f.phoneCountryCode ?? base.phoneCountryCode;
+
+      const qualifications = [...base.academicQualifications];
+      for (const incoming of selection.qualifications) {
+        const idx = qualifications.findIndex(
+          (q) =>
+            q.level === incoming.level &&
+            (q.institution.trim().toLowerCase() === incoming.institution.trim().toLowerCase() ||
+              !q.institution.trim() ||
+              !incoming.institution.trim())
         );
-        return;
+        if (idx >= 0) {
+          const existing = qualifications[idx];
+          qualifications[idx] = {
+            ...incoming,
+            id: existing.id,
+            subjects: incoming.subjects.length > 0 ? incoming.subjects : existing.subjects,
+          };
+        } else {
+          qualifications.push(incoming);
+        }
       }
 
-      setDraft((prev) => ({
-        ...prev,
-        firstName: extracted.firstName ?? prev.firstName,
-        lastName: extracted.lastName ?? prev.lastName,
-        primaryEmail: extracted.email ?? prev.primaryEmail,
-        confirmNewEmail: extracted.email ?? prev.confirmNewEmail,
-        nationality: extracted.nationality ?? prev.nationality,
-        citizenship: extracted.citizenship ?? prev.citizenship,
-        state_of_origin: extracted.stateOfOrigin ?? prev.state_of_origin,
-        study_level: extracted.studyLevel ?? prev.study_level,
-        cgpaDraft: extracted.cgpa ?? prev.cgpaDraft,
-        field_of_study: extracted.fieldOfStudy ?? prev.field_of_study,
-        intended_field: extracted.intendedField ?? prev.intended_field,
-      }));
+      const knownTitles = new Set(base.leadershipItems.map((l) => l.title.trim().toLowerCase()));
+      const leadershipItems = [
+        ...base.leadershipItems,
+        ...selection.leadership.filter((l) => !knownTitles.has(l.title.trim().toLowerCase())),
+      ];
 
-      setExtrasDraft((prev) => ({
-        ...prev,
-        phoneCountryCode: extracted.phoneCountryCode ?? prev.phoneCountryCode,
-        phone: extracted.phone
-          ? formatPhoneDigits(
-              extracted.phoneCountryCode ?? prev.phoneCountryCode,
-              extracted.phone
-            )
-          : prev.phone,
-        portfolioUrl: extracted.portfolioUrl ?? prev.portfolioUrl,
-        institution: extracted.institution ?? prev.institution,
-        graduationYear: extracted.graduationYear ?? prev.graduationYear,
-        academicQualifications:
-          extracted.qualifications.length > 0
-            ? extracted.qualifications
-            : prev.academicQualifications,
-        leadershipItems:
-          extracted.leadershipItems.length > 0
-            ? [...prev.leadershipItems, ...extracted.leadershipItems]
-            : prev.leadershipItems,
-      }));
+      return {
+        ...base,
+        secondaryEmail: f.secondaryEmail ?? base.secondaryEmail,
+        phoneCountryCode: code,
+        phone: f.phone ? formatPhoneDigits(code, f.phone) : base.phone,
+        dateOfBirth: f.dateOfBirth ?? base.dateOfBirth,
+        portfolioUrl: f.portfolioUrl ?? base.portfolioUrl,
+        residentialAddress: f.residentialAddress ?? base.residentialAddress,
+        institution: f.institution ?? base.institution,
+        graduationYear: f.graduationYear ?? base.graduationYear,
+        enrollmentStatus:
+          f.enrollmentStatus && ENROLLMENT_STATUS_OPTIONS.includes(f.enrollmentStatus)
+            ? f.enrollmentStatus
+            : base.enrollmentStatus,
+        academicQualifications: qualifications,
+        leadershipItems,
+      };
+    });
 
-      setIsEditing(true);
-      setStatusMsg(
-        `Extracted ${extracted.extractedFieldCount} field(s) from "${file.name}". Review the highlighted fields and click Save.`
-      );
-    } catch {
-      setValidationError(`Unable to read "${file.name}". Please upload a valid document.`);
-    }
+    const appliedCount =
+      Object.keys(f).length + selection.qualifications.length + selection.leadership.length;
+    setImportOpen(false);
+    setValidationError(null);
+    setApiError(null);
+    setIsEditing(true);
+    setStatusMsg(
+      `Imported ${appliedCount} item(s) from your document. Review the details below, then click Save.`
+    );
   };
 
   const startEditing = () => {
@@ -1112,7 +1155,7 @@ export const ProfilePage: React.FC = () => {
 
   return (
     <form className="lg-about-wrapper" onSubmit={handleSave}>
-      {/* Hidden file inputs for profile picture & resume auto-fill */}
+      {/* Hidden file input for profile picture */}
       <input
         ref={fileInputRef}
         type="file"
@@ -1121,13 +1164,12 @@ export const ProfilePage: React.FC = () => {
         style={{ display: "none" }}
         aria-label="Upload profile picture"
       />
-      <input
-        ref={resumeInputRef}
-        type="file"
-        accept=".pdf,.doc,.docx,.txt,.md,.csv,.json"
-        onChange={handleResumeUpload}
-        style={{ display: "none" }}
-        aria-label="Upload resume or document to auto-fill profile"
+
+      <ResumeImportModal
+        open={importOpen}
+        onClose={() => setImportOpen(false)}
+        onApply={handleApplyImport}
+        currentValues={currentImportValues}
       />
 
       {/* Profile Picture Crop & Resize Modal */}
@@ -1226,7 +1268,7 @@ export const ProfilePage: React.FC = () => {
           <button
             type="button"
             className="lg-edit-icon-btn"
-            onClick={() => resumeInputRef.current?.click()}
+            onClick={() => setImportOpen(true)}
             aria-label="Upload Resume"
             title="Upload resume or CV to auto-fill fields"
           >
