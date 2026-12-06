@@ -12,6 +12,10 @@ import {
   XCircle,
 } from "lucide-react";
 import {
+  AdminReviewDraftUpdateRequestDto,
+  RequirementVerificationInsightDto,
+  updateAdminReviewDraft,
+  reverifyAdminReview,
   AdminReviewDecision,
   AdminReviewDetailDto,
   AdminReviewQueueItemDto,
@@ -79,6 +83,159 @@ function omitKey<T>(record: Record<string, T>, key: string): Record<string, T> {
   return next;
 }
 
+function VerificationEvidence({ insight }: { insight?: RequirementVerificationInsightDto }) {
+  if (!insight) return null;
+  const loc = insight.excerpt_location;
+  const numeric = insight.numeric_precheck;
+  return <section className="review-insight" aria-label="Verification evidence">
+    <strong>Source match</strong>
+    {loc && <><span className="cycle-badge">{loc.status.replaceAll("_", " ")}
+      {loc.match_type && ` · ${loc.match_type.replaceAll("_", " ")}`}
+      {loc.score != null && ` · ${loc.score.toFixed(1)}%`}</span>
+      {loc.matched_text && <blockquote>{loc.matched_text}</blockquote>}
+      {loc.context && <details><summary>Snapshot context</summary><p>{loc.context}</p></details>}
+      {loc.warnings.map(w => <small key={w}>{w.replaceAll("_", " ")}</small>)}</>}
+    {numeric && <><strong>Numeric check · {numeric.verdict ?? "Undetermined"}</strong>
+      <span>{numeric.reason_code.replaceAll("_", " ")}. {numeric.explanation}</span>
+      {numeric.qualifiers.map(q => <span className="review-qualifier" key={q}>Qualifier warning · {q}</span>)}</>}
+    <strong>Evidence verdict · {insight.jev_label ?? "Awaiting verification"}</strong>
+    {insight.confidence != null && <span>Confidence {(100 * insight.confidence).toFixed(1)}%</span>}
+    {insight.probabilities && <div>{["supported","contradicted","unclear"].map(k =>
+      <span key={k}>{k} {insight.probabilities?.[k] == null ? "—" : `${(100 * insight.probabilities[k]).toFixed(1)}%`}　</span>)}</div>}
+  </section>;
+}
+
+const ruleTypes = ["academic_cgpa","academic_spm","academic_cgpa_or_spm","household_income",
+  "household_income_max","nationality","study_level","state_of_origin","field_of_study",
+  "stem_field","age_max","work_experience_years","leadership_assessment","subjective_requirement"];
+const ruleOperators = ["eq","gte","lte","lt","gt","in","contains"];
+
+function DraftEditor({detail,busy,cancel,save}: {
+  detail: AdminReviewDetailDto; busy: boolean; cancel: () => void;
+  save: (payload: AdminReviewDraftUpdateRequestDto, verify: boolean) => void;
+}) {
+  const [rules,setRules] = useState(() => detail.requirements.map(r => ({key:r.id, row:r} as
+    {key:string;row?:AdminReviewDetailDto["requirements"][number]})));
+  const [docs,setDocs] = useState(() => detail.required_documents.map(d => ({key:d.id,row:d} as
+    {key:string;row?:AdminReviewDetailDto["required_documents"][number]})));
+  const [error,setError] = useState("");
+  function submit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    const read = (name:string) => String(data.get(name) ?? "").trim();
+    try {
+      const deadline = read("deadline");
+      const requirements = rules.map(({key,row}) => {
+        const raw = read(key+"-value");
+        let value: unknown = raw;
+        try { value = JSON.parse(raw); } catch {
+          if (/^[\[{"\]]/.test(raw)) throw new Error("Enter valid JSON for the requirement value.");
+        }
+        return {id:row?.id,type:read(key+"-type"),operator:read(key+"-operator"),value,
+          is_mandatory:data.has(key+"-mandatory"),is_subjective:data.has(key+"-subjective"),
+          source_excerpt:read(key+"-excerpt") || null};
+      });
+      const payload: AdminReviewDraftUpdateRequestDto = {
+        title:read("title"),application_cycle:read("cycle"),description:read("description"),
+        expected_status:detail.review_status as VersionStatus,notes:read("notes") || undefined,
+        requirements,required_documents:docs.map(({key,row}) => ({
+          id:row?.id,name:read(key+"-name"),is_mandatory:data.has(key+"-mandatory"),
+          description:read(key+"-description") || null,format_instructions:read(key+"-format") || null
+        }))
+      };
+      if (!deadline) payload.clear_deadline = true;
+      else if (deadline !== detail.deadline?.slice(0,10)) payload.deadline = deadline+"T23:59:59Z";
+      setError("");
+      const button = (event.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null;
+      save(payload, button?.value === "verify");
+    } catch (err) { setError(err instanceof Error ? err.message : "Invalid draft values."); }
+  }
+  return <form className="review-editor" onSubmit={submit}><fieldset disabled={busy}>
+    <legend>Edit draft</legend>
+    <div className="review-editor-grid">
+      <label>Title<input required maxLength={255} name="title" defaultValue={detail.title}/></label>
+      <label>Application cycle<input required maxLength={64} name="cycle" defaultValue={detail.application_cycle ?? ""}/></label>
+      <label>Deadline (UTC)<input type="date" name="deadline" defaultValue={detail.deadline?.slice(0,10)}/></label>
+      <label>Description<textarea name="description" maxLength={10000} defaultValue={detail.description ?? ""}/></label>
+    </div>
+    <h4>Requirements</h4>
+    {rules.map(({key,row},i) => <fieldset key={key} className="review-editor-grid"><legend>Requirement {i+1}</legend>
+      <label>Type<select name={key+"-type"} defaultValue={row?.type}>{ruleTypes.map(t=><option key={t}>{t}</option>)}</select></label>
+      <label>Operator<select name={key+"-operator"} defaultValue={row?.operator}>{ruleOperators.map(o=><option key={o}>{o}</option>)}</select></label>
+      <label>Value (text or JSON)<input required name={key+"-value"} defaultValue={JSON.stringify(row?.value)}/></label>
+      <label>Source excerpt<textarea name={key+"-excerpt"} defaultValue={row?.source_excerpt ?? ""}/></label>
+      <label><input type="checkbox" name={key+"-mandatory"} defaultChecked={row?.is_mandatory ?? true}/> Mandatory</label>
+      <label><input type="checkbox" name={key+"-subjective"} defaultChecked={row?.is_subjective}/> Subjective</label>
+      <button type="button" onClick={()=>setRules(r=>r.filter(x=>x.key!==key))}>Remove requirement</button>
+    </fieldset>)}
+    <button type="button" onClick={()=>setRules(r=>[...r,{key:crypto.randomUUID()}])}>Add requirement</button>
+    <h4>Required documents</h4>
+    {docs.map(({key,row},i)=><fieldset key={key} className="review-editor-grid"><legend>Document {i+1}</legend>
+      <label>Name<input required maxLength={255} name={key+"-name"} defaultValue={row?.name}/></label>
+      <label>Description<textarea name={key+"-description"} defaultValue={row?.description ?? ""}/></label>
+      <label>Format instructions<textarea name={key+"-format"} defaultValue={row?.format_instructions ?? ""}/></label>
+      <label><input type="checkbox" name={key+"-mandatory"} defaultChecked={row?.is_mandatory ?? true}/> Mandatory</label>
+      <button type="button" onClick={()=>setDocs(d=>d.filter(x=>x.key!==key))}>Remove document</button>
+    </fieldset>)}
+    <button type="button" onClick={()=>setDocs(d=>[...d,{key:crypto.randomUUID()}])}>Add document</button>
+    <label>Revision notes<textarea name="notes" maxLength={2000}/></label>
+    {error && <p role="alert">{error}</p>}
+    <p>Publication requires a separate approval.</p>
+    <div className="review-edit-actions"><button type="submit">Save Draft</button>
+      <button type="submit" value="verify">Save &amp; Re-verify</button>
+      <button type="button" onClick={cancel}>Cancel</button></div>
+  </fieldset></form>;
+}
+
+
+interface PaginationControlsProps {
+  page: number;
+  totalPages?: number;
+  canNext: boolean;
+  loading: boolean;
+  onPageChange: (nextPage: number) => void;
+}
+
+const PaginationControls: React.FC<PaginationControlsProps> = ({
+  page,
+  totalPages,
+  canNext,
+  loading,
+  onPageChange,
+}) => (
+  <div
+    style={{
+      display: "flex",
+      justifyContent: "space-between",
+      alignItems: "center",
+      marginTop: "1rem",
+    }}
+  >
+    <span className="text-sm text-muted">
+      Page {page + 1}
+      {totalPages !== undefined ? ` of ${Math.max(1, totalPages)}` : ""}
+    </span>
+    <div style={{ display: "flex", gap: "0.5rem" }}>
+      <Button
+        variant="secondary"
+        size="sm"
+        onClick={() => onPageChange(Math.max(0, page - 1))}
+        disabled={loading || page === 0}
+      >
+        Previous
+      </Button>
+      <Button
+        variant="secondary"
+        size="sm"
+        onClick={() => onPageChange(page + 1)}
+        disabled={loading || !canNext}
+      >
+        Next
+      </Button>
+    </div>
+  </div>
+);
+
 export const AdminPage: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState<QueueFilter>("reviewable");
   const [page, setPage] = useState<number>(0);
@@ -88,6 +245,7 @@ export const AdminPage: React.FC = () => {
   const [retrievalPage, setRetrievalPage] = useState<number>(0);
   const [retrievals, setRetrievals] = useState<RetrievalHistoryItemDto[]>([]);
   const [detailsById, setDetailsById] = useState<Record<string, AdminReviewDetailDto>>({});
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [detailLoadingIds, setDetailLoadingIds] = useState<Record<string, boolean>>({});
   const [notesById, setNotesById] = useState<Record<string, string>>({});
@@ -96,6 +254,7 @@ export const AdminPage: React.FC = () => {
   const [loadingSources, setLoadingSources] = useState<boolean>(true);
   const [loadingRetrievals, setLoadingRetrievals] = useState<boolean>(false);
   const [reviewsError, setReviewsError] = useState<string | null>(null);
+  const [sourcesError, setSourcesError] = useState<string | null>(null);
   const [retrievalsError, setRetrievalsError] = useState<string | null>(null);
   const [banner, setBanner] = useState<{ kind: "success" | "danger"; message: string } | null>(
     null
@@ -145,39 +304,12 @@ export const AdminPage: React.FC = () => {
     }
   }, []);
 
-  const loadRetrievalSources = useCallback(async () => {
-    const reqId = ++sourcesReqIdRef.current;
-    setLoadingSources(true);
-    setRetrievalsError(null);
-    try {
-      const sources = await listRetrievalSources();
-      if (sourcesReqIdRef.current !== reqId) return;
-      setRetrievalSources(sources);
-      const currentSelected = selectedSourceIdRef.current;
-      const stillExists = currentSelected
-        ? sources.some((src) => src.source_id === currentSelected)
-        : false;
-      if (!stillExists) {
-        const defaultSource =
-          sources.find((src) => src.total_retrievals > 0) ?? sources[0] ?? null;
-        setSelectedSourceId(defaultSource ? defaultSource.source_id : null);
-        setRetrievalPage(0);
-      }
-    } catch (err) {
-      if (sourcesReqIdRef.current !== reqId) return;
-      const msg = err instanceof ApiError ? err.message : "Failed to load retrieval sources.";
-      setRetrievalsError(msg);
-    } finally {
-      if (sourcesReqIdRef.current === reqId) {
-        setLoadingSources(false);
-      }
-    }
-  }, []);
-
   const loadRetrievals = useCallback(async (sourceId: string | null, targetPage: number) => {
     if (!sourceId) {
+      retrievalReqIdRef.current += 1;
       setRetrievals([]);
       setLoadingRetrievals(false);
+      setRetrievalsError(null);
       return;
     }
     const reqId = ++retrievalReqIdRef.current;
@@ -202,6 +334,43 @@ export const AdminPage: React.FC = () => {
     }
   }, []);
 
+  const loadRetrievalSources = useCallback(
+    async (refreshActiveRetrievals = false) => {
+      const reqId = ++sourcesReqIdRef.current;
+      setLoadingSources(true);
+      setSourcesError(null);
+      try {
+        const sources = await listRetrievalSources();
+        if (sourcesReqIdRef.current !== reqId) return;
+        setRetrievalSources(sources);
+        const currentSelected = selectedSourceIdRef.current;
+        const stillExists = currentSelected
+          ? sources.some((src) => src.source_id === currentSelected)
+          : false;
+        if (!stillExists) {
+          const defaultSource =
+            sources.find((src) => src.total_retrievals > 0) ?? sources[0] ?? null;
+          setSelectedSourceId(defaultSource ? defaultSource.source_id : null);
+          setRetrievalPage(0);
+        } else if (refreshActiveRetrievals && currentSelected) {
+          void loadRetrievals(currentSelected, retrievalPageRef.current);
+        }
+      } catch (err) {
+        if (sourcesReqIdRef.current !== reqId) return;
+        const msg = err instanceof ApiError ? err.message : "Failed to load retrieval sources.";
+        setSourcesError(msg);
+        if (refreshActiveRetrievals && selectedSourceIdRef.current) {
+          void loadRetrievals(selectedSourceIdRef.current, retrievalPageRef.current);
+        }
+      } finally {
+        if (sourcesReqIdRef.current === reqId) {
+          setLoadingSources(false);
+        }
+      }
+    },
+    [loadRetrievals]
+  );
+
   useEffect(() => {
     void loadQueue(statusFilter, page).catch(() => undefined);
   }, [statusFilter, page, loadQueue]);
@@ -217,8 +386,7 @@ export const AdminPage: React.FC = () => {
   const handleRefreshAll = () => {
     setRefreshWarning(null);
     void loadQueue(statusFilterRef.current, pageRef.current).catch(() => undefined);
-    void loadRetrievalSources();
-    void loadRetrievals(selectedSourceIdRef.current, retrievalPageRef.current);
+    void loadRetrievalSources(true);
   };
 
   const handleSelectSource = (sourceId: string) => {
@@ -318,6 +486,42 @@ export const AdminPage: React.FC = () => {
     }
   };
 
+  async function changeDraft(id: string, verify: boolean, payload?: AdminReviewDraftUpdateRequestDto) {
+    setSubmittingIds(prev => ({...prev,[id]:true}));
+    setBanner(null);
+    setRefreshWarning(null);
+    let updated: AdminReviewDetailDto | undefined;
+    try {
+      if (payload) {
+        updated = await updateAdminReviewDraft(id,payload);
+        setEditingId(null);
+      }
+      if (verify) updated = await reverifyAdminReview(id);
+      setBanner({kind:"success",message:payload
+        ? (verify ? "Draft saved and evidence re-verified." : "Draft saved.")
+        : "Evidence re-verified."});
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Request failed.";
+      setBanner({kind:"danger",message:(updated ? "Draft saved. Re-verification failed. " : "") + message});
+      if (err instanceof ApiError && err.status===409) {
+        setEditingId(null);
+        await loadQueue(statusFilterRef.current,pageRef.current).catch(()=>undefined);
+      }
+    } finally {
+      if (updated) {
+        const filter = statusFilterRef.current;
+        const pageNumber = pageRef.current;
+        try { await loadQueue(filter,pageNumber); }
+        catch { setRefreshWarning("The change was saved. Refresh to update the queue."); }
+        if (filter===statusFilterRef.current && pageNumber===pageRef.current) {
+          setDetailsById(prev => ({...prev,[id]:updated!}));
+          setExpandedId(id);
+        }
+      }
+      setSubmittingIds(prev => omitKey(prev,id));
+    }
+  }
+
   const selectedSource =
     retrievalSources.find((src) => src.source_id === selectedSourceId) ?? null;
 
@@ -401,15 +605,26 @@ export const AdminPage: React.FC = () => {
           </div>
         )}
 
+        {sourcesError && (
+          <div className="alert-banner warning-banner" style={{ marginBottom: "0.75rem" }}>
+            <AlertCircle size={18} />
+            <span>{sourcesError}</span>
+          </div>
+        )}
+
         {retrievalsError ? (
           <div className="alert-banner danger-banner">
             <AlertCircle size={18} />
             <span>{retrievalsError}</span>
           </div>
-        ) : loadingSources || loadingRetrievals ? (
+        ) : loadingSources && retrievalSources.length === 0 ? (
+          <p className="text-sm text-muted">Loading retrieval history...</p>
+        ) : loadingRetrievals ? (
           <p className="text-sm text-muted">Loading retrieval history...</p>
         ) : retrievalSources.length === 0 ? (
-          <p className="text-sm text-muted">No scholarship sources configured yet.</p>
+          sourcesError ? null : (
+            <p className="text-sm text-muted">No scholarship sources configured yet.</p>
+          )
         ) : retrievals.length === 0 ? (
           <p className="text-sm text-muted">
             No crawl retrievals recorded yet for {selectedSource?.source_name ?? "this portal"}.
@@ -473,42 +688,20 @@ export const AdminPage: React.FC = () => {
             {(retrievalPage > 0 ||
               (selectedSource !== null &&
                 (retrievalPage + 1) * RETRIEVAL_PAGE_SIZE < selectedSource.total_retrievals)) && (
-              <div
-                style={{
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  marginTop: "1rem",
-                }}
-              >
-                <span className="text-sm text-muted">
-                  Page {retrievalPage + 1}
-                  {selectedSource ? ` of ${Math.max(1, Math.ceil(selectedSource.total_retrievals / RETRIEVAL_PAGE_SIZE))}` : ""}
-                </span>
-                <div style={{ display: "flex", gap: "0.5rem" }}>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => setRetrievalPage((p) => Math.max(0, p - 1))}
-                    disabled={loadingRetrievals || retrievalPage === 0}
-                  >
-                    Previous
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => setRetrievalPage((p) => p + 1)}
-                    disabled={
-                      loadingRetrievals ||
-                      (selectedSource !== null &&
-                        (retrievalPage + 1) * RETRIEVAL_PAGE_SIZE >=
-                          selectedSource.total_retrievals)
-                    }
-                  >
-                    Next
-                  </Button>
-                </div>
-              </div>
+              <PaginationControls
+                page={retrievalPage}
+                totalPages={
+                  selectedSource
+                    ? Math.ceil(selectedSource.total_retrievals / RETRIEVAL_PAGE_SIZE)
+                    : undefined
+                }
+                canNext={
+                  selectedSource === null ||
+                  (retrievalPage + 1) * RETRIEVAL_PAGE_SIZE < selectedSource.total_retrievals
+                }
+                loading={loadingRetrievals}
+                onPageChange={setRetrievalPage}
+              />
             )}
           </>
         )}
@@ -643,6 +836,15 @@ export const AdminPage: React.FC = () => {
                             </div>
                           )}
 
+                          {detail.version_id && !isTerminal && (editingId===itemId
+                            ? <DraftEditor key={itemId} detail={detail} busy={isSubmitting}
+                                cancel={()=>setEditingId(null)}
+                                save={(payload,verify)=>void changeDraft(itemId,verify,payload)}/>
+                            : <div className="review-edit-actions">
+                                <Button size="sm" disabled={isSubmitting} onClick={()=>setEditingId(itemId)}>Edit Draft</Button>
+                                <Button size="sm" disabled={isSubmitting} onClick={()=>void changeDraft(itemId,true)}>Re-verify Evidence</Button>
+                              </div>)}
+
                           <div className="review-detail-grid">
                             <div className="extracted-criteria-box">
                               <span className="box-title">
@@ -666,6 +868,7 @@ export const AdminPage: React.FC = () => {
                                           {req.operator} {formatRuleValue(req.value)}
                                         </code>
                                       </div>
+                                      <VerificationEvidence insight={detail.requirement_verifications?.find(v=>v.requirement_id===req.id)}/>
                                       {req.source_excerpt && (
                                         <blockquote className="crit-excerpt">
                                           "{req.source_excerpt}"
@@ -748,7 +951,8 @@ export const AdminPage: React.FC = () => {
                               <ul className="review-audit-list">
                                 {detail.audit_history.map((entry) => (
                                   <li key={entry.id}>
-                                    <strong>{entry.action}</strong> by{" "}
+                                    <strong>{entry.action === "version_corrected" ? "Draft corrected" :
+                                      entry.action === "evidence_reverified" ? "Evidence re-verified" : entry.action}</strong> by{" "}
                                     <code>{entry.actor_id ?? "system"}</code> at{" "}
                                     {formatDateTime(entry.timestamp)}
                                     {typeof entry.changes?.notes === "string" &&
@@ -839,34 +1043,12 @@ export const AdminPage: React.FC = () => {
         )}
 
         {(page > 0 || reviews.length === PAGE_SIZE) && (
-          <div
-            style={{
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
-              marginTop: "1rem",
-            }}
-          >
-            <span className="text-sm text-muted">Page {page + 1}</span>
-            <div style={{ display: "flex", gap: "0.5rem" }}>
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => setPage((p) => Math.max(0, p - 1))}
-                disabled={loadingReviews || page === 0}
-              >
-                Previous
-              </Button>
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => setPage((p) => p + 1)}
-                disabled={loadingReviews || reviews.length < PAGE_SIZE}
-              >
-                Next
-              </Button>
-            </div>
-          </div>
+          <PaginationControls
+            page={page}
+            canNext={reviews.length === PAGE_SIZE}
+            loading={loadingReviews}
+            onPageChange={setPage}
+          />
         )}
       </Card>
     </div>

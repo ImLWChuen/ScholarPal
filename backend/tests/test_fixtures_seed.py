@@ -214,3 +214,46 @@ def test_seed_data_sync_backfills_missing_source_config(sync_session: Session):
         updated.config["listing_url"] == "https://www.yayasankhazanah.com.my/scholarship-programmes"
     )
     assert updated.config["crawl_delay"] == 9
+
+
+def test_seed_dev_admin_user_from_env_and_skip_in_production(
+    sync_session: Session, monkeypatch: pytest.MonkeyPatch
+):
+    """Verify optional dev admin seeding works in dev/test and is ignored in production."""
+    from app.core.config import settings
+    from app.core.security import verify_password
+
+    monkeypatch.setattr(settings, "ENVIRONMENT", "production")
+    monkeypatch.setattr(settings, "SEED_ADMIN_EMAIL", "admin1@scholarpal.my")
+    monkeypatch.setattr(settings, "SEED_ADMIN_PASSWORD", "admin1scholarpal")
+    seed_data_sync(sync_session)
+    assert (
+        sync_session.execute(select(User).where(User.email == "admin1@scholarpal.my"))
+        .scalars()
+        .first()
+        is None
+    )
+
+    monkeypatch.setattr(settings, "ENVIRONMENT", "development")
+    seed_data_sync(sync_session)
+    admin = (
+        sync_session.execute(select(User).where(User.email == "admin1@scholarpal.my"))
+        .scalars()
+        .first()
+    )
+    assert admin is not None
+    assert admin.role == UserRole.ADMINISTRATOR.value
+    assert admin.is_active is True
+    assert admin.is_verified is True
+    assert verify_password("admin1scholarpal", admin.hashed_password)
+
+    # Idempotent re-seed with updated password refreshes hash without duplicating user
+    monkeypatch.setattr(settings, "SEED_ADMIN_PASSWORD", "updatedadminpass")
+    seed_data_sync(sync_session)
+    admins = (
+        sync_session.execute(select(User).where(User.email == "admin1@scholarpal.my"))
+        .scalars()
+        .all()
+    )
+    assert len(admins) == 1
+    assert verify_password("updatedadminpass", admins[0].hashed_password)

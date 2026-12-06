@@ -19,9 +19,11 @@ import asyncio
 import logging
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
+from uuid import NAMESPACE_DNS, uuid5
 
 from sqlalchemy import select
 
+from app.core.config import settings
 from app.core.db import AsyncSessionLocal
 from app.core.fixtures import (
     FIXTURE_ADMINISTRATORS,
@@ -33,6 +35,7 @@ from app.core.fixtures import (
     FIXTURE_STUDENT_PROFILES,
     FIXTURE_STUDENT_USERS,
 )
+from app.core.security import get_password_hash, verify_password
 from app.domain import (
     Application,
     ApplicationStage,
@@ -117,9 +120,14 @@ SAMPLE_SOURCES = [
     },
     {
         "id": "src-yayasan-petronas",
-        "name": "Yayasan PETRONAS",
-        "base_url": "https://www.yayasanpetronas.com.my",
-        "config": {"crawl_delay": 2, "timeout": 15},
+        "name": "PETRONAS",
+        "base_url": "https://www.petronas.com/careers/students-graduates",
+        "config": {
+            "spider_name": "petronas",
+            "listing_url": "https://www.petronas.com/careers/students-graduates",
+            "crawl_delay": 2,
+            "timeout": 15,
+        },
         "schedule": "0 5 * * *",
         "is_active": True,
     },
@@ -371,6 +379,51 @@ DEMO_NOTIFICATION = {
 }
 
 
+_DEV_SEED_ENVIRONMENTS = frozenset({"development", "dev", "local", "test"})
+
+
+def _resolve_dev_seed_admin() -> tuple[str, str, str] | None:
+    """Return (email, password, full_name) for optional dev-only admin seeding."""
+    if settings.ENVIRONMENT.strip().lower() not in _DEV_SEED_ENVIRONMENTS:
+        return None
+    email = (settings.SEED_ADMIN_EMAIL or "").strip().lower()
+    password = settings.SEED_ADMIN_PASSWORD or ""
+    if not email or not password:
+        return None
+    full_name = (settings.SEED_ADMIN_FULL_NAME or "").strip() or "ScholarPal Admin"
+    return email, password, full_name
+
+
+def _sync_dev_admin_user(
+    session: AsyncSession | Session,
+    existing: User | None,
+    email: str,
+    password: str,
+    full_name: str,
+) -> bool:
+    """Create or promote the configured dev admin user with a hashed password."""
+    if existing is None:
+        session.add(
+            User(
+                id=f"admin-dev-{uuid5(NAMESPACE_DNS, email)}",
+                email=email,
+                hashed_password=get_password_hash(password),
+                full_name=full_name,
+                role=UserRole.ADMINISTRATOR.value,
+                is_active=True,
+                is_verified=True,
+            )
+        )
+        return True
+
+    existing.role = UserRole.ADMINISTRATOR.value
+    existing.is_active = True
+    existing.is_verified = True
+    if not existing.hashed_password or not verify_password(password, existing.hashed_password):
+        existing.hashed_password = get_password_hash(password)
+    return False
+
+
 def _build_seed_sources() -> list[dict[str, Any]]:
     """Combine primary and fixture sources without duplicating source IDs."""
     all_sources = list(SAMPLE_SOURCES)
@@ -419,6 +472,13 @@ async def _seed_with_async_session(session: AsyncSession) -> None:
         if not existing.scalars().first():
             session.add(User(**user_data))
             logger.info(f"Seeded user: {user_data['full_name']} ({user_data['role']})")
+    if dev_admin := _resolve_dev_seed_admin():
+        email, password, full_name = dev_admin
+        existing_dev_admin = (
+            (await session.execute(select(User).where(User.email == email))).scalars().first()
+        )
+        if _sync_dev_admin_user(session, existing_dev_admin, email, password, full_name):
+            logger.info(f"Seeded dev administrator: {email}")
     await session.flush()
 
     # 2. Seed Sources: 5 Monitored Malaysian Scholarship Sources
@@ -563,6 +623,12 @@ def seed_data_sync(session: Session) -> None:
     for user_data in all_users:
         if not session.execute(select(User).where(User.id == user_data["id"])).scalars().first():
             session.add(User(**user_data))
+    if dev_admin := _resolve_dev_seed_admin():
+        email, password, full_name = dev_admin
+        existing_dev_admin = (
+            session.execute(select(User).where(User.email == email)).scalars().first()
+        )
+        _sync_dev_admin_user(session, existing_dev_admin, email, password, full_name)
     session.flush()
 
     # 2. Sources

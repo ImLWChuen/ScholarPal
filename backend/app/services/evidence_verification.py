@@ -1,0 +1,215 @@
+from collections.abc import Sequence
+from uuid import uuid4
+
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.clients.evidence_verifier.base import (
+    EvidenceVerifier,
+    EvidenceVerifierError,
+    VerificationClaim,
+    VerificationOutcome,
+)
+from app.clients.evidence_verifier.factory import create_evidence_verifier
+from app.core.config import settings
+from app.domain.eligibility_impact.models import Requirement
+from app.domain.extraction_review.models import EvidenceCheck
+from app.domain.extraction_review.schemas import EvidenceVerificationHandoff, ExtractedRequirement
+from app.domain.scholarship_discovery.models import ScholarshipVersion
+from app.domain.shared_enums import EvidenceLabel
+from app.repositories.retrieval_repository import retrieval_repository
+from app.services.numeric_verifier import verify_numeric_claim
+from app.services.source_excerpt import locate_excerpt
+
+
+def _outcome(
+    claim,
+    layer,
+    explanation,
+    *,
+    label=EvidenceLabel.UNCLEAR,
+    confidence=0.0,
+    provider="deterministic",
+):
+    probs = {"supported": 0.0, "contradicted": 0.0, "unclear": 1.0}
+    if label != EvidenceLabel.UNCLEAR:
+        probs[label.value] = confidence
+        probs["unclear"] = round(1 - confidence, 4)
+    return VerificationOutcome(
+        claim_id=claim.claim_id,
+        layer_used=layer,
+        label=label,
+        confidence=confidence,
+        provider_name=provider,
+        probabilities=probs,
+        evidence_excerpt=claim.source_excerpt,
+        excerpt_location=claim.excerpt_location,
+        qualifier_warning=bool(claim.qualifiers_in_excerpt_only),
+        qualifiers=claim.qualifiers_in_excerpt_only,
+        explanation=explanation,
+    )
+
+
+class EvidenceVerificationService:
+    async def verify_handoffs(
+        self,
+        *,
+        snapshot: str,
+        handoffs: Sequence[EvidenceVerificationHandoff],
+        verifier: EvidenceVerifier | None = None,
+    ) -> list[VerificationOutcome]:
+        outcomes = {}
+        deferred = []
+        ids = [h.requirement_id or f"claim_{i}" for i, h in enumerate(handoffs)]
+        if len(set(ids)) != len(ids):
+            raise ValueError("Claim IDs must be unique")
+        for claim_id, handoff in zip(ids, handoffs, strict=True):
+            req = handoff.requirement
+            loc = locate_excerpt(snapshot, req.source_excerpt)
+            claim = VerificationClaim(
+                claim_id=claim_id,
+                req_type=req.type.value,
+                operator=req.operator.value,
+                value=req.value,
+                is_subjective=req.is_subjective,
+                is_mandatory=req.is_mandatory,
+                programme_scope=handoff.programme_scope,
+                contextual_claim=handoff.contextual_claim,
+                source_excerpt=loc["matched_text"],
+                excerpt_location=loc,
+                qualifiers_in_excerpt_only=handoff.qualifiers_in_excerpt_only,
+            )
+            if loc["status"] != "located":
+                reason = ", ".join([loc["status"], *loc["warnings"]])
+                outcomes[claim_id] = _outcome(claim, "layer1_locator", reason)
+                continue
+            numeric = verify_numeric_claim(
+                req_type=claim.req_type,
+                operator=claim.operator,
+                value=claim.value,
+                source_excerpt=claim.source_excerpt,
+                excerpt_location=loc,
+            )
+            claim.qualifiers_in_excerpt_only = list(
+                dict.fromkeys([*numeric.qualifiers, *claim.qualifiers_in_excerpt_only])
+            )
+            if numeric.verdict is not None and not claim.is_subjective:
+                outcomes[claim_id] = _outcome(
+                    claim,
+                    "layer2_numeric",
+                    numeric.explanation,
+                    label=numeric.verdict,
+                    confidence=numeric.confidence,
+                )
+            else:
+                claim.numeric_precheck = numeric.model_dump(mode="json")
+                deferred.append(claim)
+        if deferred:
+            provider = verifier.provider_name if verifier else settings.EVIDENCE_VERIFIER_PROVIDER
+            try:
+                active = verifier or create_evidence_verifier()
+                batch = await active.verify_batch(snapshot=snapshot, claims=deferred)
+                for claim in deferred:
+                    result = batch.get(claim.claim_id)
+                    if result is None or result.claim_id != claim.claim_id:
+                        raise EvidenceVerifierError("Missing or mismatched provider result")
+                    qualifiers = list(
+                        dict.fromkeys([*claim.qualifiers_in_excerpt_only, *result.qualifiers])
+                    )
+                    outcomes[claim.claim_id] = result.model_copy(
+                        update={
+                            "evidence_excerpt": claim.source_excerpt,
+                            "excerpt_location": claim.excerpt_location,
+                            "qualifiers": qualifiers,
+                            "qualifier_warning": bool(qualifiers) or result.qualifier_warning,
+                        }
+                    )
+            except EvidenceVerifierError as exc:
+                for claim in deferred:
+                    outcomes[claim.claim_id] = _outcome(
+                        claim,
+                        "fallback_unavailable",
+                        f"Verification provider unavailable: {exc}",
+                        provider=provider,
+                    )
+        return [outcomes[i] for i in ids]
+
+    async def verify_version(
+        self, db: AsyncSession, version_id: str, *, verifier: EvidenceVerifier | None = None
+    ) -> list[EvidenceCheck]:
+        version = await db.get(ScholarshipVersion, version_id)
+        if version is None:
+            raise LookupError(f"Unknown scholarship version: {version_id}")
+        retrieval = (
+            await retrieval_repository.get_by_id(db, version.retrieval_id)
+            if version.retrieval_id
+            else None
+        )
+        snapshot = (retrieval.cleaned_snapshot or "") if retrieval else ""
+        requirements = (
+            await db.scalars(
+                select(Requirement)
+                .where(Requirement.scholarship_version_id == version_id)
+                .order_by(Requirement.created_at, Requirement.id)
+            )
+        ).all()
+        handoffs = [
+            EvidenceVerificationHandoff(
+                requirement_id=req.id,
+                scholarship_version_id=version_id,
+                retrieval_id=version.retrieval_id,
+                fixture_path=None if version.retrieval_id else "db_snapshot",
+                programme_scope=version.title,
+                requirement=ExtractedRequirement.model_validate(req, from_attributes=True),
+            )
+            for req in requirements
+        ]
+        outcomes = await self.verify_handoffs(
+            snapshot=snapshot, handoffs=handoffs, verifier=verifier
+        )
+        if not outcomes:
+            return []
+        insert = sqlite_insert if db.get_bind().dialect.name == "sqlite" else pg_insert
+        try:
+            for outcome in outcomes:
+                values = {
+                    "retrieval_id": retrieval.id if retrieval else None,
+                    "jev_label": outcome.label.value,
+                    "probabilities": outcome.probabilities,
+                    "confidence": outcome.confidence,
+                    "evidence_excerpt": outcome.evidence_excerpt,
+                }
+                stmt = insert(EvidenceCheck).values(
+                    id=f"evc_{uuid4().hex[:12]}",
+                    scholarship_version_id=version_id,
+                    requirement_id=outcome.claim_id,
+                    **values,
+                )
+                keys = ["scholarship_version_id", "requirement_id"]
+                if outcome.layer_used == "fallback_unavailable" or not snapshot:
+                    stmt = stmt.on_conflict_do_nothing(index_elements=keys)
+                else:
+                    stmt = stmt.on_conflict_do_update(index_elements=keys, set_=values)
+                await db.execute(stmt)
+            rows = (
+                await db.scalars(
+                    select(EvidenceCheck)
+                    .where(
+                        EvidenceCheck.scholarship_version_id == version_id,
+                        EvidenceCheck.requirement_id.in_([o.claim_id for o in outcomes]),
+                    )
+                    .execution_options(populate_existing=True)
+                )
+            ).all()
+            by_id = {row.requirement_id: row for row in rows}
+            ordered = [by_id[o.claim_id] for o in outcomes]
+            await db.commit()
+            return ordered
+        except Exception:
+            await db.rollback()
+            raise
+
+
+evidence_verification_service = EvidenceVerificationService()

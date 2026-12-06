@@ -35,6 +35,9 @@ services:
       ENVIRONMENT: ${ENVIRONMENT:-development}
       RUN_MIGRATIONS: "true"
       SEED_DATA: ${SEED_DATA:-true}
+      SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-}
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-}
+      SEED_ADMIN_FULL_NAME: ${SEED_ADMIN_FULL_NAME:-ScholarPal Admin}
       INGESTION_API_KEY: ${INGESTION_API_KEY:-dev-internal-ingestion-key}
       BACKEND_CORS_ORIGINS: '["http://localhost:5173","http://localhost:3000","http://localhost"]'
       FRONTEND_BASE_URL: ${FRONTEND_BASE_URL:-http://localhost:5173}

@@ -6,30 +6,83 @@ Requirement, and RequiredDocument records inside a single atomic transaction.
 
 from __future__ import annotations
 
+import logging
+import re
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.clients.evidence_verifier import EvidenceVerifier
 from app.clients.llm.client import LLMClient
+from app.core.config import settings
 from app.domain.eligibility_impact.models import Requirement
-from app.domain.extraction_review.models import ExtractionReview, RequiredDocument
+from app.domain.extraction_review.models import EvidenceCheck, ExtractionReview, RequiredDocument
 from app.domain.extraction_review.schemas import (
     EvidenceVerificationHandoff,
     StructuredScholarshipExtraction,
 )
-from app.domain.scholarship_discovery.models import Retrieval, ScholarshipVersion
+from app.domain.scholarship_discovery.models import Retrieval, ScholarshipVersion, Source
 from app.domain.scholarship_discovery.schemas import RetrievalStatus
 from app.repositories.base import supports_row_locks
-from app.repositories.retrieval_repository import RetrievalRepository, retrieval_repository
+from app.repositories.retrieval_repository import (
+    RetrievalRepository,
+    is_source_entry_url,
+    retrieval_repository,
+)
 from app.services.base import BaseService
+from app.services.evidence_verification import evidence_verification_service
 from app.services.ingestion import (
     RetrievalNotFoundError,
     _derive_programme_key_from_url,
     resolve_application_cycle,
 )
+from app.services.source_excerpt import locate_excerpt
+
+
+def _review_payload(extracted: StructuredScholarshipExtraction, snapshot: str) -> dict:
+    payload = extracted.model_dump(mode="json")
+    for requirement in payload["requirements"]:
+        requirement["excerpt_location"] = locate_excerpt(snapshot, requirement["source_excerpt"])
+    return payload
+
+
+_NON_SLUG_RE = re.compile(r"[^a-z0-9]+")
+_STATUS_TAG_RE = re.compile(
+    r"\s*\((?:apply\s+now|applications?\s+(?:open|closed)|open|closed|now\s+open)\)\s*",
+    re.IGNORECASE,
+)
+_YEAR_RANGE_FRAGMENT = r"20\d{2}(?:\s*[-/–—]\s*(?:20)?\d{2})?"
+_CYCLE_TOKEN_PATTERNS = (
+    re.compile(
+        rf"\b(?:intake|cycle|session|ambilan|sesi)\s*[:\-]?\s*{_YEAR_RANGE_FRAGMENT}\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        rf"\b{_YEAR_RANGE_FRAGMENT}\s*(?:intake|cycle|session|ambilan|sesi)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(rf"\b{_YEAR_RANGE_FRAGMENT}\b"),
+)
+
+
+def _derive_cycle_independent_title_key(title: str) -> str | None:
+    """
+    Generate a stable, cycle-independent programme slug from a programme title so
+    year-bearing titles (e.g. '... 2026 intake' vs '... 2027') resolve to the same key.
+    """
+    cleaned = _STATUS_TAG_RE.sub(" ", title)
+    for pattern in _CYCLE_TOKEN_PATTERNS:
+        cleaned = pattern.sub(" ", cleaned)
+    cleaned = re.sub(r"\(\s*\)", " ", cleaned)
+    slug = _NON_SLUG_RE.sub("-", cleaned.lower()).strip("-")
+    if slug:
+        return slug
+    fallback = _NON_SLUG_RE.sub("-", title.lower()).strip("-")
+    return fallback or None
 
 
 @dataclass
@@ -43,6 +96,7 @@ class ExtractionPipelineResult:
     requirements: list[Requirement] = field(default_factory=list)
     required_documents: list[RequiredDocument] = field(default_factory=list)
     clarification: ExtractionReview | None = None
+    evidence_checks: list[EvidenceCheck] = field(default_factory=list)
 
 
 class ExtractionReviewService(BaseService[RetrievalRepository]):
@@ -78,7 +132,7 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
             ],
             "cleaned_snapshot": retrieval.cleaned_snapshot,
             "clarification_reason": reason,
-            "raw_extracted_data": extracted.model_dump(mode="json"),
+            "raw_extracted_data": _review_payload(extracted, retrieval.cleaned_snapshot or ""),
         }
         return ExtractionReview(
             id=f"rev_{uuid.uuid4().hex[:12]}",
@@ -93,16 +147,62 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
         self,
         db: AsyncSession,
         *,
+        retrieval_id: str,
+        source: Source | None,
         provider: str,
         retrieval_url: str,
         title: str,
         model_programme_key: str | None,
     ) -> str | None:
-        canonical_key = _derive_programme_key_from_url(retrieval_url)
+        is_entry_url = is_source_entry_url(source, retrieval_url)
+        title_key = _derive_cycle_independent_title_key(title)
+        url_key = _derive_programme_key_from_url(retrieval_url)
+        canonical_key = title_key if is_entry_url else url_key
+
+        linked_scholarships = [
+            sch
+            for sch in await self.repository.get_scholarships_linked_to_retrieval(db, retrieval_id)
+            if sch.provider == provider
+        ]
+        if linked_scholarships:
+            candidate_keys = {k for k in (model_programme_key, canonical_key, title_key) if k}
+            matched_linked = [
+                sch
+                for sch in linked_scholarships
+                if (sch.programme_key and sch.programme_key in candidate_keys)
+                or (
+                    title_key is not None
+                    and _derive_cycle_independent_title_key(sch.title) == title_key
+                )
+            ]
+            if len(matched_linked) == 1:
+                matched_sch = matched_linked[0]
+                if matched_sch.programme_key:
+                    return matched_sch.programme_key
+                if canonical_key:
+                    existing_owner = await self.repository.find_scholarship(
+                        db,
+                        provider=provider,
+                        programme_key=canonical_key,
+                    )
+                    if existing_owner is not None and existing_owner.id != matched_sch.id:
+                        return existing_owner.programme_key or canonical_key
+                    matched_sch.programme_key = canonical_key
+                    return canonical_key
+            elif len(matched_linked) > 1:
+                raise ValueError(
+                    f"Retrieval '{retrieval_id}' links to multiple scholarships matching '{title}'."
+                )
+            elif len(linked_scholarships) > 1:
+                raise ValueError(
+                    f"Retrieval '{retrieval_id}' is linked to multiple scholarships, "
+                    f"none matching '{title}'."
+                )
+            elif not is_entry_url and linked_scholarships[0].programme_key:
+                return linked_scholarships[0].programme_key
+
         if canonical_key is None:
             return model_programme_key
-        if not model_programme_key:
-            return canonical_key
 
         canonical_match = await self.repository.find_scholarship(
             db,
@@ -114,14 +214,33 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
         if canonical_match is not None:
             return canonical_key
 
-        model_match = await self.repository.find_scholarship(
-            db,
-            provider=provider,
-            programme_key=model_programme_key,
-            official_portal_url=retrieval_url,
-            title=title,
-        )
-        return model_programme_key if model_match is not None else canonical_key
+        if model_programme_key:
+            model_match = await self.repository.find_scholarship(
+                db,
+                provider=provider,
+                programme_key=model_programme_key,
+                official_portal_url=retrieval_url,
+                title=title,
+            )
+            if model_match is not None:
+                return model_programme_key
+
+        if is_entry_url and url_key and url_key != canonical_key:
+            legacy_match = await self.repository.find_scholarship(
+                db,
+                provider=provider,
+                programme_key=url_key,
+                official_portal_url=retrieval_url,
+                title=title,
+            )
+            if (
+                legacy_match is not None
+                and _derive_cycle_independent_title_key(legacy_match.title) == canonical_key
+            ):
+                legacy_match.programme_key = canonical_key
+                return canonical_key
+
+        return canonical_key
 
     async def extract_from_retrieval(
         self,
@@ -129,6 +248,9 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
         retrieval_id: str,
         *,
         llm_client: LLMClient | None = None,
+        verify: bool | None = None,
+        verifier: EvidenceVerifier | None = None,
+        before_commit: Callable[[ExtractionPipelineResult], Awaitable[None]] | None = None,
     ) -> ExtractionPipelineResult:
         """
         Run structured LLM extraction against a successful retrieval snapshot and
@@ -188,8 +310,11 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
             if retrieval is None:
                 raise RetrievalNotFoundError(f"Retrieval '{retrieval_id}' does not exist.")
 
+            source = await self.repository.get_source_by_id(db, source_id)
             programme_key = await self._resolve_programme_key(
                 db,
+                retrieval_id=retrieval_id,
+                source=source,
                 provider=provider,
                 retrieval_url=retrieval_url,
                 title=extracted.title,
@@ -223,6 +348,8 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
                     extracted=extracted,
                     clarification=clarification,
                 )
+                if before_commit:
+                    await before_commit(result)
                 await db.commit()
                 return result
 
@@ -237,7 +364,7 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
                     extracted.coverage.model_dump(mode="json") if extracted.coverage else None
                 ),
                 deadline=extracted.deadline,
-                raw_extracted_data=extracted.model_dump(mode="json"),
+                raw_extracted_data=_review_payload(extracted, snapshot_text),
             )
 
             for req_item in extracted.requirements:
@@ -289,11 +416,31 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
                 required_documents=created_documents,
                 clarification=clarification,
             )
+            if before_commit:
+                await before_commit(result)
             await db.commit()
-            return result
         except Exception:
             await db.rollback()
             raise
+
+        should_verify = settings.AUTO_VERIFY_ON_EXTRACT if verify is None else verify
+        if should_verify:
+            try:
+                result.evidence_checks = await evidence_verification_service.verify_version(
+                    db, version.id, verifier=verifier
+                )
+            except Exception:
+                logging.getLogger(__name__).warning(
+                    "Evidence verification failed for committed draft from retrieval %s",
+                    retrieval_id,
+                    exc_info=True,
+                )
+                await db.rollback()
+                for record in [version, *result.requirements, *result.required_documents]:
+                    await db.refresh(record)
+                if result.clarification:
+                    await db.refresh(result.clarification)
+        return result
 
     def build_evidence_handoffs(
         self,

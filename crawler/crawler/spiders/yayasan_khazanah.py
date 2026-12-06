@@ -14,6 +14,7 @@ from urllib.parse import urljoin, urlparse
 
 from crawler.spiders.base_spider import (
     BaseScholarshipSpider,
+    canonicalize_http_url,
     clean_portal_title,
     extract_programme_id_from_url,
 )
@@ -56,11 +57,12 @@ class YayasanKhazanahSpider(BaseScholarshipSpider):
         seen: set[str] = set()
         unique_urls: list[str] = []
         for url in candidates:
-            parsed = urlparse(url)
-            normalized_path = parsed.path.rstrip("/")
+            canonical = canonicalize_http_url(url, preserve_query=False)
+            if not canonical:
+                continue
+            normalized_path = urlparse(canonical).path.rstrip("/")
             if not normalized_path or normalized_path == listing_path:
                 continue
-            canonical = f"{parsed.scheme}://{parsed.netloc}{normalized_path}"
             if canonical not in seen:
                 seen.add(canonical)
                 unique_urls.append(canonical)

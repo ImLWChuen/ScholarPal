@@ -8,6 +8,7 @@ from sqlalchemy import case, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.domain.extraction_review.models import ExtractionReview
 from app.domain.scholarship_discovery.models import (
     Retrieval,
     RetrievalProcessingClaim,
@@ -62,6 +63,14 @@ def _source_entry_urls(source: Source) -> set[str]:
         if isinstance(raw, str) and raw.strip():
             urls.update(_url_variants(raw.strip()))
     return urls
+
+
+def is_source_entry_url(source: Source | None, url: str) -> bool:
+    """Return True when `url` matches a Source's base_url or configured listing_url."""
+    if source is None:
+        return False
+    entry_urls = _source_entry_urls(source)
+    return any(candidate in entry_urls for candidate in _url_variants(url))
 
 
 class RetrievalRepository(BaseRepository[Retrieval]):
@@ -507,6 +516,41 @@ class RetrievalRepository(BaseRepository[Retrieval]):
         )
         return (await db.execute(stmt)).scalars().first()
 
+    async def get_scholarships_linked_to_retrieval(
+        self,
+        db: AsyncSession,
+        retrieval_id: str,
+    ) -> list[Scholarship]:
+        """
+        Return all distinct Scholarships already associated with `retrieval_id` via an
+        ingested ScholarshipVersion or ExtractionReview clarification record, ordered
+        deterministically by Scholarship.id.
+        """
+        linked_by_id: dict[str, Scholarship] = {}
+
+        ver_stmt = (
+            select(Scholarship)
+            .join(ScholarshipVersion, ScholarshipVersion.scholarship_id == Scholarship.id)
+            .where(ScholarshipVersion.retrieval_id == retrieval_id)
+            .order_by(Scholarship.id.asc())
+        )
+        for scholarship in (await db.execute(ver_stmt)).scalars().all():
+            linked_by_id[scholarship.id] = scholarship
+
+        retrieval = await self.get_by_id(db, retrieval_id)
+        if retrieval is not None:
+            rev_stmt = (
+                select(ExtractionReview, Scholarship)
+                .join(Scholarship, ExtractionReview.scholarship_id == Scholarship.id)
+                .where(Scholarship.source_id == retrieval.source_id)
+                .order_by(Scholarship.id.asc())
+            )
+            for rev, scholarship in (await db.execute(rev_stmt)).all():
+                if (rev.extracted_data or {}).get("retrieval_id") == retrieval_id:
+                    linked_by_id[scholarship.id] = scholarship
+
+        return [linked_by_id[sid] for sid in sorted(linked_by_id)]
+
     async def get_scholarships_for_retrieval(
         self,
         db: AsyncSession,
@@ -517,8 +561,7 @@ class RetrievalRepository(BaseRepository[Retrieval]):
     ) -> list[Scholarship]:
         """Return scholarships impacted by a retrieval attempt for source + url."""
         stmt = select(Scholarship).where(Scholarship.source_id == source.id)
-        entry_urls = _source_entry_urls(source)
-        if not any(candidate in entry_urls for candidate in _url_variants(url)):
+        if not is_source_entry_url(source, url):
             stmt = stmt.where(Scholarship.official_portal_url.in_(_url_variants(url)))
         stmt = stmt.order_by(Scholarship.id.asc())
         if lock_rows:

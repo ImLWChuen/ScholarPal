@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -39,6 +39,9 @@ class Settings(BaseSettings):
     # Operational & Startup flags
     RUN_MIGRATIONS: bool = False
     SEED_DATA: bool = False
+    SEED_ADMIN_EMAIL: str | None = None
+    SEED_ADMIN_PASSWORD: str | None = None
+    SEED_ADMIN_FULL_NAME: str = "ScholarPal Admin"
     SCHEDULER_INTERVAL_SECONDS: int = Field(default=60, ge=1)
     CRAWLER_WORKDIR: str = str(ROOT_DIR / "crawler")
     BACKEND_INGESTION_URL: str | None = None
@@ -99,7 +102,24 @@ class Settings(BaseSettings):
     LLM_MODEL: str = "gemini-2.5-flash"
     LLM_API_BASE_URL: str = "https://generativelanguage.googleapis.com/v1beta"
     LLM_TIMEOUT_SECONDS: float = Field(default=30.0, gt=0)
+    LLM_MAX_RETRIES: int = Field(default=2, ge=0, le=5)
+    LLM_OLLAMA_FALLBACK_ENABLED: bool = False
     JEV_API_KEY: str | None = None
+    EVIDENCE_VERIFIER_PROVIDER: Literal[
+        "gemini_decision", "gemini_flash", "ollama", "local_nli", "jev", "deterministic_only"
+    ] = "gemini_decision"
+    GEMINI_DECISION_MODEL: str = "gemini-decision-1"
+    EVIDENCE_VERIFIER_TIMEOUT_SECONDS: float = Field(default=30.0, gt=0)
+    AUTO_EXTRACT_ON_INGEST: bool = True
+    AUTO_VERIFY_ON_EXTRACT: bool = True
+
+    @property
+    def resolved_gemini_api_key(self) -> str | None:
+        for candidate in (self.GEMINI_API_KEY, self.LLM_API_KEY):
+            key = (candidate or "").strip()
+            if key and key != "your-llm-api-key-here":
+                return key
+        return None
 
     # Conversational assistant (opt-in; never reuses the extraction client).
     CHAT_ENABLED: bool = False

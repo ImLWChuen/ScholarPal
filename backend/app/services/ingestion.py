@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 import uuid
 from collections.abc import Sequence
@@ -13,6 +14,9 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.clients.evidence_verifier import EvidenceVerifier
+from app.clients.llm.client import LLMClient, LLMExtractionError
+from app.core.config import settings
 from app.domain.extraction_review.models import ExtractionReview
 from app.domain.scholarship_discovery.models import (
     Retrieval,
@@ -294,6 +298,9 @@ class IngestionService(BaseService[RetrievalRepository]):
         self,
         db: AsyncSession,
         payload: RetrievalIngestRequest,
+        *,
+        llm_client: LLMClient | None = None,
+        verifier: EvidenceVerifier | None = None,
     ) -> tuple[Retrieval, ProcessRetrievalResult | None]:
         """
         Persist a retrieval attempt and, when a valid cleaned snapshot succeeded,
@@ -303,9 +310,68 @@ class IngestionService(BaseService[RetrievalRepository]):
         if retrieval.status != RetrievalStatus.SUCCESS.value or not retrieval.cleaned_snapshot:
             return retrieval, None
 
+        from app.services.extraction_review import extraction_review_service
+
+        retrieval_id = retrieval.id
+        active_llm = llm_client or extraction_review_service.llm_client
+        if settings.AUTO_EXTRACT_ON_INGEST and (llm_client is not None or active_llm.is_configured):
+            content_hash = compute_content_hash(retrieval.cleaned_snapshot)
+            claim, acquired = await self.repository.try_acquire_claim(
+                db, source_id=retrieval.source_id, url=retrieval.url, content_hash=content_hash
+            )
+            if acquired and claim is not None:
+                claim_id, lease = claim.id, claim.claimed_at
+                result = ProcessRetrievalResult(retrieval_id, "processed", content_hash)
+
+                async def finish_claim(extraction):
+                    # Commit the lease, PDF warnings and draft together so replay is safe.
+                    if extraction.clarification:
+                        result.clarifications.append(extraction.clarification)
+                    if extraction.version:
+                        result.created_versions.append(extraction.version)
+                    if payload.attachment_warnings:
+                        await db.refresh(retrieval)
+                        owner = extraction.version or extraction.clarification
+                        warning = self._build_attachment_warning_clarification(
+                            retrieval=retrieval,
+                            scholarship_id=owner.scholarship_id,
+                            version_id=extraction.version.id if extraction.version else None,
+                            attachment_urls=payload.attachment_urls,
+                            attachment_warnings=payload.attachment_warnings,
+                        )
+                        db.add(warning)
+                        result.clarifications.append(warning)
+                    await self.repository.mark_claim_processed(
+                        db, claim_id, expected_claimed_at=lease
+                    )
+
+                try:
+                    await extraction_review_service.extract_from_retrieval(
+                        db,
+                        retrieval_id,
+                        llm_client=active_llm,
+                        verify=settings.AUTO_VERIFY_ON_EXTRACT,
+                        verifier=verifier,
+                        before_commit=finish_claim,
+                    )
+                except Exception as exc:
+                    await db.rollback()
+                    await self.repository.release_unfinished_claim(
+                        db, claim_id, expected_claimed_at=lease
+                    )
+                    if not isinstance(exc, LLMExtractionError):
+                        raise
+                    logging.getLogger(__name__).warning(
+                        "Extraction unavailable for retrieval %s; processing raw snapshot",
+                        retrieval_id,
+                    )
+                else:
+                    await db.refresh(retrieval)
+                    return retrieval, result
+
         result = await self.process_retrieval(
             db,
-            retrieval.id,
+            retrieval_id,
             default_title=payload.title,
             default_programme_key=payload.programme_key,
             default_application_cycle=payload.application_cycle,

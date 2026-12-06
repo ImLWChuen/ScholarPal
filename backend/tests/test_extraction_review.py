@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
@@ -115,6 +116,11 @@ def test_extraction_schema_validation_enforces_types_operators_dates_and_nulls()
     assert valid.deadline == datetime(2026, 4, 30, 23, 59, 59, tzinfo=UTC)
     assert valid.requirements[0].value == 3.5
     assert valid.requirements[2].is_subjective is True
+    assert valid.coverage.currency is None
+    defs = StructuredScholarshipExtraction.model_json_schema()["$defs"]
+    assert defs["ExtractedCoverageDetails"].get("additionalProperties") is not True
+    alternatives = defs["ExtractedRequirement"]["properties"]["value"]["anyOf"]
+    assert all("type" in item or "$ref" in item for item in alternatives)
 
     # Rule 5: optional missing / placeholder fields stay None
     missing_deadline = StructuredScholarshipExtraction(
@@ -356,7 +362,8 @@ async def test_phase6_completion_check_valid_missing_deadline_and_invalid_respon
     async def fake_gemini(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content.decode("utf-8"))
         prompt_text = body["contents"][0]["parts"][0]["text"]
-        raw = responses[prompt_text]
+        source, _, _feedback = prompt_text.partition("\n\nCorrect the previous extraction:")
+        raw = responses[source]
         text_payload = raw if isinstance(raw, str) else json.dumps(raw)
         return httpx.Response(
             200,
@@ -377,6 +384,9 @@ async def test_phase6_completion_check_valid_missing_deadline_and_invalid_respon
             assert res_valid.version.deadline is not None
             assert res_valid.version.deadline.replace(tzinfo=None) == datetime(2027, 3, 31, 23, 59)
             assert len(res_valid.requirements) == 2
+            assert {check.requirement_id for check in res_valid.evidence_checks} == {
+                req.id for req in res_valid.requirements
+            }
             assert res_valid.requirements[0].type == "academic_cgpa"
             assert res_valid.requirements[0].operator == "gte"
             assert res_valid.requirements[0].value == 3.5
@@ -499,6 +509,97 @@ async def test_missing_cycle_routes_to_clarification_and_db_failure_rolls_back_a
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("transport,invalid", [("rest", "not json"), ("sdk", "{}")])
+async def test_structured_retry_transports(transport, invalid):
+    payload = json.dumps({"title": "Award", "provider": "Foundation"})
+    replies = iter([invalid, payload])
+    prompts = []
+
+    def respond(request):
+        prompts.append(json.loads(request.content)["contents"][0]["parts"][0]["text"])
+        return httpx.Response(
+            200, json={"candidates": [{"content": {"parts": [{"text": next(replies)}]}}]}
+        )
+
+    async def generate(**kwargs):
+        assert kwargs["config"]["response_schema"] is StructuredScholarshipExtraction
+        prompts.append(kwargs["contents"])
+        return SimpleNamespace(text=next(replies))
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        sdk = SimpleNamespace(
+            aio=SimpleNamespace(models=SimpleNamespace(generate_content=generate))
+        )
+        client = LLMClient(
+            api_key="offline",
+            max_retries=1,
+            http_client=http if transport == "rest" else None,
+            genai_client=sdk if transport == "sdk" else None,
+        )
+        result = await client.extract_structured("Award source", StructuredScholarshipExtraction)
+    assert result.title == "Award"
+    assert len(prompts) == 2 and prompts[1].startswith(prompts[0])
+    assert ("Expecting value" if transport == "rest" else "Field required") in prompts[1]
+
+
+@pytest.mark.parametrize("corrected", [True, False])
+async def test_quote_feedback_preserves_final_valid_output(corrected):
+    quote = "Minimum CGPA 3.5"
+    absent = "An unrelated invented passage"
+
+    def reply(excerpt):
+        return SimpleNamespace(
+            text=json.dumps(
+                {
+                    "title": "Award",
+                    "provider": "Foundation",
+                    "requirements": [
+                        {
+                            "type": "academic_cgpa",
+                            "operator": "gte",
+                            "value": 3.5,
+                            "source_excerpt": excerpt,
+                        }
+                    ],
+                }
+            )
+        )
+
+    generate = AsyncMock(side_effect=[reply(absent), reply(quote if corrected else absent)])
+    sdk = SimpleNamespace(aio=SimpleNamespace(models=SimpleNamespace(generate_content=generate)))
+    result = await LLMClient(genai_client=sdk, max_retries=1).extract_structured(
+        quote, StructuredScholarshipExtraction
+    )
+    assert absent in generate.await_args.kwargs["contents"]
+    assert result.requirements[0].source_excerpt == (quote if corrected else absent)
+
+
+@pytest.mark.parametrize("gemini_configured", [True, False])
+async def test_ollama_extraction_fallback(gemini_configured):
+    def respond(request):
+        body = json.loads(request.content)
+        assert request.url.path == "/api/chat" and body["format"]["$defs"]
+        return httpx.Response(
+            200, json={"message": {"content": '{"title":"Local","provider":"Found"}'}}
+        )
+
+    generate = AsyncMock(side_effect=RuntimeError("offline"))
+    sdk = SimpleNamespace(aio=SimpleNamespace(models=SimpleNamespace(generate_content=generate)))
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        client = LLMClient(
+            api_key="",
+            genai_client=sdk if gemini_configured else None,
+            max_retries=0,
+            ollama_fallback_enabled=True,
+            ollama_http_client=http,
+        )
+        assert (
+            await client.extract_structured("source", StructuredScholarshipExtraction)
+        ).title == "Local"
+    assert generate.await_count == int(gemini_configured)
+
+
+@pytest.mark.asyncio
 async def test_pr22_schema_and_llm_client_validation_hardening():
     async def list_envelope_handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json=["unexpected", "array"])
@@ -530,6 +631,7 @@ async def test_pr22_schema_and_llm_client_validation_hardening():
             "value": {"cgpa": None, "spm_a_count": None},
         },
         {"type": "academic_cgpa_or_spm", "operator": "gte", "value": {"spm_a_count": True}},
+        {"type": "academic_cgpa_or_spm", "operator": "gte", "value": {"cgpa": True}},
         {"type": "academic_cgpa_or_spm", "operator": "gte", "value": {"spm_a_count": 5.5}},
         {"type": "study_level", "operator": "in", "value": ["undergraduate", ""]},
     ]:
@@ -728,3 +830,387 @@ async def test_module3_evidence_handoff_positive_negative_and_missing_excerpt(as
         assert handoffs[0].scholarship_version_id == result.version.id
         assert handoffs[0].requirement_id == result.requirements[0].id
         assert handoffs[0].requirement.source_excerpt == excerpt
+
+
+@pytest.mark.asyncio
+async def test_shared_url_bnm_programmes_stay_distinct_during_structured_extraction(async_db):
+    shared_url = "https://www.bnm.gov.my/careers/scholarships"
+    preu_snapshot = (
+        "# Kijang Pre-University Scholarship\n\n"
+        "2026 intake. Minimum of 8As in SPM. Not exceeding 19 years of age."
+    )
+    undergrad_snapshot = (
+        "# Kijang Undergraduate Scholarship\n\n"
+        "2026 intake. Minimum CGPA of 3.50. Not exceeding 22 years of age."
+    )
+
+    async with async_db() as db:
+        db.add(
+            Source(
+                id="src-bank-negara-malaysia",
+                name="Bank Negara Malaysia",
+                base_url="https://www.bnm.gov.my",
+                config={
+                    "spider_name": "bnm",
+                    "listing_url": shared_url,
+                },
+                schedule="0 4 * * *",
+                is_active=True,
+            )
+        )
+        await db.commit()
+
+        ret_preu = await ingestion_service.record_retrieval(
+            db,
+            RetrievalIngestRequest(
+                source_id="src-bank-negara-malaysia",
+                url=shared_url,
+                status=RetrievalStatus.SUCCESS,
+                http_status_code=200,
+                cleaned_snapshot=preu_snapshot,
+                retrieved_at=datetime(2026, 12, 6, 10, 0, tzinfo=UTC),
+            ),
+        )
+        ret_ug = await ingestion_service.record_retrieval(
+            db,
+            RetrievalIngestRequest(
+                source_id="src-bank-negara-malaysia",
+                url=shared_url,
+                status=RetrievalStatus.SUCCESS,
+                http_status_code=200,
+                cleaned_snapshot=undergrad_snapshot,
+                retrieved_at=datetime(2026, 12, 6, 10, 1, tzinfo=UTC),
+            ),
+        )
+
+    class _SharedUrlLLM(LLMClient):
+        def __init__(self) -> None:
+            super().__init__(api_key="test-key")
+
+        async def extract_structured(self, raw_html_or_text: str, response_schema):
+            if "Pre-University" in raw_html_or_text:
+                return response_schema.model_validate(
+                    {
+                        "title": "Kijang Pre-University Scholarship",
+                        "provider": "Bank Negara Malaysia",
+                        "application_cycle": "2026",
+                        "requirements": [{"type": "age_max", "operator": "lte", "value": 19}],
+                    }
+                )
+            return response_schema.model_validate(
+                {
+                    "title": "Kijang Undergraduate Scholarship",
+                    "provider": "Bank Negara Malaysia",
+                    "application_cycle": "2026",
+                    "requirements": [{"type": "academic_cgpa", "operator": "gte", "value": 3.5}],
+                }
+            )
+
+    async with async_db() as db:
+        llm = _SharedUrlLLM()
+        res_preu = await extraction_review_service.extract_from_retrieval(
+            db, ret_preu.id, llm_client=llm
+        )
+        assert res_preu.version is not None
+        preu_scholarship_id = res_preu.version.scholarship_id
+
+        res_ug = await extraction_review_service.extract_from_retrieval(
+            db, ret_ug.id, llm_client=llm
+        )
+        assert res_ug.version is not None
+        ug_scholarship_id = res_ug.version.scholarship_id
+
+        assert preu_scholarship_id != ug_scholarship_id
+
+        sch_preu = await db.get(Scholarship, preu_scholarship_id)
+        sch_ug = await db.get(Scholarship, ug_scholarship_id)
+        assert sch_preu is not None and sch_ug is not None
+        assert sch_preu.programme_key == "kijang-pre-university-scholarship"
+        assert sch_ug.programme_key == "kijang-undergraduate-scholarship"
+
+
+@pytest.mark.asyncio
+async def test_pr33_cycle_independent_keys_legacy_rekey_and_multi_linked_discrimination(async_db):
+    from app.services.ingestion import ExtractedProgrammeCandidate
+
+    shared_url = "https://www.bnm.gov.my/careers/scholarships"
+    async with async_db() as db:
+        db.add(
+            Source(
+                id="src-bank-negara-malaysia",
+                name="Bank Negara Malaysia",
+                base_url="https://www.bnm.gov.my",
+                config={"spider_name": "bnm", "listing_url": shared_url},
+                schedule="0 4 * * *",
+                is_active=True,
+            )
+        )
+        # Finding #2: Pre-existing scholarship stored under legacy URL-derived key "scholarships"
+        legacy_sch = Scholarship(
+            id="sch-bnm-legacy-ug",
+            source_id="src-bank-negara-malaysia",
+            title="Kijang Undergraduate Scholarship 2025",
+            provider="Bank Negara Malaysia",
+            programme_key="scholarships",
+            official_portal_url=shared_url,
+            status="open",
+            freshness="fresh",
+        )
+        db.add(legacy_sch)
+        await db.commit()
+
+        ret_2026 = await ingestion_service.record_retrieval(
+            db,
+            RetrievalIngestRequest(
+                source_id="src-bank-negara-malaysia",
+                url=shared_url,
+                status=RetrievalStatus.SUCCESS,
+                http_status_code=200,
+                cleaned_snapshot="Kijang Undergraduate Scholarship 2026 intake. Min CGPA 3.50.",
+                retrieved_at=datetime(2026, 4, 1, 10, 0, tzinfo=UTC),
+            ),
+        )
+        ret_2027 = await ingestion_service.record_retrieval(
+            db,
+            RetrievalIngestRequest(
+                source_id="src-bank-negara-malaysia",
+                url=shared_url,
+                status=RetrievalStatus.SUCCESS,
+                http_status_code=200,
+                cleaned_snapshot="Kijang Undergraduate Scholarship 2027 intake. Min CGPA 3.50.",
+                retrieved_at=datetime(2027, 4, 1, 10, 0, tzinfo=UTC),
+            ),
+        )
+
+    class _YearBearingLLM(LLMClient):
+        def __init__(self, mapping: dict[str, dict[str, object]]) -> None:
+            super().__init__(api_key="test-key")
+            self._mapping = mapping
+
+        async def extract_structured(self, raw_html_or_text: str, response_schema):
+            return response_schema.model_validate(self._mapping[raw_html_or_text])
+
+    llm = _YearBearingLLM(
+        {
+            ret_2026.cleaned_snapshot: {
+                "title": "Kijang Undergraduate Scholarship 2026",
+                "provider": "Bank Negara Malaysia",
+                "application_cycle": "2026",
+                "requirements": [{"type": "academic_cgpa", "operator": "gte", "value": 3.5}],
+            },
+            ret_2027.cleaned_snapshot: {
+                "title": "Kijang Undergraduate Scholarship 2027",
+                "provider": "Bank Negara Malaysia",
+                "application_cycle": "2027",
+                "requirements": [{"type": "academic_cgpa", "operator": "gte", "value": 3.5}],
+            },
+        }
+    )
+
+    async with async_db() as db:
+        # Finding #2 & #3: 2026 extraction adopts & rekeys legacy row; 2027 resolves to SAME row
+        res_2026 = await extraction_review_service.extract_from_retrieval(
+            db, ret_2026.id, llm_client=llm
+        )
+        assert res_2026.version is not None
+        sch_id_2026 = res_2026.version.scholarship_id
+        assert sch_id_2026 == "sch-bnm-legacy-ug"
+
+        res_2027 = await extraction_review_service.extract_from_retrieval(
+            db, ret_2027.id, llm_client=llm
+        )
+        assert res_2027.version is not None
+        assert res_2027.version.scholarship_id == "sch-bnm-legacy-ug"
+        assert res_2027.version.application_cycle == "2027"
+
+        rekeyed = await db.get(Scholarship, "sch-bnm-legacy-ug")
+        assert rekeyed is not None
+        assert rekeyed.programme_key == "kijang-undergraduate-scholarship"
+
+        # Finding #1: Multi-programme retrieval linked to BOTH Pre-University and Undergraduate
+        # discriminates strictly by extracted programme identity and rejects unmatched identity.
+        ret_multi = await ingestion_service.record_retrieval(
+            db,
+            RetrievalIngestRequest(
+                source_id="src-bank-negara-malaysia",
+                url=shared_url,
+                status=RetrievalStatus.SUCCESS,
+                http_status_code=200,
+                cleaned_snapshot="2028 intake. Kijang Pre-University and Kijang Undergraduate.",
+                retrieved_at=datetime(2028, 4, 1, 10, 0, tzinfo=UTC),
+            ),
+        )
+        await ingestion_service.process_retrieval(
+            db,
+            ret_multi.id,
+            programmes=[
+                ExtractedProgrammeCandidate(
+                    title="Kijang Pre-University Scholarship",
+                    provider="Bank Negara Malaysia",
+                    official_portal_url=shared_url,
+                    programme_key="kijang-pre-university-scholarship",
+                    application_cycle="2028",
+                ),
+                ExtractedProgrammeCandidate(
+                    title="Kijang Undergraduate Scholarship",
+                    provider="Bank Negara Malaysia",
+                    official_portal_url=shared_url,
+                    programme_key="kijang-undergraduate-scholarship",
+                    application_cycle="2028",
+                ),
+            ],
+        )
+
+        ug_llm = _YearBearingLLM(
+            {
+                ret_multi.cleaned_snapshot: {
+                    "title": "Kijang Undergraduate Scholarship 2028",
+                    "provider": "Bank Negara Malaysia",
+                    "application_cycle": "2028",
+                    "requirements": [{"type": "academic_cgpa", "operator": "gte", "value": 3.5}],
+                }
+            }
+        )
+        res_multi_ug = await extraction_review_service.extract_from_retrieval(
+            db, ret_multi.id, llm_client=ug_llm
+        )
+        assert res_multi_ug.version is not None
+        assert res_multi_ug.version.scholarship_id == "sch-bnm-legacy-ug"
+
+        unmatched_llm = _YearBearingLLM(
+            {
+                ret_multi.cleaned_snapshot: {
+                    "title": "Kijang Doctoral Fellowship 2028",
+                    "provider": "Bank Negara Malaysia",
+                    "application_cycle": "2028",
+                    "requirements": [{"type": "academic_cgpa", "operator": "gte", "value": 3.8}],
+                }
+            }
+        )
+        with pytest.raises(ValueError, match="linked to multiple scholarships"):
+            await extraction_review_service.extract_from_retrieval(
+                db, ret_multi.id, llm_client=unmatched_llm
+            )
+
+
+@pytest.mark.asyncio
+async def test_pr36_provider_scoping_canonical_ownership_and_cycle_phrases(async_db):
+    from app.services.extraction_review import _derive_cycle_independent_title_key
+
+    # Cycle-phrase normalization is identical regardless of intake wording or short ranges
+    assert (
+        _derive_cycle_independent_title_key("Kijang Undergraduate Scholarship 2026 intake")
+        == "kijang-undergraduate-scholarship"
+    )
+    assert (
+        _derive_cycle_independent_title_key("Kijang Undergraduate Scholarship 2026-27")
+        == "kijang-undergraduate-scholarship"
+    )
+    assert _derive_cycle_independent_title_key("2026-27") == "2026-27"
+
+    shared_url = "https://www.bnm.gov.my/careers/scholarships"
+    async with async_db() as db:
+        db.add(
+            Source(
+                id="src-bank-negara-malaysia",
+                name="Bank Negara Malaysia",
+                base_url="https://www.bnm.gov.my",
+                config={"spider_name": "bnm", "listing_url": shared_url},
+                schedule="0 4 * * *",
+                is_active=True,
+            )
+        )
+        await db.flush()
+        ret = await ingestion_service.record_retrieval(
+            db,
+            RetrievalIngestRequest(
+                source_id="src-bank-negara-malaysia",
+                url=shared_url,
+                status=RetrievalStatus.SUCCESS,
+                http_status_code=200,
+                cleaned_snapshot="2027 intake. Kijang Undergraduate Scholarship. Min CGPA 3.50.",
+                retrieved_at=datetime(2027, 4, 1, 10, 0, tzinfo=UTC),
+            ),
+        )
+        # Canonical-keyed scholarship + separate unkeyed linked scholarship for same provider,
+        # plus another linked scholarship under a different provider string ("BNM").
+        canonical_sch = Scholarship(
+            id="sch-bnm-canonical",
+            source_id="src-bank-negara-malaysia",
+            title="Kijang Undergraduate Scholarship",
+            provider="Bank Negara Malaysia",
+            programme_key="kijang-undergraduate-scholarship",
+            official_portal_url=shared_url,
+            status="open",
+            freshness="fresh",
+        )
+        unkeyed_linked_sch = Scholarship(
+            id="sch-bnm-unkeyed",
+            source_id="src-bank-negara-malaysia",
+            title="Kijang Undergraduate Scholarship 2026 intake",
+            provider="Bank Negara Malaysia",
+            programme_key=None,
+            official_portal_url=shared_url,
+            status="open",
+            freshness="fresh",
+        )
+        other_provider_sch = Scholarship(
+            id="sch-bnm-alt-provider",
+            source_id="src-bank-negara-malaysia",
+            title="Kijang Undergraduate Scholarship",
+            provider="BNM",
+            programme_key="kijang-undergraduate-scholarship",
+            official_portal_url=shared_url,
+            status="open",
+            freshness="fresh",
+        )
+        db.add_all([canonical_sch, unkeyed_linked_sch, other_provider_sch])
+        db.add_all(
+            [
+                ScholarshipVersion(
+                    id="ver-unkeyed-link",
+                    scholarship_id=unkeyed_linked_sch.id,
+                    retrieval_id=ret.id,
+                    application_cycle="2026",
+                    version_number=1,
+                    title=unkeyed_linked_sch.title,
+                    status=VersionStatus.DRAFT.value,
+                ),
+                ScholarshipVersion(
+                    id="ver-alt-provider-link",
+                    scholarship_id=other_provider_sch.id,
+                    retrieval_id=ret.id,
+                    application_cycle="2026",
+                    version_number=1,
+                    title=other_provider_sch.title,
+                    status=VersionStatus.DRAFT.value,
+                ),
+            ]
+        )
+        await db.commit()
+
+    class _SingleUgLLM(LLMClient):
+        def __init__(self) -> None:
+            super().__init__(api_key="test-key")
+
+        async def extract_structured(self, raw_html_or_text: str, response_schema):
+            return response_schema.model_validate(
+                {
+                    "title": "Kijang Undergraduate Scholarship 2027 intake",
+                    "provider": "Bank Negara Malaysia",
+                    "application_cycle": "2027",
+                    "requirements": [{"type": "academic_cgpa", "operator": "gte", "value": 3.5}],
+                }
+            )
+
+    async with async_db() as db:
+        res = await extraction_review_service.extract_from_retrieval(
+            db, ret.id, llm_client=_SingleUgLLM()
+        )
+        assert res.version is not None
+        # Reused existing canonical scholarship instead of colliding on unique constraint
+        # and ignored the linked row from the different provider string ("BNM").
+        assert res.version.scholarship_id == "sch-bnm-canonical"
+        unkeyed_after = await db.get(Scholarship, "sch-bnm-unkeyed")
+        assert unkeyed_after is not None
+        assert unkeyed_after.programme_key is None
