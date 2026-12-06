@@ -12,6 +12,7 @@ from typing import Any
 from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.clients.jev.client import normalize_evidence_label
 from app.domain.eligibility_impact.models import Requirement
 from app.domain.eligibility_impact.schemas import RequirementRead
 from app.domain.extraction_review.models import (
@@ -100,7 +101,7 @@ def _build_queue_item(
     latest_verdict: EvidenceLabel | None = None
     if evidence_checks:
         try:
-            latest_verdict = EvidenceLabel(evidence_checks[-1].jev_label)
+            latest_verdict = normalize_evidence_label(evidence_checks[-1].jev_label)
         except ValueError:
             latest_verdict = None
 
@@ -423,7 +424,15 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
             cleaned_snapshot=retrieval.cleaned_snapshot if retrieval else None,
             requirements=[RequirementRead.model_validate(req) for req in reqs],
             required_documents=[RequiredDocumentRead.model_validate(doc) for doc in docs],
-            evidence_checks=[EvidenceCheckRead.model_validate(ev) for ev in evidence_checks],
+            evidence_checks=[
+                EvidenceCheckRead.model_validate(
+                    {
+                        **{key: getattr(ev, key) for key in EvidenceCheckRead.model_fields},
+                        "jev_label": normalize_evidence_label(ev.jev_label),
+                    }
+                )
+                for ev in evidence_checks
+            ],
             clarification_notes=clarification_notes,
             audit_history=[AdminReviewAuditEntry.model_validate(entry) for entry in audit_rows],
         )
