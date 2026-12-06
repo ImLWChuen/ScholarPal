@@ -206,15 +206,12 @@ function FieldRequirementTag({
   required: boolean;
   show: boolean;
 }) {
-  if (!show) return null;
-  if (required) {
-    return (
-      <span className="lg-req-asterisk" title="Required" aria-label="Required">
-        *
-      </span>
-    );
-  }
-  return <span className="lg-opt-tag">Optional</span>;
+  if (!show || !required) return null;
+  return (
+    <span className="lg-req-asterisk" title="Required" aria-label="Required">
+      *
+    </span>
+  );
 }
 
 const STUDY_LEVEL_OPTIONS = [
