@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   Camera,
@@ -282,27 +282,6 @@ export const ProfilePage: React.FC = () => {
       setDraft(buildDraftFromProfile(profile));
     }
   }, [profile, isEditing]);
-
-  const completion = useMemo(() => {
-    if (!profile) {
-      return { completed: 0, total: 7, percentage: 0 };
-    }
-    const checks = [
-      Boolean(profile.study_level),
-      Boolean(profile.nationality || profile.citizenship),
-      Boolean(profile.state_of_origin),
-      profile.cgpa !== null && profile.cgpa !== undefined,
-      Boolean(profile.field_of_study),
-      Boolean(profile.intended_field),
-      Boolean(profile.academic_results && Object.keys(profile.academic_results).length > 0),
-    ];
-    const completed = checks.filter(Boolean).length;
-    return {
-      completed,
-      total: checks.length,
-      percentage: Math.round((completed / checks.length) * 100),
-    };
-  }, [profile]);
 
   const handlePhotoSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -754,11 +733,6 @@ export const ProfilePage: React.FC = () => {
               </h2>
               <div className="lg-about-user-sub">
                 <span>{profile?.study_level || "Scholarship Applicant"}</span>
-                {!isFirstTimeSetup && (
-                  <span className="lg-about-readiness-pill">
-                    {completion.percentage}% Complete
-                  </span>
-                )}
               </div>
             </div>
           </div>
