@@ -96,6 +96,7 @@ export interface SupplementaryProfileData {
   phoneCountryCode: string;
   phone: string;
   secondaryEmail: string;
+  residentialAddress: string;
   dateOfBirth: string;
   institution: string;
   graduationYear: string;
@@ -115,6 +116,7 @@ export const DEFAULT_SUPPLEMENTARY_PROFILE: SupplementaryProfileData = {
   phoneCountryCode: "+60",
   phone: "",
   secondaryEmail: "",
+  residentialAddress: "",
   dateOfBirth: "",
   institution: "",
   graduationYear: "",

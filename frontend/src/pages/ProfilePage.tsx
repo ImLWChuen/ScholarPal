@@ -2023,9 +2023,12 @@ export const ProfilePage: React.FC = () => {
             </div>
 
             <div className="lg-about-field">
-              <label className="lg-about-label" htmlFor="sp-bond">
-                Service Bond Preference
-              </label>
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-bond">
+                  Service Bond Preference
+                </label>
+                <FieldRequirementTag required={false} show={showEditMode} />
+              </div>
               {showEditMode ? (
                 <select
                   id="sp-bond"
@@ -2043,6 +2046,39 @@ export const ProfilePage: React.FC = () => {
                 </select>
               ) : (
                 <span className="lg-about-value">{extras.bondPreference}</span>
+              )}
+            </div>
+
+            <div className="lg-about-field is-full">
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-residential-address">
+                  Residential Address
+                </label>
+                <FieldRequirementTag required={false} show={showEditMode} />
+              </div>
+              {showEditMode ? (
+                <textarea
+                  id="sp-residential-address"
+                  rows={2}
+                  className="lg-rich-textarea"
+                  style={{ minHeight: 62 }}
+                  value={extrasDraft.residentialAddress}
+                  onChange={(e) =>
+                    setExtrasDraft((p) => ({
+                      ...p,
+                      residentialAddress: e.target.value,
+                    }))
+                  }
+                  placeholder="Street address, postcode, city, state"
+                />
+              ) : (
+                <span
+                  className={`lg-about-value ${
+                    !extras.residentialAddress ? "is-muted" : ""
+                  }`}
+                >
+                  {extras.residentialAddress || "Not set"}
+                </span>
               )}
             </div>
           </div>
