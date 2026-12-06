@@ -1499,7 +1499,7 @@ export const ProfilePage: React.FC = () => {
             <div className="lg-about-field">
               <div className="lg-field-label-row">
                 <label className="lg-about-label" htmlFor="sp-state">
-                  {isMalaysianContext ? "State of Origin" : "State / Region of Origin"}
+                  {isMalaysianContext ? "State of Origin" : "Origin Region"}
                 </label>
                 <FieldRequirementTag required={isMalaysianContext} show={showEditMode} />
               </div>
@@ -1567,7 +1567,7 @@ export const ProfilePage: React.FC = () => {
             <div className="lg-about-field">
               <div className="lg-field-label-row">
                 <label className="lg-about-label" htmlFor="sp-study-level">
-                  Current Study Level
+                  Study Level
                 </label>
                 <FieldRequirementTag required={true} show={showEditMode} />
               </div>
@@ -1589,130 +1589,6 @@ export const ProfilePage: React.FC = () => {
               ) : (
                 <span className="lg-about-value">
                   {profile?.study_level || StudyLevel.UNDERGRADUATE}
-                </span>
-              )}
-            </div>
-
-            <div className="lg-about-field">
-              <div className="lg-field-label-row">
-                <label className="lg-about-label" htmlFor="sp-cgpa">
-                  Current CGPA (4.00)
-                </label>
-                <FieldRequirementTag required={isEnrolledOrEnrolling && draft.study_level !== StudyLevel.SECONDARY} show={showEditMode} />
-              </div>
-              {showEditMode ? (
-                <input
-                  id="sp-cgpa"
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  max="4"
-                  className="lg-about-input"
-                  value={draft.cgpaDraft}
-                  onChange={(e) =>
-                    setDraft((p) => ({ ...p, cgpaDraft: e.target.value }))
-                  }
-                  placeholder="e.g. 3.85"
-                />
-              ) : (
-                <span className={`lg-about-value ${profile?.cgpa == null ? "is-muted" : ""}`}>
-                  {profile?.cgpa != null ? profile.cgpa.toFixed(2) : "Not set"}
-                </span>
-              )}
-            </div>
-
-            <div className="lg-about-field">
-              <div className="lg-field-label-row">
-                <label className="lg-about-label" htmlFor="sp-field">
-                  Current Field of Study
-                </label>
-                <FieldRequirementTag required={isEnrolledOrEnrolling} show={showEditMode} />
-              </div>
-              {showEditMode ? (
-                <input
-                  id="sp-field"
-                  className="lg-about-input"
-                  value={draft.field_of_study}
-                  onChange={(e) =>
-                    setDraft((p) => ({ ...p, field_of_study: e.target.value }))
-                  }
-                  placeholder="e.g. Computer Science"
-                />
-              ) : (
-                <span className={`lg-about-value ${!profile?.field_of_study ? "is-muted" : ""}`}>
-                  {profile?.field_of_study || "Not set"}
-                </span>
-              )}
-            </div>
-
-            <div className="lg-about-field">
-              <div className="lg-field-label-row">
-                <label className="lg-about-label" htmlFor="sp-intended-field">
-                  Target Scholarship Major
-                </label>
-                <FieldRequirementTag required={true} show={showEditMode} />
-              </div>
-              {showEditMode ? (
-                <input
-                  id="sp-intended-field"
-                  className="lg-about-input"
-                  value={draft.intended_field}
-                  onChange={(e) =>
-                    setDraft((p) => ({ ...p, intended_field: e.target.value }))
-                  }
-                  placeholder="e.g. Software Engineering / AI"
-                />
-              ) : (
-                <span className={`lg-about-value ${!profile?.intended_field ? "is-muted" : ""}`}>
-                  {profile?.intended_field || "Not set"}
-                </span>
-              )}
-            </div>
-
-            <div className="lg-about-field">
-              <div className="lg-field-label-row">
-                <label className="lg-about-label" htmlFor="sp-institution">
-                  Current Institution
-                </label>
-                <FieldRequirementTag required={isEnrolledOrEnrolling} show={showEditMode} />
-              </div>
-              {showEditMode ? (
-                <input
-                  id="sp-institution"
-                  className="lg-about-input"
-                  value={extrasDraft.institution}
-                  onChange={(e) =>
-                    setExtrasDraft((p) => ({ ...p, institution: e.target.value }))
-                  }
-                  placeholder="e.g. Universiti Sains Malaysia"
-                />
-              ) : (
-                <span className={`lg-about-value ${!extras.institution ? "is-muted" : ""}`}>
-                  {extras.institution || "Not set"}
-                </span>
-              )}
-            </div>
-
-            <div className="lg-about-field">
-              <div className="lg-field-label-row">
-                <label className="lg-about-label" htmlFor="sp-grad-year">
-                  Expected Graduation
-                </label>
-                <FieldRequirementTag required={isEnrolledOrEnrolling} show={showEditMode} />
-              </div>
-              {showEditMode ? (
-                <input
-                  id="sp-grad-year"
-                  className="lg-about-input"
-                  value={extrasDraft.graduationYear}
-                  onChange={(e) =>
-                    setExtrasDraft((p) => ({ ...p, graduationYear: e.target.value }))
-                  }
-                  placeholder="e.g. 2027"
-                />
-              ) : (
-                <span className={`lg-about-value ${!extras.graduationYear ? "is-muted" : ""}`}>
-                  {extras.graduationYear || "Not set"}
                 </span>
               )}
             </div>
@@ -1741,6 +1617,130 @@ export const ProfilePage: React.FC = () => {
                 </select>
               ) : (
                 <span className="lg-about-value">{extras.enrollmentStatus}</span>
+              )}
+            </div>
+
+            <div className="lg-about-field">
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-field">
+                  Current Field
+                </label>
+                <FieldRequirementTag required={isEnrolledOrEnrolling} show={showEditMode} />
+              </div>
+              {showEditMode ? (
+                <input
+                  id="sp-field"
+                  className="lg-about-input"
+                  value={draft.field_of_study}
+                  onChange={(e) =>
+                    setDraft((p) => ({ ...p, field_of_study: e.target.value }))
+                  }
+                  placeholder="e.g. Computer Science"
+                />
+              ) : (
+                <span className={`lg-about-value ${!profile?.field_of_study ? "is-muted" : ""}`}>
+                  {profile?.field_of_study || "Not set"}
+                </span>
+              )}
+            </div>
+
+            <div className="lg-about-field">
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-intended-field">
+                  Target Major
+                </label>
+                <FieldRequirementTag required={true} show={showEditMode} />
+              </div>
+              {showEditMode ? (
+                <input
+                  id="sp-intended-field"
+                  className="lg-about-input"
+                  value={draft.intended_field}
+                  onChange={(e) =>
+                    setDraft((p) => ({ ...p, intended_field: e.target.value }))
+                  }
+                  placeholder="e.g. Software Engineering"
+                />
+              ) : (
+                <span className={`lg-about-value ${!profile?.intended_field ? "is-muted" : ""}`}>
+                  {profile?.intended_field || "Not set"}
+                </span>
+              )}
+            </div>
+
+            <div className="lg-about-field is-full">
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-institution">
+                  Current Institution
+                </label>
+                <FieldRequirementTag required={isEnrolledOrEnrolling} show={showEditMode} />
+              </div>
+              {showEditMode ? (
+                <input
+                  id="sp-institution"
+                  className="lg-about-input"
+                  value={extrasDraft.institution}
+                  onChange={(e) =>
+                    setExtrasDraft((p) => ({ ...p, institution: e.target.value }))
+                  }
+                  placeholder="e.g. Universiti Sains Malaysia"
+                />
+              ) : (
+                <span className={`lg-about-value ${!extras.institution ? "is-muted" : ""}`}>
+                  {extras.institution || "Not set"}
+                </span>
+              )}
+            </div>
+
+            <div className="lg-about-field">
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-cgpa">
+                  Current CGPA
+                </label>
+                <FieldRequirementTag required={isEnrolledOrEnrolling && draft.study_level !== StudyLevel.SECONDARY} show={showEditMode} />
+              </div>
+              {showEditMode ? (
+                <input
+                  id="sp-cgpa"
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  max="4"
+                  className="lg-about-input"
+                  value={draft.cgpaDraft}
+                  onChange={(e) =>
+                    setDraft((p) => ({ ...p, cgpaDraft: e.target.value }))
+                  }
+                  placeholder="e.g. 3.85"
+                />
+              ) : (
+                <span className={`lg-about-value ${profile?.cgpa == null ? "is-muted" : ""}`}>
+                  {profile?.cgpa != null ? profile.cgpa.toFixed(2) : "Not set"}
+                </span>
+              )}
+            </div>
+
+            <div className="lg-about-field">
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-grad-year">
+                  Graduation Year
+                </label>
+                <FieldRequirementTag required={isEnrolledOrEnrolling} show={showEditMode} />
+              </div>
+              {showEditMode ? (
+                <input
+                  id="sp-grad-year"
+                  className="lg-about-input"
+                  value={extrasDraft.graduationYear}
+                  onChange={(e) =>
+                    setExtrasDraft((p) => ({ ...p, graduationYear: e.target.value }))
+                  }
+                  placeholder="e.g. 2027"
+                />
+              ) : (
+                <span className={`lg-about-value ${!extras.graduationYear ? "is-muted" : ""}`}>
+                  {extras.graduationYear || "Not set"}
+                </span>
               )}
             </div>
           </div>
@@ -1853,7 +1853,7 @@ export const ProfilePage: React.FC = () => {
               </div>
             )}
 
-            <div className="lg-about-field">
+            <div className="lg-about-field is-full">
               <div className="lg-field-label-row">
                 <label className="lg-about-label" htmlFor="sp-phone">
                   Mobile Phone
@@ -1908,7 +1908,7 @@ export const ProfilePage: React.FC = () => {
               )}
             </div>
 
-            <div className="lg-about-field">
+            <div className="lg-about-field is-full">
               <div className="lg-field-label-row">
                 <label className="lg-about-label" htmlFor="sp-portfolio">
                   Portfolio / LinkedIn
@@ -1976,26 +1976,32 @@ export const ProfilePage: React.FC = () => {
             </div>
 
             <div className="lg-about-field">
-              <span className="lg-about-label">Income Classification</span>
-              <span
-                className={`lg-about-value ${
-                  profile?.household_income == null ? "is-muted" : ""
-                }`}
-              >
-                {deriveIncomeBracket(
-                  showEditMode
-                    ? draft.householdIncomeDraft.trim() === ""
+              <div className="lg-field-label-row">
+                <span className="lg-about-label">Income Tier</span>
+              </div>
+              {showEditMode ? (
+                <div className="lg-about-readonly-box">
+                  {deriveIncomeBracket(
+                    draft.householdIncomeDraft.trim() === ""
                       ? null
                       : Number(draft.householdIncomeDraft)
-                    : profile?.household_income
-                )}
-              </span>
+                  )}
+                </div>
+              ) : (
+                <span
+                  className={`lg-about-value ${
+                    profile?.household_income == null ? "is-muted" : ""
+                  }`}
+                >
+                  {deriveIncomeBracket(profile?.household_income)}
+                </span>
+              )}
             </div>
 
             <div className="lg-about-field">
               <div className="lg-field-label-row">
                 <label className="lg-about-label" htmlFor="sp-destination">
-                  Preferred Study Destination
+                  Study Destination
                 </label>
                 <FieldRequirementTag required={false} show={showEditMode} />
               </div>
@@ -2025,7 +2031,7 @@ export const ProfilePage: React.FC = () => {
             <div className="lg-about-field">
               <div className="lg-field-label-row">
                 <label className="lg-about-label" htmlFor="sp-bond">
-                  Service Bond Preference
+                  Bond Preference
                 </label>
                 <FieldRequirementTag required={false} show={showEditMode} />
               </div>
