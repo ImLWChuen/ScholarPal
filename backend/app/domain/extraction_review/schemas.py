@@ -174,12 +174,12 @@ class ExtractionReviewRead(ExtractionReviewBase):
 # ---------------------------------------------------------------------------
 # Structured LLM Extraction Schemas (Phase 6)
 # ---------------------------------------------------------------------------
-def _strip_optional_text(val: Any) -> str | None:
+def _strip_optional_text(val: Any, *, preserve_whitespace: bool = False) -> str | None:
     if val is None:
         return None
     if not isinstance(val, str):
         raise ValueError(f"Expected string or null, got {type(val).__name__}.")
-    cleaned = " ".join(val.split()).strip()
+    cleaned = val.strip() if preserve_whitespace else " ".join(val.split()).strip()
     if cleaned.lower() in _PLACEHOLDER_STRINGS:
         return None
     return cleaned
@@ -235,7 +235,7 @@ class ExtractedRequirement(BaseModel):
     @field_validator("source_excerpt", mode="before")
     @classmethod
     def normalize_source_excerpt(cls, val: Any) -> str | None:
-        return _strip_optional_text(val)
+        return _strip_optional_text(val, preserve_whitespace=True)
 
     @model_validator(mode="after")
     def validate_type_operator_and_value(self) -> ExtractedRequirement:
@@ -332,7 +332,7 @@ class ExtractedRequiredDocument(BaseModel):
     @field_validator("source_excerpt", mode="before")
     @classmethod
     def normalize_source_excerpt(cls, val: Any) -> str | None:
-        return _strip_optional_text(val)
+        return _strip_optional_text(val, preserve_whitespace=True)
 
 
 class EvidenceVerificationHandoff(BaseModel):

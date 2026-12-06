@@ -17,6 +17,7 @@ from app.domain.eligibility_impact.models import Requirement
 from app.domain.extraction_review.models import ExtractionReview, RequiredDocument
 from app.domain.extraction_review.schemas import (
     EvidenceVerificationHandoff,
+    ExtractedRequiredDocument,
     ExtractedRequirement,
     StructuredScholarshipExtraction,
 )
@@ -662,7 +663,8 @@ async def test_module3_evidence_handoff_positive_negative_and_missing_excerpt(as
     assert negative_req.value == 18
     assert negative_req.source_excerpt == excerpt
 
-    # 3. Missing, blank, and placeholder source excerpts normalize consistently to None
+    # 3. Missing, blank, and placeholder source excerpts normalize consistently to None,
+    #    while multi-line verbatim excerpts preserve internal newlines and indentation.
     for missing_excerpt in (None, "", "   ", "N/A", "unknown"):
         req_missing = ExtractedRequirement.model_validate(
             {
@@ -673,6 +675,24 @@ async def test_module3_evidence_handoff_positive_negative_and_missing_excerpt(as
             }
         )
         assert req_missing.source_excerpt is None
+
+    multiline_excerpt = "Obtained a minimum of:\n  - 3As for STPM; or\n  - 3As for A-Level"
+    req_multiline = ExtractedRequirement.model_validate(
+        {
+            "type": "academic_cgpa",
+            "operator": "gte",
+            "value": 3.5,
+            "source_excerpt": f"  {multiline_excerpt}\n",
+        }
+    )
+    assert req_multiline.source_excerpt == multiline_excerpt
+    doc_multiline = ExtractedRequiredDocument.model_validate(
+        {
+            "name": "Academic Transcript",
+            "source_excerpt": multiline_excerpt,
+        }
+    )
+    assert doc_multiline.source_excerpt == multiline_excerpt
 
     # 4. Persisted handoff exposes retrieval_id, scholarship_version_id, and requirement_id
     ret = await _seed_source_and_retrieval(

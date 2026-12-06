@@ -12,7 +12,11 @@ import re
 from typing import ClassVar
 from urllib.parse import urljoin, urlparse
 
-from crawler.spiders.base_spider import BaseScholarshipSpider, extract_programme_id_from_url
+from crawler.spiders.base_spider import (
+    BaseScholarshipSpider,
+    clean_portal_title,
+    extract_programme_id_from_url,
+)
 
 _XTOPIA_PROGRAMME_URL_RE = re.compile(
     r"https://www\.yayasankhazanah\.com\.my/scholarship-programmes/([A-Za-z0-9%\-_]+)"
@@ -64,11 +68,7 @@ class YayasanKhazanahSpider(BaseScholarshipSpider):
 
     def _clean_programme_title(self, raw_title: str) -> str:
         """Strip boilerplate portal suffixes from the extracted page title."""
-        cleaned = " ".join(raw_title.split())
-        for suffix in _TITLE_SUFFIXES:
-            if cleaned.endswith(suffix):
-                cleaned = cleaned[: -len(suffix)].strip()
-        return cleaned
+        return clean_portal_title(raw_title, suffixes=_TITLE_SUFFIXES)
 
     def _extract_programme_id(self, url: str) -> str | None:
         """Derive a stable slug identifier from the programme detail URL."""

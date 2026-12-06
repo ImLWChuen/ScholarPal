@@ -1070,3 +1070,52 @@ async def test_jpa_unreadable_pdf_attachment_flags_version_clarification(async_d
         assert pdf_review.extracted_data["clarification_reason"] == "unreadable_pdf_attachment"
         assert pdf_review.extracted_data["scholarship_version_id"] == version.id
         assert pdf_review.extracted_data["attachment_urls"] == [pdf_url]
+
+        # Repeat crawl with identical readable snapshot but a new warning:
+        # creates NO duplicate draft version, but DOES record the new warning clarification.
+        ret2, res2 = await ingestion_service.ingest_and_process_retrieval(
+            db,
+            RetrievalIngestRequest(
+                source_id="src-jpa-penajaan",
+                url=jpa_url,
+                status=RetrievalStatus.SUCCESS,
+                http_status_code=200,
+                cleaned_snapshot=snapshot,
+                title="Program Penajaan Nasional (PPN)",
+                programme_key="program-penajaan-nasional-ppn",
+                attachment_urls=[pdf_url],
+                attachment_warnings=[f"Failed to download PDF ({pdf_url}): HTTP 404 error"],
+            ),
+        )
+        assert ret2.status == RetrievalStatus.SUCCESS.value
+        assert res2 is not None
+        assert res2.claim_status == "duplicate_skipped"
+        assert res2.created_versions == []
+        assert len(res2.clarifications) == 1
+        assert res2.clarifications[0].extracted_data["scholarship_version_id"] == version.id
+        assert "HTTP 404 error" in res2.clarifications[0].admin_notes
+
+        # Legacy .html programme_key resolves existing row without creating duplicate Scholarship
+        legacy_url = "https://penajaan.jpa.gov.my/info-penajaan/legacy-programme.html"
+        legacy_sch = Scholarship(
+            id="sch-legacy-html",
+            source_id="src-jpa-penajaan",
+            title="Legacy HTML Programme",
+            provider="JPA Penajaan (eSila)",
+            programme_key="legacy-programme.html",
+            official_portal_url=legacy_url,
+            status="open",
+            freshness=FreshnessStatus.FRESH.value,
+        )
+        db.add(legacy_sch)
+        await db.commit()
+
+        matched = await retrieval_repository.find_scholarship(
+            db,
+            provider="JPA Penajaan (eSila)",
+            programme_key="legacy-programme",
+            official_portal_url=legacy_url,
+            title="Legacy HTML Programme",
+        )
+        assert matched is not None
+        assert matched.id == "sch-legacy-html"
