@@ -2438,45 +2438,46 @@ export const ProfilePage: React.FC = () => {
                     </div>
                   </>
                 ) : (
-                  <div className="lg-qual-view-row">
-                    <div className="lg-qual-view-main">
-                      <InstitutionLogo
-                        institution={qual.institution || qual.level}
-                        size={48}
-                      />
-                      <div className="lg-qual-view-text">
-                        <span className="lg-qual-inst-name">
-                          {qual.institution || qual.level}
-                        </span>
-                        <span className="lg-qual-program-line">
-                          {qual.level}
-                          {qual.program ? ` · ${qual.program}` : ""}
-                        </span>
-                        {(qual.period || qual.gradeOrCgpa) && (
-                          <div className="lg-qual-meta-line">
-                            {qual.period && <span>{qual.period}</span>}
-                            {qual.gradeOrCgpa && (
-                              <span className="lg-qual-grade-badge">
-                                Result: {qual.gradeOrCgpa}
-                              </span>
-                            )}
-                          </div>
-                        )}
+                  <>
+                    <div className="lg-qual-section-head">
+                      <div className="lg-qual-level-title">
+                        <span>{qual.level}</span>
                       </div>
+                      {qual.status === "Ongoing" && (
+                        <span className="lg-qual-status-pill is-ongoing">
+                          Ongoing
+                        </span>
+                      )}
                     </div>
 
-                    <span
-                      className={`lg-qual-status-pill ${
-                        qual.status === "Ongoing"
-                          ? "is-ongoing"
-                          : qual.status === "Completed"
-                            ? "is-completed"
-                            : ""
-                      }`}
-                    >
-                      {qual.status}
-                    </span>
-                  </div>
+                    <div className="lg-qual-view-row">
+                      <div className="lg-qual-view-main">
+                        <InstitutionLogo
+                          institution={qual.institution || qual.level}
+                          size={48}
+                        />
+                        <div className="lg-qual-view-text">
+                          <span className="lg-qual-inst-name">
+                            {qual.institution || qual.level}
+                          </span>
+                          {qual.program && (
+                            <span className="lg-qual-program-line">{qual.program}</span>
+                          )}
+                          {(qual.period || qual.gradeOrCgpa) && (
+                            <div className="lg-qual-meta-line">
+                              {qual.period && <span>{qual.period}</span>}
+                              {qual.period && qual.gradeOrCgpa && <span>·</span>}
+                              {qual.gradeOrCgpa && (
+                                <span className="lg-qual-grade-badge">
+                                  Result: {qual.gradeOrCgpa}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </>
                 )}
 
                 {/* Optional Exam & Subject Grades inside each qualification section */}

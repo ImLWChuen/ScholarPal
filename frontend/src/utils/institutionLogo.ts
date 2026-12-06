@@ -1,8 +1,8 @@
 /**
  * Auto-resolves official institution logos using:
- *  1. Curated Malaysian & international university domain map
- *  2. Live Wikipedia REST API summary lookup (with localStorage caching)
- *  3. Clearbit Logo API -> Google S2 High-Res Favicon fallback chain
+ *  1. Live Wikipedia REST summary + MediaWiki search/pageimages API (official university crests/logos)
+ *  2. Curated Malaysian & international university domain map -> DuckDuckGo high-res icon fallback
+ *  3. LocalStorage caching (v2) + graceful monogram crest fallback
  */
 
 const KNOWN_INSTITUTION_DOMAINS: [RegExp, string][] = [
@@ -37,7 +37,6 @@ const KNOWN_INSTITUTION_DOMAINS: [RegExp, string][] = [
   [/kolej matrikulasi pulau pinang|\bkmpp\b/i, "kmpp.matrik.edu.my"],
   [/kolej matrikulasi perak|\bkmpk\b/i, "kmpk.matrik.edu.my"],
   [/kolej matrikulasi negeri sembilan|\bkmns\b/i, "kmns.matrik.edu.my"],
-  [/kolej matrikulasi/i, "moe.gov.my"],
   [/national university of singapore|\bnus\b/i, "nus.edu.sg"],
   [/nanyang technological university|\bntu\b/i, "ntu.edu.sg"],
   [/oxford/i, "ox.ac.uk"],
@@ -50,7 +49,7 @@ const KNOWN_INSTITUTION_DOMAINS: [RegExp, string][] = [
   [/australian national university|\banu\b/i, "anu.edu.au"],
 ];
 
-const CACHE_KEY = "sp_inst_logo_cache_v1";
+const CACHE_KEY = "sp_inst_logo_cache_v2";
 
 function readCache(): Record<string, string[]> {
   if (typeof window === "undefined") return {};
@@ -96,6 +95,51 @@ export function getInstitutionInitials(name: string): string {
     .toUpperCase();
 }
 
+function toTitleCaseQuery(name: string): string {
+  return name
+    .trim()
+    .split(/\s+/)
+    .map((w) =>
+      w.length >= 3 && w === w.toUpperCase() ? w[0] + w.slice(1).toLowerCase() : w
+    )
+    .join(" ");
+}
+
+async function fetchWikipediaSummaryImage(title: string): Promise<string | null> {
+  try {
+    const slug = encodeURIComponent(title.replace(/\s+/g, "_"));
+    const res = await fetch(`https://en.wikipedia.org/api/rest_v1/page/summary/${slug}`, {
+      headers: { Accept: "application/json" },
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      thumbnail?: { source?: string };
+      originalimage?: { source?: string };
+    };
+    return data.thumbnail?.source || data.originalimage?.source || null;
+  } catch {
+    return null;
+  }
+}
+
+async function searchWikipediaLogoImage(query: string): Promise<string | null> {
+  try {
+    const url =
+      `https://en.wikipedia.org/w/api.php?action=query&generator=search` +
+      `&gsrsearch=${encodeURIComponent(query)}&gsrlimit=1&prop=pageimages` +
+      `&pithumbsize=200&format=json&origin=*`;
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      query?: { pages?: Record<string, { thumbnail?: { source?: string } }> };
+    };
+    const pages = data.query?.pages ? Object.values(data.query.pages) : [];
+    return pages[0]?.thumbnail?.source || null;
+  } catch {
+    return null;
+  }
+}
+
 export async function resolveInstitutionLogoUrls(name: string): Promise<string[]> {
   const trimmed = name.trim();
   if (!trimmed || trimmed.length < 3) return [];
@@ -105,32 +149,23 @@ export async function resolveInstitutionLogoUrls(name: string): Promise<string[]
   if (cached) return cached;
 
   const candidates: string[] = [];
-  const domain = getKnownInstitutionDomain(trimmed);
-  if (domain) {
-    candidates.push(
-      `https://logo.clearbit.com/${domain}?size=128`,
-      `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=128`
-    );
+  const normalizedTitle = toTitleCaseQuery(trimmed);
+
+  // 1. Live Wikipedia summary & search lookup (returns official crest/logo)
+  const directWiki = await fetchWikipediaSummaryImage(normalizedTitle);
+  if (directWiki) {
+    candidates.push(directWiki);
+  } else {
+    const searchedWiki = await searchWikipediaLogoImage(normalizedTitle);
+    if (searchedWiki) {
+      candidates.push(searchedWiki);
+    }
   }
 
-  // Live Wikipedia REST API lookup for official institution crest/logo
-  try {
-    const slug = encodeURIComponent(trimmed.replace(/\s+/g, "_"));
-    const res = await fetch(`https://en.wikipedia.org/api/rest_v1/page/summary/${slug}`, {
-      headers: { Accept: "application/json" },
-    });
-    if (res.ok) {
-      const data = (await res.json()) as {
-        thumbnail?: { source?: string };
-        originalimage?: { source?: string };
-      };
-      const wikiImg = data.thumbnail?.source || data.originalimage?.source;
-      if (wikiImg) {
-        candidates.push(wikiImg);
-      }
-    }
-  } catch {
-    // Offline or blocked — silently rely on domain/initials fallback
+  // 2. DuckDuckGo favicon fallback only for known domains (no generic blue globe)
+  const domain = getKnownInstitutionDomain(trimmed);
+  if (domain) {
+    candidates.push(`https://icons.duckduckgo.com/ip3/${domain}.ico`);
   }
 
   const unique = Array.from(new Set(candidates));

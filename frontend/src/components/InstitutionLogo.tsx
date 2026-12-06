@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from "react";
 import {
   getInstitutionInitials,
-  getKnownInstitutionDomain,
   resolveInstitutionLogoUrls,
 } from "../utils/institutionLogo";
 
@@ -15,16 +14,7 @@ export const InstitutionLogo: React.FC<InstitutionLogoProps> = ({
   size = 46,
 }) => {
   const trimmed = institution.trim();
-  const domain = getKnownInstitutionDomain(trimmed);
-
-  const [urls, setUrls] = useState<string[]>(() =>
-    domain
-      ? [
-          `https://logo.clearbit.com/${domain}?size=128`,
-          `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=128`,
-        ]
-      : []
-  );
+  const [urls, setUrls] = useState<string[]>([]);
   const [urlIndex, setUrlIndex] = useState(0);
 
   useEffect(() => {
