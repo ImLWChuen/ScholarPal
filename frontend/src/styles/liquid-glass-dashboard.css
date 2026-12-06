@@ -1515,3 +1515,444 @@
     display: none;
   }
 }
+
+
+/* --------------------------------------------------------------------------
+   6. Profile ("About Me") Two-Card Liquid Glass Layout
+   -------------------------------------------------------------------------- */
+.lg-profile-avatar-img {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+  display: block;
+}
+
+.lg-about-wrapper {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.lg-about-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  position: relative;
+}
+
+.lg-about-heading {
+  font-family: var(--sp-font-sans);
+  font-size: 1.2rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--sp-ink);
+}
+
+.lg-about-more-wrap {
+  position: relative;
+}
+
+.lg-about-more-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: 1px solid var(--lg-border-light);
+  background: var(--lg-surface-elevated);
+  backdrop-filter: var(--lg-blur-subtle);
+  -webkit-backdrop-filter: var(--lg-blur-subtle);
+  box-shadow: var(--lg-shadow-card);
+  color: var(--sp-ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 160ms ease, transform 160ms ease;
+}
+
+.lg-about-more-btn:hover {
+  background: var(--lg-surface-pastel-yellow);
+  transform: scale(1.05);
+}
+
+/* Two equal side-by-side inner Liquid Glass cards */
+.lg-about-split {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.35rem;
+  align-items: stretch;
+}
+
+.lg-about-card {
+  border-radius: 22px;
+  padding: 1.75rem 1.85rem;
+  background: var(--lg-surface-elevated);
+  backdrop-filter: var(--lg-blur);
+  -webkit-backdrop-filter: var(--lg-blur);
+  border: 1px solid var(--lg-border-warm);
+  box-shadow: var(--lg-shadow-card);
+  display: flex;
+  flex-direction: column;
+  gap: 1.6rem;
+}
+
+/* Left Card Avatar + Name Header */
+.lg-about-identity {
+  display: flex;
+  align-items: center;
+  gap: 1.15rem;
+  min-height: 84px;
+}
+
+.lg-about-avatar-box {
+  position: relative;
+  width: 84px;
+  height: 84px;
+  flex-shrink: 0;
+}
+
+.lg-about-avatar-circle {
+  width: 84px;
+  height: 84px;
+  border-radius: 50%;
+  background: var(--sp-gold);
+  color: var(--sp-ink);
+  font-size: 1.55rem;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 3px solid rgba(255, 253, 248, 0.92);
+  box-shadow:
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.7),
+    0 10px 24px -8px rgba(12, 11, 8, 0.2);
+  overflow: hidden;
+}
+
+.lg-about-avatar-circle img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.lg-about-camera-btn {
+  position: absolute;
+  right: -2px;
+  bottom: 0;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 2px solid #f7f5f0;
+  background: var(--sp-gold);
+  color: var(--sp-ink);
+  box-shadow: 0 4px 10px rgba(12, 11, 8, 0.18);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: transform 160ms ease, background 160ms ease;
+}
+
+.lg-about-camera-btn:hover {
+  transform: scale(1.08);
+  background: var(--sp-gold-hover);
+}
+
+.lg-about-identity-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 0.22rem;
+  min-width: 0;
+}
+
+.lg-about-user-name {
+  font-family: var(--sp-font-sans);
+  font-size: 1.22rem;
+  font-weight: 700;
+  color: var(--sp-ink);
+  letter-spacing: -0.015em;
+  line-height: 1.25;
+}
+
+.lg-about-user-sub {
+  font-size: 0.85rem;
+  font-weight: 500;
+  color: #7c7569;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.lg-about-readiness-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.18rem 0.6rem;
+  border-radius: 999px;
+  background: rgba(253, 196, 8, 0.24);
+  border: 1px solid rgba(253, 196, 8, 0.55);
+  color: var(--sp-ink);
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+/* Right Card Title Header (matched height with Left Card identity header) */
+.lg-about-right-header {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0.24rem;
+  min-height: 84px;
+}
+
+.lg-about-card-title {
+  font-family: var(--sp-font-sans);
+  font-size: 1.2rem;
+  font-weight: 700;
+  color: var(--sp-ink);
+  letter-spacing: -0.015em;
+}
+
+.lg-about-card-sub {
+  font-size: 0.85rem;
+  font-weight: 500;
+  color: #7c7569;
+}
+
+/* 2-Column Field Grid inside both cards */
+.lg-about-fields-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.35rem 1.6rem;
+}
+
+.lg-about-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.28rem;
+  min-width: 0;
+}
+
+.lg-about-field.is-full {
+  grid-column: 1 / -1;
+}
+
+.lg-about-label {
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: #827b6f;
+  line-height: 1.3;
+}
+
+.lg-about-value {
+  font-size: 0.96rem;
+  font-weight: 600;
+  color: var(--sp-ink);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.lg-about-value.is-muted {
+  color: #8b8478;
+  font-weight: 500;
+}
+
+/* Inputs & Selects in Edit Mode */
+.lg-about-input,
+.lg-about-select {
+  width: 100%;
+  height: 38px;
+  padding: 0 0.8rem;
+  border-radius: 12px;
+  border: 1px solid var(--lg-border-warm);
+  background: rgba(247, 245, 240, 0.92);
+  font-family: var(--sp-font-sans);
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--sp-ink);
+  box-shadow: inset 0 1px 2px rgba(12, 11, 8, 0.04);
+  transition: border-color 160ms ease, box-shadow 160ms ease, background 160ms ease;
+}
+
+.lg-about-input:focus,
+.lg-about-select:focus {
+  outline: none;
+  background: #fdfbf7;
+  border-color: var(--sp-gold);
+  box-shadow: 0 0 0 3px rgba(253, 196, 8, 0.22);
+}
+
+/* Academic Subject Grades Section inside Right Card */
+.lg-about-grades-block {
+  padding-top: 1.1rem;
+  border-top: 1px solid rgba(210, 204, 192, 0.5);
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+}
+
+.lg-grade-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.lg-grade-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.34rem 0.72rem;
+  border-radius: 999px;
+  background: rgba(242, 238, 229, 0.9);
+  border: 1px solid var(--lg-border-light);
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--sp-ink);
+}
+
+.lg-grade-pill strong {
+  padding: 0.1rem 0.42rem;
+  border-radius: 999px;
+  background: var(--sp-gold);
+  color: var(--sp-ink);
+  font-size: 0.72rem;
+  font-weight: 800;
+}
+
+.lg-grade-remove-btn {
+  border: 0;
+  background: transparent;
+  color: #dc2626;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 2px;
+}
+
+.lg-grade-add-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 96px auto;
+  gap: 0.55rem;
+  align-items: center;
+}
+
+/* Bottom-Right Action Row (Remove/Reset + Gold Edit/Save Button) */
+.lg-about-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.9rem;
+  padding-top: 0.25rem;
+}
+
+.lg-btn-secondary-glass {
+  min-width: 112px;
+  height: 42px;
+  padding: 0 1.25rem;
+  border-radius: 12px;
+  border: 1px solid var(--lg-border-warm);
+  background: var(--lg-surface-elevated);
+  backdrop-filter: var(--lg-blur-subtle);
+  -webkit-backdrop-filter: var(--lg-blur-subtle);
+  box-shadow: var(--lg-shadow-card);
+  font-family: var(--sp-font-sans);
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: #6b655b;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  cursor: pointer;
+  transition: background 160ms ease, color 160ms ease, transform 160ms ease;
+}
+
+.lg-btn-secondary-glass:hover:not(:disabled) {
+  background: rgba(220, 38, 38, 0.08);
+  border-color: rgba(220, 38, 38, 0.28);
+  color: #dc2626;
+  transform: translateY(-1px);
+}
+
+.lg-btn-secondary-glass:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.lg-btn-primary-gold {
+  min-width: 118px;
+  height: 42px;
+  padding: 0 1.45rem;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.65);
+  background: var(--lg-surface-gold);
+  box-shadow: var(--lg-shadow-gold);
+  font-family: var(--sp-font-sans);
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: var(--sp-ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  cursor: pointer;
+  transition: transform 160ms ease, background 160ms ease, box-shadow 160ms ease;
+}
+
+.lg-btn-primary-gold:hover:not(:disabled) {
+  transform: translateY(-1px);
+  background: var(--sp-gold-hover);
+}
+
+.lg-btn-primary-gold:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.lg-about-banner {
+  border-radius: 16px;
+  padding: 0.85rem 1.05rem;
+  background: rgba(255, 244, 198, 0.88);
+  border: 1px solid rgba(253, 196, 8, 0.65);
+  color: var(--sp-ink);
+  font-size: 0.83rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem;
+  flex-wrap: wrap;
+}
+
+.lg-about-banner.is-error {
+  background: rgba(254, 226, 226, 0.9);
+  border-color: rgba(220, 38, 38, 0.45);
+  color: #991b1b;
+}
+
+@media (max-width: 1024px) {
+  .lg-about-split {
+    grid-template-columns: 1fr;
+  }
+
+  .lg-about-right-header {
+    min-height: 0;
+  }
+}
+
+@media (max-width: 600px) {
+  .lg-about-card {
+    padding: 1.25rem;
+  }
+
+  .lg-about-fields-grid {
+    grid-template-columns: 1fr;
+    gap: 1rem;
+  }
+
+  .lg-grade-add-row {
+    grid-template-columns: 1fr;
+  }
+}

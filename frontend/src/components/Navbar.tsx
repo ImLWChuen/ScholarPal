@@ -26,6 +26,10 @@ import {
   getStoredInterviews,
   getStoredScholarships,
 } from "../mock/mockData";
+import {
+  loadSupplementaryProfile,
+  subscribeProfileMediaChanges,
+} from "../utils/profileMedia";
 
 interface NavItem {
   id: string;
@@ -92,7 +96,16 @@ export const SidebarNav: React.FC = () => {
     }
   });
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(() =>
+    loadSupplementaryProfile(user?.id).avatarDataUrl
+  );
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const sync = () => setAvatarUrl(loadSupplementaryProfile(user?.id).avatarDataUrl);
+    sync();
+    return subscribeProfileMediaChanges(sync);
+  }, [user?.id]);
 
   useEffect(() => {
     setAccountMenuOpen(false);
@@ -214,7 +227,11 @@ export const SidebarNav: React.FC = () => {
             title={collapsed ? `${user.full_name} — Account` : undefined}
           >
             <span className="lg-profile-avatar" aria-hidden="true">
-              {initials}
+              {avatarUrl ? (
+                <img src={avatarUrl} alt="" className="lg-profile-avatar-img" />
+              ) : (
+                initials
+              )}
             </span>
             {!collapsed && (
               <>
