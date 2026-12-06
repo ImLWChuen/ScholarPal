@@ -728,3 +728,100 @@ async def test_module3_evidence_handoff_positive_negative_and_missing_excerpt(as
         assert handoffs[0].scholarship_version_id == result.version.id
         assert handoffs[0].requirement_id == result.requirements[0].id
         assert handoffs[0].requirement.source_excerpt == excerpt
+
+
+@pytest.mark.asyncio
+async def test_shared_url_bnm_programmes_stay_distinct_during_structured_extraction(async_db):
+    shared_url = "https://www.bnm.gov.my/careers/scholarships"
+    preu_snapshot = (
+        "# Kijang Pre-University Scholarship\n\n"
+        "2026 intake. Minimum of 8As in SPM. Not exceeding 19 years of age."
+    )
+    undergrad_snapshot = (
+        "# Kijang Undergraduate Scholarship\n\n"
+        "2026 intake. Minimum CGPA of 3.50. Not exceeding 22 years of age."
+    )
+
+    async with async_db() as db:
+        db.add(
+            Source(
+                id="src-bank-negara-malaysia",
+                name="Bank Negara Malaysia",
+                base_url="https://www.bnm.gov.my",
+                config={
+                    "spider_name": "bnm",
+                    "listing_url": shared_url,
+                },
+                schedule="0 4 * * *",
+                is_active=True,
+            )
+        )
+        await db.commit()
+
+        ret_preu = await ingestion_service.record_retrieval(
+            db,
+            RetrievalIngestRequest(
+                source_id="src-bank-negara-malaysia",
+                url=shared_url,
+                status=RetrievalStatus.SUCCESS,
+                http_status_code=200,
+                cleaned_snapshot=preu_snapshot,
+                retrieved_at=datetime(2026, 12, 6, 10, 0, tzinfo=UTC),
+            ),
+        )
+        ret_ug = await ingestion_service.record_retrieval(
+            db,
+            RetrievalIngestRequest(
+                source_id="src-bank-negara-malaysia",
+                url=shared_url,
+                status=RetrievalStatus.SUCCESS,
+                http_status_code=200,
+                cleaned_snapshot=undergrad_snapshot,
+                retrieved_at=datetime(2026, 12, 6, 10, 1, tzinfo=UTC),
+            ),
+        )
+
+    class _SharedUrlLLM(LLMClient):
+        def __init__(self) -> None:
+            super().__init__(api_key="test-key")
+
+        async def extract_structured(self, raw_html_or_text: str, response_schema):
+            if "Pre-University" in raw_html_or_text:
+                return response_schema.model_validate(
+                    {
+                        "title": "Kijang Pre-University Scholarship",
+                        "provider": "Bank Negara Malaysia",
+                        "application_cycle": "2026",
+                        "requirements": [{"type": "age_max", "operator": "lte", "value": 19}],
+                    }
+                )
+            return response_schema.model_validate(
+                {
+                    "title": "Kijang Undergraduate Scholarship",
+                    "provider": "Bank Negara Malaysia",
+                    "application_cycle": "2026",
+                    "requirements": [{"type": "academic_cgpa", "operator": "gte", "value": 3.5}],
+                }
+            )
+
+    async with async_db() as db:
+        llm = _SharedUrlLLM()
+        res_preu = await extraction_review_service.extract_from_retrieval(
+            db, ret_preu.id, llm_client=llm
+        )
+        assert res_preu.version is not None
+        preu_scholarship_id = res_preu.version.scholarship_id
+
+        res_ug = await extraction_review_service.extract_from_retrieval(
+            db, ret_ug.id, llm_client=llm
+        )
+        assert res_ug.version is not None
+        ug_scholarship_id = res_ug.version.scholarship_id
+
+        assert preu_scholarship_id != ug_scholarship_id
+
+        sch_preu = await db.get(Scholarship, preu_scholarship_id)
+        sch_ug = await db.get(Scholarship, ug_scholarship_id)
+        assert sch_preu is not None and sch_ug is not None
+        assert sch_preu.programme_key == "kijang-pre-university-scholarship"
+        assert sch_ug.programme_key == "kijang-undergraduate-scholarship"

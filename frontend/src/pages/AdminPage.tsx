@@ -79,6 +79,54 @@ function omitKey<T>(record: Record<string, T>, key: string): Record<string, T> {
   return next;
 }
 
+interface PaginationControlsProps {
+  page: number;
+  totalPages?: number;
+  canNext: boolean;
+  loading: boolean;
+  onPageChange: (nextPage: number) => void;
+}
+
+const PaginationControls: React.FC<PaginationControlsProps> = ({
+  page,
+  totalPages,
+  canNext,
+  loading,
+  onPageChange,
+}) => (
+  <div
+    style={{
+      display: "flex",
+      justifyContent: "space-between",
+      alignItems: "center",
+      marginTop: "1rem",
+    }}
+  >
+    <span className="text-sm text-muted">
+      Page {page + 1}
+      {totalPages !== undefined ? ` of ${Math.max(1, totalPages)}` : ""}
+    </span>
+    <div style={{ display: "flex", gap: "0.5rem" }}>
+      <Button
+        variant="secondary"
+        size="sm"
+        onClick={() => onPageChange(Math.max(0, page - 1))}
+        disabled={loading || page === 0}
+      >
+        Previous
+      </Button>
+      <Button
+        variant="secondary"
+        size="sm"
+        onClick={() => onPageChange(page + 1)}
+        disabled={loading || !canNext}
+      >
+        Next
+      </Button>
+    </div>
+  </div>
+);
+
 export const AdminPage: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState<QueueFilter>("reviewable");
   const [page, setPage] = useState<number>(0);
@@ -145,35 +193,6 @@ export const AdminPage: React.FC = () => {
     }
   }, []);
 
-  const loadRetrievalSources = useCallback(async () => {
-    const reqId = ++sourcesReqIdRef.current;
-    setLoadingSources(true);
-    setRetrievalsError(null);
-    try {
-      const sources = await listRetrievalSources();
-      if (sourcesReqIdRef.current !== reqId) return;
-      setRetrievalSources(sources);
-      const currentSelected = selectedSourceIdRef.current;
-      const stillExists = currentSelected
-        ? sources.some((src) => src.source_id === currentSelected)
-        : false;
-      if (!stillExists) {
-        const defaultSource =
-          sources.find((src) => src.total_retrievals > 0) ?? sources[0] ?? null;
-        setSelectedSourceId(defaultSource ? defaultSource.source_id : null);
-        setRetrievalPage(0);
-      }
-    } catch (err) {
-      if (sourcesReqIdRef.current !== reqId) return;
-      const msg = err instanceof ApiError ? err.message : "Failed to load retrieval sources.";
-      setRetrievalsError(msg);
-    } finally {
-      if (sourcesReqIdRef.current === reqId) {
-        setLoadingSources(false);
-      }
-    }
-  }, []);
-
   const loadRetrievals = useCallback(async (sourceId: string | null, targetPage: number) => {
     if (!sourceId) {
       setRetrievals([]);
@@ -202,6 +221,40 @@ export const AdminPage: React.FC = () => {
     }
   }, []);
 
+  const loadRetrievalSources = useCallback(
+    async (refreshActiveRetrievals = false) => {
+      const reqId = ++sourcesReqIdRef.current;
+      setLoadingSources(true);
+      setRetrievalsError(null);
+      try {
+        const sources = await listRetrievalSources();
+        if (sourcesReqIdRef.current !== reqId) return;
+        setRetrievalSources(sources);
+        const currentSelected = selectedSourceIdRef.current;
+        const stillExists = currentSelected
+          ? sources.some((src) => src.source_id === currentSelected)
+          : false;
+        if (!stillExists) {
+          const defaultSource =
+            sources.find((src) => src.total_retrievals > 0) ?? sources[0] ?? null;
+          setSelectedSourceId(defaultSource ? defaultSource.source_id : null);
+          setRetrievalPage(0);
+        } else if (refreshActiveRetrievals && currentSelected) {
+          void loadRetrievals(currentSelected, retrievalPageRef.current);
+        }
+      } catch (err) {
+        if (sourcesReqIdRef.current !== reqId) return;
+        const msg = err instanceof ApiError ? err.message : "Failed to load retrieval sources.";
+        setRetrievalsError(msg);
+      } finally {
+        if (sourcesReqIdRef.current === reqId) {
+          setLoadingSources(false);
+        }
+      }
+    },
+    [loadRetrievals]
+  );
+
   useEffect(() => {
     void loadQueue(statusFilter, page).catch(() => undefined);
   }, [statusFilter, page, loadQueue]);
@@ -217,8 +270,7 @@ export const AdminPage: React.FC = () => {
   const handleRefreshAll = () => {
     setRefreshWarning(null);
     void loadQueue(statusFilterRef.current, pageRef.current).catch(() => undefined);
-    void loadRetrievalSources();
-    void loadRetrievals(selectedSourceIdRef.current, retrievalPageRef.current);
+    void loadRetrievalSources(true);
   };
 
   const handleSelectSource = (sourceId: string) => {
@@ -473,42 +525,20 @@ export const AdminPage: React.FC = () => {
             {(retrievalPage > 0 ||
               (selectedSource !== null &&
                 (retrievalPage + 1) * RETRIEVAL_PAGE_SIZE < selectedSource.total_retrievals)) && (
-              <div
-                style={{
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  marginTop: "1rem",
-                }}
-              >
-                <span className="text-sm text-muted">
-                  Page {retrievalPage + 1}
-                  {selectedSource ? ` of ${Math.max(1, Math.ceil(selectedSource.total_retrievals / RETRIEVAL_PAGE_SIZE))}` : ""}
-                </span>
-                <div style={{ display: "flex", gap: "0.5rem" }}>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => setRetrievalPage((p) => Math.max(0, p - 1))}
-                    disabled={loadingRetrievals || retrievalPage === 0}
-                  >
-                    Previous
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => setRetrievalPage((p) => p + 1)}
-                    disabled={
-                      loadingRetrievals ||
-                      (selectedSource !== null &&
-                        (retrievalPage + 1) * RETRIEVAL_PAGE_SIZE >=
-                          selectedSource.total_retrievals)
-                    }
-                  >
-                    Next
-                  </Button>
-                </div>
-              </div>
+              <PaginationControls
+                page={retrievalPage}
+                totalPages={
+                  selectedSource
+                    ? Math.ceil(selectedSource.total_retrievals / RETRIEVAL_PAGE_SIZE)
+                    : undefined
+                }
+                canNext={
+                  selectedSource === null ||
+                  (retrievalPage + 1) * RETRIEVAL_PAGE_SIZE < selectedSource.total_retrievals
+                }
+                loading={loadingRetrievals}
+                onPageChange={setRetrievalPage}
+              />
             )}
           </>
         )}
@@ -839,34 +869,12 @@ export const AdminPage: React.FC = () => {
         )}
 
         {(page > 0 || reviews.length === PAGE_SIZE) && (
-          <div
-            style={{
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
-              marginTop: "1rem",
-            }}
-          >
-            <span className="text-sm text-muted">Page {page + 1}</span>
-            <div style={{ display: "flex", gap: "0.5rem" }}>
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => setPage((p) => Math.max(0, p - 1))}
-                disabled={loadingReviews || page === 0}
-              >
-                Previous
-              </Button>
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => setPage((p) => p + 1)}
-                disabled={loadingReviews || reviews.length < PAGE_SIZE}
-              >
-                Next
-              </Button>
-            </div>
-          </div>
+          <PaginationControls
+            page={page}
+            canNext={reviews.length === PAGE_SIZE}
+            loading={loadingReviews}
+            onPageChange={setPage}
+          />
         )}
       </Card>
     </div>

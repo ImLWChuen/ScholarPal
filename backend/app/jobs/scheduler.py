@@ -24,7 +24,7 @@ from app.core.config import settings
 from app.core.db import AsyncSessionLocal
 from app.domain.scholarship_discovery.models import Source
 from app.domain.scholarship_discovery.schemas import RetrievalIngestRequest, RetrievalStatus
-from app.repositories.retrieval_repository import retrieval_repository
+from app.repositories.retrieval_repository import _to_utc, retrieval_repository
 from app.services.ingestion import ingestion_service
 
 logger = logging.getLogger(__name__)
@@ -125,11 +125,6 @@ def _day_matches(
     if not dom_wildcard and not dow_wildcard:
         return dom_match or dow_match
     return dom_match and dow_match
-
-
-def _to_utc(dt: datetime) -> datetime:
-    """Normalize naive or aware datetimes to UTC."""
-    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
 
 
 def latest_scheduled_slot(
