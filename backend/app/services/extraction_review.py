@@ -27,6 +27,14 @@ from app.services.ingestion import (
     _derive_programme_key_from_url,
     resolve_application_cycle,
 )
+from app.services.source_excerpt import locate_excerpt
+
+
+def _review_payload(extracted: StructuredScholarshipExtraction, snapshot: str) -> dict:
+    payload = extracted.model_dump(mode="json")
+    for requirement in payload["requirements"]:
+        requirement["excerpt_location"] = locate_excerpt(snapshot, requirement["source_excerpt"])
+    return payload
 
 
 @dataclass
@@ -75,7 +83,7 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
             ],
             "cleaned_snapshot": retrieval.cleaned_snapshot,
             "clarification_reason": reason,
-            "raw_extracted_data": extracted.model_dump(mode="json"),
+            "raw_extracted_data": _review_payload(extracted, retrieval.cleaned_snapshot or ""),
         }
         return ExtractionReview(
             id=f"rev_{uuid.uuid4().hex[:12]}",
@@ -234,7 +242,7 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
                     extracted.coverage.model_dump(mode="json") if extracted.coverage else None
                 ),
                 deadline=extracted.deadline,
-                raw_extracted_data=extracted.model_dump(mode="json"),
+                raw_extracted_data=_review_payload(extracted, snapshot_text),
             )
 
             for req_item in extracted.requirements:
