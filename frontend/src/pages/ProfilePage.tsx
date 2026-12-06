@@ -3,15 +3,11 @@ import {
   AlertCircle,
   Camera,
   CheckCircle2,
-  Compass,
   Edit3,
-  MoreVertical,
   Plus,
   RotateCcw,
   Save,
   Sparkles,
-  Trash2,
-  Upload,
   X,
 } from "lucide-react";
 import { Link } from "react-router-dom";
@@ -36,7 +32,6 @@ import type {
   StudentProfileRead,
 } from "../types/api";
 import {
-  DEFAULT_SUPPLEMENTARY_PROFILE,
   loadSupplementaryProfile,
   saveSupplementaryProfile,
   SupplementaryProfileData,
@@ -270,8 +265,6 @@ export const ProfilePage: React.FC = () => {
   const [lastReassessment, setLastReassessment] =
     useState<ProfileChangeConfirmResponse | null>(null);
 
-  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
-  const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const isFirstTimeSetup = profile === null;
@@ -289,17 +282,6 @@ export const ProfilePage: React.FC = () => {
       setDraft(buildDraftFromProfile(profile));
     }
   }, [profile, isEditing]);
-
-  useEffect(() => {
-    if (!moreMenuOpen) return;
-    const onOutside = (e: MouseEvent) => {
-      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
-        setMoreMenuOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", onOutside);
-    return () => document.removeEventListener("mousedown", onOutside);
-  }, [moreMenuOpen]);
 
   const completion = useMemo(() => {
     if (!profile) {
@@ -346,17 +328,6 @@ export const ProfilePage: React.FC = () => {
     }
   };
 
-  const handleResetPhotoAndOptional = () => {
-    const cleared: SupplementaryProfileData = {
-      ...DEFAULT_SUPPLEMENTARY_PROFILE,
-    };
-    setExtras(cleared);
-    setExtrasDraft(cleared);
-    saveSupplementaryProfile(user?.id, cleared);
-    setMoreMenuOpen(false);
-    setStatusMsg("Removed custom photo and reset optional contact notes.");
-  };
-
   const startEditing = () => {
     setDraft(buildDraftFromProfile(profile ?? null));
     setExtrasDraft(extras);
@@ -364,7 +335,6 @@ export const ProfilePage: React.FC = () => {
     setApiError(null);
     setProposalError(null);
     setStatusMsg(null);
-    setMoreMenuOpen(false);
     setIsEditing(true);
   };
 
@@ -629,16 +599,6 @@ export const ProfilePage: React.FC = () => {
   const showEditMode = isFirstTimeSetup || isEditing;
   const activeAvatar = (showEditMode ? extrasDraft.avatarDataUrl : extras.avatarDataUrl) ?? null;
   const academicEntries = extractAcademicEntries(profile?.academic_results);
-  const hasCustomDataToReset = Boolean(
-    extras.avatarDataUrl ||
-      extras.phone ||
-      extras.secondaryEmail ||
-      extras.dateOfBirth ||
-      extras.institution ||
-      extras.graduationYear ||
-      extras.leadershipSummary ||
-      extras.portfolioUrl
-  );
 
   const isBusy =
     createProfileMutation.isPending ||
@@ -657,70 +617,46 @@ export const ProfilePage: React.FC = () => {
         aria-label="Upload profile picture"
       />
 
-      {/* Top Row: "About Me" + More Options ⋮ Menu */}
+      {/* Top Row: "About Me" + Edit Icon Button (reveals "Edit Profile" on hover) */}
       <div className="lg-about-topbar">
         <h1 className="lg-about-heading">About Me</h1>
 
-        <div className="lg-about-more-wrap" ref={moreMenuRef}>
-          <button
-            type="button"
-            className="lg-about-more-btn"
-            onClick={() => setMoreMenuOpen((prev) => !prev)}
-            aria-label="Profile options"
-            aria-expanded={moreMenuOpen}
-            aria-haspopup="menu"
-          >
-            <MoreVertical size={17} aria-hidden="true" />
-          </button>
-
-          {moreMenuOpen && (
-            <div className="lg-dropdown-glass" role="menu">
-              {!showEditMode && (
-                <button
-                  type="button"
-                  className="lg-menu-item"
-                  role="menuitem"
-                  onClick={startEditing}
-                >
-                  <Edit3 size={15} aria-hidden="true" />
-                  <span>Edit Profile</span>
-                </button>
-              )}
+        {showEditMode ? (
+          <div className="lg-topbar-edit-actions">
+            {!isFirstTimeSetup && (
               <button
                 type="button"
-                className="lg-menu-item"
-                role="menuitem"
-                onClick={() => {
-                  setMoreMenuOpen(false);
-                  fileInputRef.current?.click();
-                }}
+                className="lg-btn-secondary-glass"
+                style={{ height: 38, minWidth: 94, borderRadius: 999, padding: "0 1rem" }}
+                onClick={() => void handleCancelEdit()}
+                disabled={isBusy}
               >
-                <Upload size={15} aria-hidden="true" />
-                <span>Upload Photo</span>
+                <X size={15} aria-hidden="true" />
+                <span>Cancel</span>
               </button>
-              <Link
-                to="/scholarships"
-                className="lg-menu-item"
-                role="menuitem"
-                onClick={() => setMoreMenuOpen(false)}
-              >
-                <Compass size={15} aria-hidden="true" />
-                <span>What-If Eligibility Simulator</span>
-              </Link>
-              {hasCustomDataToReset && (
-                <button
-                  type="button"
-                  className="lg-menu-item lg-menu-item-danger"
-                  role="menuitem"
-                  onClick={handleResetPhotoAndOptional}
-                >
-                  <Trash2 size={15} aria-hidden="true" />
-                  <span>Reset Photo &amp; Extras</span>
-                </button>
-              )}
-            </div>
-          )}
-        </div>
+            )}
+            <button
+              type="submit"
+              className="lg-btn-primary-gold"
+              style={{ height: 38, minWidth: 102, borderRadius: 999, padding: "0 1.15rem" }}
+              disabled={isBusy}
+            >
+              <Save size={15} aria-hidden="true" />
+              <span>{isFirstTimeSetup ? "Create Profile" : "Save"}</span>
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            className="lg-edit-icon-btn"
+            onClick={startEditing}
+            aria-label="Edit Profile"
+            title="Edit Profile"
+          >
+            <Edit3 size={16} aria-hidden="true" />
+            <span className="lg-edit-icon-label">Edit Profile</span>
+          </button>
+        )}
       </div>
 
       {/* Banners & Proposal Confirmation */}
@@ -1351,56 +1287,6 @@ export const ProfilePage: React.FC = () => {
             )}
           </div>
         </section>
-      </div>
-
-      {/* Bottom-Right Action Row (Exact Match to Reference Remove + Edit Layout) */}
-      <div className="lg-about-actions">
-        {showEditMode ? (
-          <>
-            {!isFirstTimeSetup && (
-              <button
-                type="button"
-                className="lg-btn-secondary-glass"
-                onClick={() => void handleCancelEdit()}
-                disabled={isBusy}
-              >
-                <X size={15} aria-hidden="true" />
-                <span>Cancel</span>
-              </button>
-            )}
-            <button
-              type="submit"
-              className="lg-btn-primary-gold"
-              disabled={isBusy}
-            >
-              <Save size={15} aria-hidden="true" />
-              <span>{isFirstTimeSetup ? "Create Profile" : "Save"}</span>
-            </button>
-          </>
-        ) : (
-          <>
-            <button
-              type="button"
-              className="lg-btn-secondary-glass"
-              onClick={handleResetPhotoAndOptional}
-              disabled={!hasCustomDataToReset}
-              title={
-                hasCustomDataToReset
-                  ? "Remove custom photo and optional extras"
-                  : "No custom photo or extras to remove"
-              }
-            >
-              <span>Remove</span>
-            </button>
-            <button
-              type="button"
-              className="lg-btn-primary-gold"
-              onClick={startEditing}
-            >
-              <span>Edit</span>
-            </button>
-          </>
-        )}
       </div>
     </form>
   );

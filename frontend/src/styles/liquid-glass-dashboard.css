@@ -1550,43 +1550,72 @@
   color: var(--sp-ink);
 }
 
-.lg-about-more-wrap {
-  position: relative;
-}
-
-.lg-about-more-btn {
-  width: 36px;
-  height: 36px;
-  border-radius: 50%;
+.lg-edit-icon-btn {
+  height: 38px;
+  padding: 0 0.68rem;
+  border-radius: 999px;
   border: 1px solid var(--lg-border-light);
   background: var(--lg-surface-elevated);
   backdrop-filter: var(--lg-blur-subtle);
   -webkit-backdrop-filter: var(--lg-blur-subtle);
   box-shadow: var(--lg-shadow-card);
   color: var(--sp-ink);
+  font-family: var(--sp-font-sans);
+  font-size: 0.82rem;
+  font-weight: 700;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 0;
   cursor: pointer;
-  transition: background 160ms ease, transform 160ms ease;
+  transition:
+    background 180ms ease,
+    padding 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    gap 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 180ms ease;
 }
 
-.lg-about-more-btn:hover {
-  background: var(--lg-surface-pastel-yellow);
-  transform: scale(1.05);
+.lg-edit-icon-label {
+  max-width: 0;
+  opacity: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  transition:
+    max-width 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms ease;
+}
+
+.lg-edit-icon-btn:hover,
+.lg-edit-icon-btn:focus-visible {
+  background: var(--lg-surface-gold);
+  padding: 0 0.95rem;
+  gap: 0.45rem;
+  box-shadow: var(--lg-shadow-gold);
+}
+
+.lg-edit-icon-btn:hover .lg-edit-icon-label,
+.lg-edit-icon-btn:focus-visible .lg-edit-icon-label {
+  max-width: 110px;
+  opacity: 1;
+}
+
+.lg-topbar-edit-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
 }
 
 /* Two equal side-by-side inner Liquid Glass cards */
 .lg-about-split {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 1.35rem;
+  gap: 1.25rem;
   align-items: stretch;
 }
 
 .lg-about-card {
   border-radius: 22px;
-  padding: 1.75rem 1.85rem;
+  padding: 1.6rem 1.55rem;
   background: var(--lg-surface-elevated);
   backdrop-filter: var(--lg-blur);
   -webkit-backdrop-filter: var(--lg-blur);
@@ -1594,7 +1623,7 @@
   box-shadow: var(--lg-shadow-card);
   display: flex;
   flex-direction: column;
-  gap: 1.6rem;
+  gap: 1.5rem;
 }
 
 /* Left Card Avatar + Name Header */
@@ -1725,13 +1754,13 @@
 .lg-about-fields-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 1.35rem 1.6rem;
+  gap: 1.25rem 1.15rem;
 }
 
 .lg-about-field {
   display: flex;
   flex-direction: column;
-  gap: 0.28rem;
+  gap: 0.25rem;
   min-width: 0;
 }
 
@@ -1740,23 +1769,23 @@
 }
 
 .lg-about-label {
-  font-size: 0.78rem;
-  font-weight: 500;
-  color: #827b6f;
-  line-height: 1.3;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--sp-ink);
+  line-height: 1.35;
 }
 
 .lg-about-value {
-  font-size: 0.96rem;
-  font-weight: 600;
-  color: var(--sp-ink);
-  line-height: 1.4;
-  overflow-wrap: anywhere;
+  font-size: 0.86rem;
+  font-weight: 400;
+  color: #3a362f;
+  line-height: 1.42;
+  overflow-wrap: break-word;
 }
 
 .lg-about-value.is-muted {
-  color: #8b8478;
-  font-weight: 500;
+  color: #857e72;
+  font-weight: 400;
 }
 
 /* Inputs & Selects in Edit Mode */
