@@ -12,15 +12,37 @@ from scrapy.spidermiddlewares.httperror import HttpError
 from crawler.items import RawScholarshipItem
 
 
-def extract_programme_id_from_url(url: str) -> str | None:
+def clean_portal_title(
+    raw_title: str,
+    *,
+    prefixes: tuple[str, ...] = (),
+    suffixes: tuple[str, ...] = (),
+) -> str:
+    """Normalize whitespace and strip boilerplate portal prefixes/suffixes."""
+    cleaned = " ".join(raw_title.split())
+    for prefix in prefixes:
+        if cleaned.startswith(prefix):
+            cleaned = cleaned[len(prefix) :].strip()
+    for suffix in suffixes:
+        if cleaned.endswith(suffix):
+            cleaned = cleaned[: -len(suffix)].strip()
+    return cleaned
+
+
+def extract_programme_id_from_url(
+    url: str,
+    *,
+    strip_html_ext: bool = False,
+) -> str | None:
     """Derive a stable canonical slug identifier from a programme detail URL."""
     path = urlparse(url).path.strip("/")
     if not path:
         return None
     slug = unquote(path.rsplit("/", 1)[-1]).strip().lower()
-    for ext in (".html", ".htm"):
-        if slug.endswith(ext):
-            slug = slug[: -len(ext)]
+    if strip_html_ext:
+        for ext in (".html", ".htm"):
+            if slug.endswith(ext):
+                slug = slug[: -len(ext)]
     return slug or None
 
 
@@ -63,6 +85,20 @@ class BaseScholarshipSpider(scrapy.Spider):
         def start_requests(self):
             """Fallback entrypoint for Scrapy versions prior to 2.13."""
             return self._iter_initial_requests()
+
+    def is_allowed_host(self, url: str) -> bool:
+        """Return True when url's hostname matches allowed_domains (exact or subdomain)."""
+        parsed = urlparse(url)
+        if parsed.scheme not in {"http", "https"}:
+            return False
+        hostname = (parsed.hostname or "").rstrip(".").lower()
+        if not hostname:
+            return False
+        for domain in self.allowed_domains:
+            normalized = domain.strip().rstrip(".").lower()
+            if normalized and (hostname == normalized or hostname.endswith(f".{normalized}")):
+                return True
+        return False
 
     def extract_title_from_response(
         self,

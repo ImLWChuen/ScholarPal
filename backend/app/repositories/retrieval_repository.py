@@ -34,6 +34,20 @@ def _to_utc(dt: datetime) -> datetime:
     return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
 
 
+def _programme_key_legacy_variants(programme_key: str) -> tuple[str, ...]:
+    """Return alternative .html/.htm legacy key forms to avoid duplicate rows."""
+    lower = programme_key.lower()
+    variants: list[str] = []
+    for ext in (".html", ".htm"):
+        if lower.endswith(ext):
+            stem = programme_key[: -len(ext)]
+            if stem:
+                variants.append(stem)
+        else:
+            variants.append(f"{programme_key}{ext}")
+    return tuple(dict.fromkeys(v for v in variants if v != programme_key))
+
+
 def _url_variants(url: str) -> tuple[str, ...]:
     stripped = url.rstrip("/")
     if not stripped:
@@ -228,6 +242,21 @@ class RetrievalRepository(BaseRepository[Retrieval]):
             if matched is not None:
                 return matched
 
+            legacy_key_variants = _programme_key_legacy_variants(programme_key)
+            if legacy_key_variants:
+                variant_stmt = select(Scholarship).where(
+                    Scholarship.provider == provider,
+                    Scholarship.programme_key.in_(legacy_key_variants),
+                )
+                variant_matches = list((await db.execute(variant_stmt)).scalars().all())
+                if len(variant_matches) == 1:
+                    return variant_matches[0]
+                if official_portal_url and variant_matches:
+                    url_set = set(_url_variants(official_portal_url))
+                    for candidate in variant_matches:
+                        if candidate.official_portal_url in url_set:
+                            return candidate
+
             if official_portal_url and title:
                 legacy_stmt = select(Scholarship).where(
                     Scholarship.provider == provider,
@@ -412,7 +441,7 @@ class RetrievalRepository(BaseRepository[Retrieval]):
         )
         return (await db.execute(stmt)).scalars().first()
 
-    async def _get_latest_version(
+    async def get_latest_version(
         self,
         db: AsyncSession,
         scholarship_id: str,
@@ -551,7 +580,7 @@ class RetrievalRepository(BaseRepository[Retrieval]):
         for scholarship in candidates:
             reference_version = await self.get_latest_approved_version(db, scholarship.id)
             if reference_version is None:
-                reference_version = await self._get_latest_version(db, scholarship.id)
+                reference_version = await self.get_latest_version(db, scholarship.id)
             if reference_version is None or not reference_version.retrieval_id:
                 continue
 

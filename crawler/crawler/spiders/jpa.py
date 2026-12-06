@@ -15,7 +15,11 @@ from urllib.parse import parse_qs, urljoin, urlparse
 
 import scrapy
 
-from crawler.spiders.base_spider import BaseScholarshipSpider, extract_programme_id_from_url
+from crawler.spiders.base_spider import (
+    BaseScholarshipSpider,
+    clean_portal_title,
+    extract_programme_id_from_url,
+)
 
 _PROGRAMME_DETAIL_PREFIXES = (
     "/info-penajaan/latihan-sebelum-perkhidmatan/program-pelajar/",
@@ -30,6 +34,8 @@ _HUB_PATHS = frozenset(
     }
 )
 _PAGINATION_QUERY_KEYS = frozenset({"start", "page", "limitstart"})
+_REDIRECT_STATUSES = (301, 302, 303, 307, 308)
+_MAX_PDF_REDIRECTS = 5
 _TITLE_PREFIXES = ("Penajaan JPA - ", "Penajaan JPA | ")
 _TITLE_SUFFIXES = (" - Penajaan JPA", " | Penajaan JPA")
 
@@ -58,14 +64,7 @@ class JpaSpider(BaseScholarshipSpider):
         self._seen_programme_urls: set[str] = set()
 
     def _clean_programme_title(self, raw_title: str) -> str:
-        cleaned = " ".join(raw_title.split())
-        for prefix in _TITLE_PREFIXES:
-            if cleaned.startswith(prefix):
-                cleaned = cleaned[len(prefix) :].strip()
-        for suffix in _TITLE_SUFFIXES:
-            if cleaned.endswith(suffix):
-                cleaned = cleaned[: -len(suffix)].strip()
-        return cleaned
+        return clean_portal_title(raw_title, prefixes=_TITLE_PREFIXES, suffixes=_TITLE_SUFFIXES)
 
     def _canonicalize_url(self, raw_url: str, *, preserve_query: bool) -> str | None:
         parsed = urlparse(raw_url.strip())
@@ -135,12 +134,20 @@ class JpaSpider(BaseScholarshipSpider):
         return hub_urls, programme_urls
 
     def _extract_pdf_urls(self, response) -> list[str]:
-        """Extract unique PDF attachment URLs inside the programme main content area."""
-        hrefs = response.css(
-            "#tm-main a[href]::attr(href), main a[href]::attr(href), article a[href]::attr(href)"
-        ).getall()
-        if not hrefs:
-            hrefs = response.css("body a[href]::attr(href)").getall()
+        """Extract unique PDF attachment URLs scoped strictly to programme content."""
+        main_containers = response.css("#tm-main, main, article")
+        if main_containers:
+            hrefs = main_containers.css("a[href]::attr(href)").getall()
+        else:
+            hrefs = response.xpath(
+                "//body//a[@href and not("
+                "ancestor::header or ancestor::nav or ancestor::footer "
+                "or ancestor::*[contains(concat(' ', normalize-space(@class), ' '), "
+                "' tm-header ')] "
+                "or ancestor::*[contains(concat(' ', normalize-space(@class), ' '), "
+                "' tm-header-mobile ')]"
+                ")]/@href"
+            ).getall()
 
         seen: set[str] = set()
         pdf_urls: list[str] = []
@@ -149,15 +156,10 @@ class JpaSpider(BaseScholarshipSpider):
             if not href or href.startswith(("#", "javascript:", "mailto:")):
                 continue
             abs_url = urljoin(response.url, href)
-            parsed = urlparse(abs_url)
-            if parsed.scheme not in {"http", "https"}:
+            if not urlparse(abs_url).path.lower().endswith(".pdf"):
                 continue
-            if not parsed.path.lower().endswith(".pdf"):
-                continue
-            canonical = f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
-            if parsed.query:
-                canonical = f"{canonical}?{parsed.query}"
-            if canonical not in seen:
+            canonical = self._canonicalize_url(abs_url, preserve_query=True)
+            if canonical and canonical not in seen:
                 seen.add(canonical)
                 pdf_urls.append(canonical)
         return pdf_urls
@@ -178,38 +180,130 @@ class JpaSpider(BaseScholarshipSpider):
                 errback=self.handle_request_error,
             )
 
-    def _next_pdf_request(self, ctx: dict[str, Any]):
-        pending: list[str] = ctx["pending_pdfs"]
-        if not pending:
-            yield self.build_raw_item(
-                source_url=ctx["source_url"],
-                title=ctx["title"],
-                programme_id=ctx["programme_id"],
-                raw_html=ctx["raw_html"],
-                http_status=ctx["http_status"],
-                crawled_at=ctx["crawled_at"],
-                attachment_urls=ctx["attachment_urls"],
-                attachments=ctx["attachments"],
-            )
-            return
-
-        next_pdf_url = pending.pop(0)
-        yield scrapy.Request(
-            url=next_pdf_url,
+    def _build_pdf_request(
+        self,
+        url: str,
+        *,
+        ctx: dict[str, Any],
+        pdf_url: str,
+        redirects: int = 0,
+    ) -> scrapy.Request:
+        return scrapy.Request(
+            url=url,
             callback=self._parse_pdf_attachment,
             errback=self._handle_pdf_error,
             dont_filter=True,
-            cb_kwargs={"ctx": ctx, "pdf_url": next_pdf_url},
+            meta={
+                "dont_redirect": True,
+                "handle_httpstatus_list": list(_REDIRECT_STATUSES),
+                "enforce_allowed_domains": True,
+            },
+            cb_kwargs={"ctx": ctx, "pdf_url": pdf_url, "redirects": redirects},
         )
 
-    def _parse_pdf_attachment(self, response, ctx: dict[str, Any], pdf_url: str):
+    @staticmethod
+    def _record_attachment(
+        ctx: dict[str, Any],
+        *,
+        url: str,
+        raw_bytes: bytes = b"",
+        http_status: int | None = None,
+        error: str | None = None,
+    ) -> None:
         ctx["attachments"].append(
             {
-                "url": pdf_url,
-                "raw_bytes": response.body,
-                "http_status": response.status,
-                "error": None,
+                "url": url,
+                "raw_bytes": raw_bytes,
+                "http_status": http_status,
+                "error": error,
             }
+        )
+
+    def _next_pdf_request(self, ctx: dict[str, Any]):
+        pending: list[str] = ctx["pending_pdfs"]
+        while pending:
+            next_pdf_url = pending.pop(0)
+            if not self.is_allowed_host(next_pdf_url):
+                host = urlparse(next_pdf_url).hostname or next_pdf_url
+                self._record_attachment(
+                    ctx,
+                    url=next_pdf_url,
+                    error=f"Blocked off-domain PDF host: {host}",
+                )
+                continue
+            yield self._build_pdf_request(next_pdf_url, ctx=ctx, pdf_url=next_pdf_url)
+            return
+
+        yield self.build_raw_item(
+            source_url=ctx["source_url"],
+            title=ctx["title"],
+            programme_id=ctx["programme_id"],
+            raw_html=ctx["raw_html"],
+            http_status=ctx["http_status"],
+            crawled_at=ctx["crawled_at"],
+            attachment_urls=ctx["attachment_urls"],
+            attachments=ctx["attachments"],
+        )
+
+    def _parse_pdf_attachment(
+        self,
+        response,
+        ctx: dict[str, Any],
+        pdf_url: str,
+        redirects: int = 0,
+    ):
+        if response.status in _REDIRECT_STATUSES:
+            raw_location = response.headers.get(b"Location") or response.headers.get("Location")
+            location = (
+                raw_location.decode("utf-8", errors="replace").strip()
+                if isinstance(raw_location, bytes)
+                else str(raw_location or "").strip()
+            )
+            if not location:
+                self._record_attachment(
+                    ctx,
+                    url=pdf_url,
+                    http_status=response.status,
+                    error=f"HTTP {response.status} redirect missing Location header",
+                )
+                yield from self._next_pdf_request(ctx)
+                return
+
+            if redirects >= _MAX_PDF_REDIRECTS:
+                self._record_attachment(
+                    ctx,
+                    url=pdf_url,
+                    http_status=response.status,
+                    error=f"Exceeded maximum PDF redirects ({_MAX_PDF_REDIRECTS})",
+                )
+                yield from self._next_pdf_request(ctx)
+                return
+
+            target_url = urljoin(response.url, location)
+            if not self.is_allowed_host(target_url):
+                host = urlparse(target_url).hostname or target_url
+                self._record_attachment(
+                    ctx,
+                    url=pdf_url,
+                    http_status=response.status,
+                    error=f"Blocked off-domain PDF redirect to {host}",
+                )
+                yield from self._next_pdf_request(ctx)
+                return
+
+            yield self._build_pdf_request(
+                target_url,
+                ctx=ctx,
+                pdf_url=pdf_url,
+                redirects=redirects + 1,
+            )
+            return
+
+        self._record_attachment(
+            ctx,
+            url=pdf_url,
+            raw_bytes=response.body,
+            http_status=response.status,
         )
         yield from self._next_pdf_request(ctx)
 
@@ -223,13 +317,11 @@ class JpaSpider(BaseScholarshipSpider):
             self.logger.error(f"PDF retrieval failed for {pdf_url}: {error_reason}")
             return
 
-        ctx["attachments"].append(
-            {
-                "url": pdf_url,
-                "raw_bytes": b"",
-                "http_status": http_status,
-                "error": error_reason,
-            }
+        self._record_attachment(
+            ctx,
+            url=pdf_url,
+            http_status=http_status,
+            error=error_reason,
         )
         yield from self._next_pdf_request(ctx)
 
@@ -247,7 +339,7 @@ class JpaSpider(BaseScholarshipSpider):
             ),
         )
         title = self._clean_programme_title(raw_title)
-        programme_id = extract_programme_id_from_url(response.url)
+        programme_id = extract_programme_id_from_url(response.url, strip_html_ext=True)
         pdf_urls = self._extract_pdf_urls(response)
 
         if not pdf_urls:

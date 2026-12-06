@@ -4,8 +4,15 @@ from __future__ import annotations
 
 import json
 
-from crawler.pipelines import BackendSyncPipeline, ContentCleaningPipeline
+from crawler.pipelines import (
+    _MAX_PDF_BYTES,
+    BackendSyncPipeline,
+    ContentCleaningPipeline,
+    _extract_pdf_text,
+)
+from crawler.spiders.base_spider import extract_programme_id_from_url
 from crawler.spiders.jpa import JpaSpider
+from crawler.spiders.yayasan_khazanah import YayasanKhazanahSpider
 from scrapy.http import HtmlResponse, Request, Response
 from scrapy.spidermiddlewares.httperror import HttpError
 from twisted.python.failure import Failure
@@ -167,7 +174,8 @@ def test_jpa_detail_collects_main_pdfs_ignores_nav_pdfs_and_tracks_changes():
     # JSON export safety: no raw bytes remain on item
     json.dumps(dict(cleaned_v1))
     assert "Garis Panduan PPN 2027: Lampiran MyKad dan Slip SPM." in cleaned_v1["extracted_text"]
-    assert JPA_PDF_URL in cleaned_v1["extracted_text"]
+    assert JPA_PDF_URL not in cleaned_v1["extracted_text"]
+    assert cleaned_v1["attachment_urls"] == [JPA_PDF_URL]
     assert "BMIpedia.pdf" not in cleaned_v1["extracted_text"]
     assert "attachment_warnings" not in cleaned_v1
 
@@ -223,8 +231,181 @@ def test_jpa_unreadable_and_failed_pdfs_keep_html_and_flag_review():
     assert "Minimum CGPA 3.75" in cleaned["extracted_text"]
     assert cleaned["attachment_urls"] == [JPA_SCAN_PDF_URL, JPA_PDF_URL]
     assert len(cleaned["attachment_warnings"]) == 2
-    assert "Attachment Review Notices" in cleaned["extracted_text"]
+    assert "Attachment Review Notices" not in cleaned["extracted_text"]
+    assert JPA_PDF_URL not in cleaned["extracted_text"]
 
     payload = BackendSyncPipeline().build_retrieval_payload(cleaned)
     assert payload["attachment_urls"] == [JPA_SCAN_PDF_URL, JPA_PDF_URL]
     assert len(payload["attachment_warnings"]) == 2
+
+
+def test_pr30_major_fixes_container_scope_offdomain_host_and_readable_only_snapshot():
+    # Major #7: Khazanah keeps .html suffix; JPA strips .html suffix
+    khazanah_spider = YayasanKhazanahSpider()
+    assert khazanah_spider._extract_programme_id("https://example.my/global.html") == "global.html"
+    assert (
+        extract_programme_id_from_url(JPA_PPN_URL, strip_html_ext=True)
+        == "program-penajaan-nasional-ppn"
+    )
+
+    # Major #5: Main container with no anchors does NOT fall back to scanning header/nav PDFs
+    spider = JpaSpider()
+    no_links_main_html = """
+    <html>
+      <body>
+        <header class="tm-header">
+          <a href="https://docs.jpa.gov.my/docs/pelbagai/2022/BMIpedia.pdf">Nav PDF</a>
+        </header>
+        <main id="tm-main">
+          <h1>Program Penajaan Nasional (PPN)</h1>
+          <p>2027 intake open for Malaysian citizens with minimum 9A+ in SPM.</p>
+        </main>
+      </body>
+    </html>
+    """
+    emitted = list(spider.parse_programme(_html_response(JPA_PPN_URL, no_links_main_html)))
+    assert len(emitted) == 1
+    assert emitted[0]["attachment_urls"] == []
+
+    # Major #6: Off-domain PDF link rejected before scheduling; off-domain redirect blocked
+    off_domain_pdf = "https://untrusted.example.com/Intake-2026.pdf"
+    redirect_pdf = "https://penajaan.jpa.gov.my/redirect-to-external.pdf"
+    allowed_sub_pdf = "https://docs.jpa.gov.my/docs/allowed-circular.pdf"
+    mixed_html = f"""
+    <html>
+      <body>
+        <main id="tm-main">
+          <h1>Program Penajaan Nasional (PPN)</h1>
+          <p>Eligibility: Malaysian citizens with strong SPM results.</p>
+          <a href="{off_domain_pdf}">External PDF</a>
+          <a href="{redirect_pdf}">Redirect PDF</a>
+          <a href="{allowed_sub_pdf}">Allowed PDF</a>
+        </main>
+      </body>
+    </html>
+    """
+    first_req = next(spider.parse_programme(_html_response(JPA_PPN_URL, mixed_html)))
+    # External PDF was rejected without scheduling a Request; first request is redirect_pdf
+    assert first_req.url == redirect_pdf
+    assert first_req.meta["dont_redirect"] is True
+
+    # 302 redirect to an untrusted host -> blocked before download, moves to allowed_sub_pdf
+    redir_resp = Response(
+        url=redirect_pdf,
+        status=302,
+        headers={b"Location": b"https://evil.example.org/payload.pdf"},
+        body=b"",
+        request=first_req,
+    )
+    second_req = next(spider._parse_pdf_attachment(redir_resp, **first_req.cb_kwargs))
+    assert second_req.url == allowed_sub_pdf
+
+    # Allowed host redirects to another allowed host -> followed cleanly
+    ok_redir = Response(
+        url=allowed_sub_pdf,
+        status=302,
+        headers={b"Location": b"https://penajaan.jpa.gov.my/docs/final.pdf"},
+        body=b"",
+        request=second_req,
+    )
+    followed_req = next(spider._parse_pdf_attachment(ok_redir, **second_req.cb_kwargs))
+    assert followed_req.url == "https://penajaan.jpa.gov.my/docs/final.pdf"
+
+    ok_pdf = _make_text_pdf_bytes("Document checklist: Certified copy of MyKad and SPM slip.")
+    final_item = next(
+        spider._parse_pdf_attachment(
+            Response(url=followed_req.url, status=200, body=ok_pdf, request=followed_req),
+            **followed_req.cb_kwargs,
+        )
+    )
+    cleaned_mixed = ContentCleaningPipeline().process_item(final_item)
+    assert "Intake-2026" not in cleaned_mixed["extracted_text"]
+    assert "Blocked off-domain" not in cleaned_mixed["extracted_text"]
+    assert any("Blocked off-domain PDF host" in w for w in cleaned_mixed["attachment_warnings"])
+    assert any("Blocked off-domain PDF redirect" in w for w in cleaned_mixed["attachment_warnings"])
+
+    # Major #2: Short HTML (<25 chars) is preserved when a readable PDF makes snapshot usable
+    short_html_item = {
+        "source_id": "src-jpa-penajaan",
+        "source_url": JPA_PPN_URL,
+        "provider_name": "JPA Penajaan (eSila)",
+        "raw_html": "<html><body><main><p>2027 intake is open.</p></main></body></html>",
+        "attachments": [
+            {
+                "url": allowed_sub_pdf,
+                "raw_bytes": ok_pdf,
+                "http_status": 200,
+                "error": None,
+            }
+        ],
+        "retrieval_status": "success",
+    }
+    cleaned_short = ContentCleaningPipeline().process_item(short_html_item)
+    assert cleaned_short["retrieval_status"] == "success"
+    assert "2027 intake is open." in cleaned_short["extracted_text"]
+    assert "Document checklist: Certified copy of MyKad" in cleaned_short["extracted_text"]
+
+    # Major #3 & #4: Different download errors on the same PDF do NOT change extracted_text/hash
+    item_err_404 = {
+        "source_id": "src-jpa-penajaan",
+        "source_url": JPA_PPN_URL,
+        "raw_html": (
+            "<html><body><main><p>Malaysian citizens with minimum 9A+ in SPM are eligible."
+            "</p></main></body></html>"
+        ),
+        "attachments": [
+            {
+                "url": "https://penajaan.jpa.gov.my/files/Intake-2026.pdf",
+                "raw_bytes": b"",
+                "http_status": 404,
+                "error": "HTTP 404 error",
+            }
+        ],
+        "retrieval_status": "success",
+    }
+    item_err_timeout = {
+        **item_err_404,
+        "attachments": [
+            {
+                "url": "https://penajaan.jpa.gov.my/files/Intake-2026.pdf",
+                "raw_bytes": b"",
+                "http_status": None,
+                "error": "TimeoutError: connection timed out",
+            }
+        ],
+    }
+    cleaned_404 = ContentCleaningPipeline().process_item(item_err_404)
+    cleaned_timeout = ContentCleaningPipeline().process_item(item_err_timeout)
+    assert cleaned_404["extracted_text"] == cleaned_timeout["extracted_text"]
+    assert cleaned_404["content_hash"] == cleaned_timeout["content_hash"]
+    assert "Intake-2026" not in cleaned_404["extracted_text"]
+    assert cleaned_404["attachment_warnings"] != cleaned_timeout["attachment_warnings"]
+
+    # Short selectable PDF text (<15 chars) is preserved without false scanned-PDF warning
+    short_pdf = _make_text_pdf_bytes("Intake: 2027")
+    short_pdf_item = {
+        "source_id": "src-jpa-penajaan",
+        "source_url": JPA_PPN_URL,
+        "raw_html": (
+            "<html><body><main><p>Malaysian citizens with minimum 9A+ in SPM are eligible."
+            "</p></main></body></html>"
+        ),
+        "attachments": [
+            {
+                "url": allowed_sub_pdf,
+                "raw_bytes": short_pdf,
+                "http_status": 200,
+                "error": None,
+            }
+        ],
+        "retrieval_status": "success",
+    }
+    cleaned_short_pdf = ContentCleaningPipeline().process_item(short_pdf_item)
+    assert "Intake: 2027" in cleaned_short_pdf["extracted_text"]
+    assert "attachment_warnings" not in cleaned_short_pdf
+
+    # Oversized PDF bytes are rejected cleanly before parsing
+    oversized_text, oversized_warn = _extract_pdf_text(b"x" * (_MAX_PDF_BYTES + 1))
+    assert oversized_text is None
+    assert oversized_warn is not None
+    assert "maximum size limit" in oversized_warn

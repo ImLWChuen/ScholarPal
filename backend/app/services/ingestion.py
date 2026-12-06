@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import unquote, urlparse
 
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -194,9 +195,6 @@ def _derive_programme_key_from_url(url: str) -> str | None:
     if not path:
         return None
     slug = unquote(path.rsplit("/", 1)[-1]).strip().lower()
-    for ext in (".html", ".htm"):
-        if slug.endswith(ext):
-            slug = slug[: -len(ext)]
     return slug or None
 
 
@@ -330,6 +328,94 @@ class IngestionService(BaseService[RetrievalRepository]):
             limit=limit,
         )
 
+    @staticmethod
+    def _build_attachment_warning_clarification(
+        *,
+        retrieval: Retrieval,
+        scholarship_id: str,
+        version_id: str | None,
+        attachment_urls: Sequence[str] | None,
+        attachment_warnings: Sequence[str],
+    ) -> ExtractionReview:
+        return ExtractionReview(
+            id=f"rev_{uuid.uuid4().hex[:12]}",
+            scholarship_id=scholarship_id,
+            source_url=retrieval.url,
+            extracted_data={
+                "retrieval_id": retrieval.id,
+                "source_id": retrieval.source_id,
+                "scholarship_version_id": version_id,
+                "attachment_urls": list(attachment_urls or []),
+                "attachment_warnings": list(attachment_warnings),
+                "clarification_reason": "unreadable_pdf_attachment",
+                "cleaned_snapshot": retrieval.cleaned_snapshot,
+            },
+            review_status="needs_clarification",
+            admin_notes=(
+                "Unreadable PDF attachment(s) flagged for review: " + "; ".join(attachment_warnings)
+            ),
+        )
+
+    async def _record_duplicate_attachment_warnings(
+        self,
+        db: AsyncSession,
+        *,
+        retrieval: Retrieval,
+        default_title: str | None,
+        default_programme_key: str | None,
+        attachment_urls: Sequence[str] | None,
+        attachment_warnings: Sequence[str],
+    ) -> list[ExtractionReview]:
+        """Surface new attachment warnings on unchanged snapshots without creating drafts."""
+        warnings_list = list(attachment_warnings)
+        if not warnings_list:
+            return []
+
+        source = await self.repository.get_source_by_id(db, retrieval.source_id)
+        provider = source.name if source else retrieval.source_id
+        programme_key = default_programme_key or _derive_programme_key_from_url(retrieval.url)
+        scholarship = await self.repository.find_scholarship(
+            db,
+            provider=provider,
+            programme_key=programme_key,
+            official_portal_url=retrieval.url,
+            title=default_title,
+        )
+        if scholarship is None:
+            return []
+
+        latest_version = await self.repository.get_latest_version(db, scholarship.id)
+        target_version_id = latest_version.id if latest_version is not None else None
+
+        existing_reviews = (
+            await db.execute(
+                select(ExtractionReview).where(
+                    ExtractionReview.scholarship_id == scholarship.id,
+                    ExtractionReview.review_status == "needs_clarification",
+                )
+            )
+        ).scalars()
+        for existing in existing_reviews:
+            data = existing.extracted_data or {}
+            if (
+                data.get("clarification_reason") == "unreadable_pdf_attachment"
+                and data.get("scholarship_version_id") == target_version_id
+                and data.get("attachment_warnings") == warnings_list
+            ):
+                return []
+
+        clarification = self._build_attachment_warning_clarification(
+            retrieval=retrieval,
+            scholarship_id=scholarship.id,
+            version_id=target_version_id,
+            attachment_urls=attachment_urls,
+            attachment_warnings=warnings_list,
+        )
+        db.add(clarification)
+        await db.commit()
+        await db.refresh(clarification)
+        return [clarification]
+
     async def process_retrieval(
         self,
         db: AsyncSession,
@@ -373,6 +459,7 @@ class IngestionService(BaseService[RetrievalRepository]):
             stale_after_seconds=stale_after_seconds,
         )
         if not acquired or claim is None:
+            duplicate_clarifications: list[ExtractionReview] = []
             if claim is not None and claim.processed_at is not None:
                 await self.repository.refresh_verified_scholarships(
                     db,
@@ -381,10 +468,20 @@ class IngestionService(BaseService[RetrievalRepository]):
                     content_hash=content_hash,
                     verified_at=retrieval.retrieved_at,
                 )
+                if attachment_warnings:
+                    duplicate_clarifications = await self._record_duplicate_attachment_warnings(
+                        db,
+                        retrieval=retrieval,
+                        default_title=default_title,
+                        default_programme_key=default_programme_key,
+                        attachment_urls=attachment_urls,
+                        attachment_warnings=attachment_warnings,
+                    )
             return ProcessRetrievalResult(
                 retrieval_id=retrieval.id,
                 claim_status="duplicate_skipped",
                 content_hash=content_hash,
+                clarifications=duplicate_clarifications,
             )
 
         claim_id = claim.id
@@ -486,24 +583,12 @@ class IngestionService(BaseService[RetrievalRepository]):
 
             if attachment_warnings and created_versions:
                 target_version = created_versions[0] if len(created_versions) == 1 else None
-                pdf_clarification = ExtractionReview(
-                    id=f"rev_{uuid.uuid4().hex[:12]}",
+                pdf_clarification = self._build_attachment_warning_clarification(
+                    retrieval=retrieval,
                     scholarship_id=created_versions[0].scholarship_id,
-                    source_url=retrieval.url,
-                    extracted_data={
-                        "retrieval_id": retrieval.id,
-                        "source_id": retrieval.source_id,
-                        "scholarship_version_id": target_version.id if target_version else None,
-                        "attachment_urls": list(attachment_urls or []),
-                        "attachment_warnings": list(attachment_warnings),
-                        "clarification_reason": "unreadable_pdf_attachment",
-                        "cleaned_snapshot": retrieval.cleaned_snapshot,
-                    },
-                    review_status="needs_clarification",
-                    admin_notes=(
-                        "Unreadable PDF attachment(s) flagged for review: "
-                        + "; ".join(attachment_warnings)
-                    ),
+                    version_id=target_version.id if target_version else None,
+                    attachment_urls=attachment_urls,
+                    attachment_warnings=attachment_warnings,
                 )
                 db.add(pdf_clarification)
                 clarifications.append(pdf_clarification)
