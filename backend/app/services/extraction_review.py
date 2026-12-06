@@ -37,11 +37,44 @@ from app.services.ingestion import (
 )
 
 _NON_SLUG_RE = re.compile(r"[^a-z0-9]+")
+_STATUS_TAG_RE = re.compile(
+    r"\s*\((?:apply\s+now|applications?\s+(?:open|closed)|open|closed|now\s+open)\)\s*",
+    re.IGNORECASE,
+)
+_CYCLE_TOKEN_PATTERNS = (
+    re.compile(
+        r"\b(?:intake|cycle|session|ambilan|sesi)\s*[:\-]?\s*20\d{2}(?:\s*[-/–—]\s*20\d{2})?\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b20\d{2}(?:\s*[-/–—]\s*20\d{2})?\s*(?:intake|cycle|session|ambilan|sesi)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\b20\d{2}\s*[-/–—]\s*20\d{2}\b"),
+    re.compile(r"\b20\d{2}\b"),
+)
 
 
-def _slugify_title(title: str) -> str | None:
-    slug = _NON_SLUG_RE.sub("-", title.lower()).strip("-")
-    return slug or None
+def _derive_cycle_independent_title_key(
+    title: str,
+    application_cycle: str | None = None,
+) -> str | None:
+    """
+    Generate a stable, cycle-independent programme slug from a programme title so
+    year-bearing titles (e.g. '... 2026' vs '... 2027') resolve to the same key.
+    """
+    cleaned = _STATUS_TAG_RE.sub(" ", title)
+    if application_cycle:
+        cycle_pattern = re.escape(application_cycle.strip()).replace(r"\/", r"\s*/\s*")
+        cleaned = re.sub(rf"\b{cycle_pattern}\b", " ", cleaned, flags=re.IGNORECASE)
+    for pattern in _CYCLE_TOKEN_PATTERNS:
+        cleaned = pattern.sub(" ", cleaned)
+    cleaned = re.sub(r"\(\s*\)", " ", cleaned)
+    slug = _NON_SLUG_RE.sub("-", cleaned.lower()).strip("-")
+    if slug:
+        return slug
+    fallback = _NON_SLUG_RE.sub("-", title.lower()).strip("-")
+    return fallback or None
 
 
 @dataclass
@@ -110,21 +143,49 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
         provider: str,
         retrieval_url: str,
         title: str,
+        application_cycle: str | None,
         model_programme_key: str | None,
     ) -> str | None:
-        linked = await self.repository.get_scholarship_linked_to_retrieval(db, retrieval_id)
-        if linked is not None and linked.programme_key:
-            return linked.programme_key
+        is_entry_url = is_source_entry_url(source, retrieval_url)
+        title_key = _derive_cycle_independent_title_key(title, application_cycle)
+        url_key = _derive_programme_key_from_url(retrieval_url)
+        canonical_key = title_key if is_entry_url else url_key
 
-        canonical_key = (
-            _slugify_title(title)
-            if is_source_entry_url(source, retrieval_url)
-            else _derive_programme_key_from_url(retrieval_url)
+        linked_scholarships = await self.repository.get_scholarships_linked_to_retrieval(
+            db, retrieval_id
         )
+        if linked_scholarships:
+            candidate_keys = {k for k in (model_programme_key, canonical_key, title_key) if k}
+            matched_linked = [
+                sch
+                for sch in linked_scholarships
+                if (sch.programme_key and sch.programme_key in candidate_keys)
+                or (
+                    title_key is not None
+                    and _derive_cycle_independent_title_key(sch.title) == title_key
+                )
+            ]
+            if len(matched_linked) == 1:
+                matched_sch = matched_linked[0]
+                if matched_sch.programme_key:
+                    return matched_sch.programme_key
+                if canonical_key:
+                    matched_sch.programme_key = canonical_key
+                    return canonical_key
+            elif len(matched_linked) > 1:
+                raise ValueError(
+                    f"Retrieval '{retrieval_id}' links to multiple scholarships matching '{title}'."
+                )
+            elif len(linked_scholarships) > 1:
+                raise ValueError(
+                    f"Retrieval '{retrieval_id}' is linked to multiple scholarships, "
+                    f"none matching '{title}'."
+                )
+            elif not is_entry_url and linked_scholarships[0].programme_key:
+                return linked_scholarships[0].programme_key
+
         if canonical_key is None:
             return model_programme_key
-        if not model_programme_key:
-            return canonical_key
 
         canonical_match = await self.repository.find_scholarship(
             db,
@@ -136,14 +197,33 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
         if canonical_match is not None:
             return canonical_key
 
-        model_match = await self.repository.find_scholarship(
-            db,
-            provider=provider,
-            programme_key=model_programme_key,
-            official_portal_url=retrieval_url,
-            title=title,
-        )
-        return model_programme_key if model_match is not None else canonical_key
+        if model_programme_key:
+            model_match = await self.repository.find_scholarship(
+                db,
+                provider=provider,
+                programme_key=model_programme_key,
+                official_portal_url=retrieval_url,
+                title=title,
+            )
+            if model_match is not None:
+                return model_programme_key
+
+        if is_entry_url and url_key and url_key != canonical_key:
+            legacy_match = await self.repository.find_scholarship(
+                db,
+                provider=provider,
+                programme_key=url_key,
+                official_portal_url=retrieval_url,
+                title=title,
+            )
+            if (
+                legacy_match is not None
+                and _derive_cycle_independent_title_key(legacy_match.title) == canonical_key
+            ):
+                legacy_match.programme_key = canonical_key
+                return canonical_key
+
+        return canonical_key
 
     async def extract_from_retrieval(
         self,
@@ -218,6 +298,7 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
                 provider=provider,
                 retrieval_url=retrieval_url,
                 title=extracted.title,
+                application_cycle=cycle,
                 model_programme_key=extracted.programme_key,
             )
 

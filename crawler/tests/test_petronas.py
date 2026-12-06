@@ -6,7 +6,10 @@ import json
 
 from crawler.pipelines import BackendSyncPipeline, ContentCleaningPipeline
 from crawler.spiders.petronas import PetronasSpider
-from scrapy.http import HtmlResponse, Request
+from scrapy.http import HtmlResponse, Request, Response
+from scrapy.spidermiddlewares.httperror import HttpError
+from tests.test_jpa import _make_text_pdf_bytes
+from twisted.python.failure import Failure
 
 PETRONAS_URL = "https://www.petronas.com/careers/students-graduates"
 PESP_GUIDE_PDF = (
@@ -24,7 +27,7 @@ def _html_response(body: str, url: str = PETRONAS_URL, status: int = 200) -> Htm
     )
 
 
-def test_petronas_isolates_education_sponsorship_and_extracts_disciplines():
+def test_petronas_isolates_sponsorship_fetches_pdfs_and_extracts_disciplines():
     spider = PetronasSpider()
     html = f"""
     <html>
@@ -92,10 +95,20 @@ def test_petronas_isolates_education_sponsorship_and_extracts_disciplines():
     </html>
     """
 
-    raw_items = list(spider.parse(_html_response(html)))
-    assert len(raw_items) == 1
+    pdf_req = next(spider.parse(_html_response(html)))
+    assert isinstance(pdf_req, Request)
+    assert pdf_req.url == PESP_GUIDE_PDF
 
-    cleaned = ContentCleaningPipeline().process_item(raw_items[0])
+    pdf_v1 = _make_text_pdf_bytes("PESP 2027 Guideline: Certified SPM slip and MyKad required.")
+    raw_v1 = next(
+        spider._parse_pdf_attachment(
+            Response(url=PESP_GUIDE_PDF, status=200, body=pdf_v1, request=pdf_req),
+            **pdf_req.cb_kwargs,
+        )
+    )
+
+    cleaner = ContentCleaningPipeline()
+    cleaned = cleaner.process_item(raw_v1)
     json.dumps(dict(cleaned))
     assert cleaned["source_id"] == "src-yayasan-petronas"
     assert cleaned["source_url"] == PETRONAS_URL
@@ -107,6 +120,7 @@ def test_petronas_isolates_education_sponsorship_and_extracts_disciplines():
     text = cleaned["extracted_text"]
     assert "Local Programme: Obtained minimum SPM 8A & CEFR (B1)" in text
     assert "Overseas Programme: Obtained minimum SPM 4A+ & 4A & CEFR (C1)" in text
+    assert "PESP 2027 Guideline: Certified SPM slip and MyKad required." in text
     assert "Chemical Engineering" in text
     assert "Software Engineering / Computer Science" in text
     assert "Popup career path prose" not in text
@@ -114,10 +128,99 @@ def test_petronas_isolates_education_sponsorship_and_extracts_disciplines():
     assert "industrial training placement" not in text
     assert "VISTA i-plus" not in text
 
+    # Changed PDF content at same URL updates content_hash
+    pdf_req_v2 = next(spider.parse(_html_response(html)))
+    pdf_v2 = _make_text_pdf_bytes("PESP 2027 Guideline Updated: Closing date 12 May 2027.")
+    raw_v2 = next(
+        spider._parse_pdf_attachment(
+            Response(url=PESP_GUIDE_PDF, status=200, body=pdf_v2, request=pdf_req_v2),
+            **pdf_req_v2.cb_kwargs,
+        )
+    )
+    cleaned_v2 = cleaner.process_item(raw_v2)
+    assert cleaned_v2["content_hash"] != cleaned["content_hash"]
+
+    # PDF download failure preserves HTML and emits attachment warning
+    pdf_req_err = next(spider.parse(_html_response(html)))
+    err_resp = Response(url=PESP_GUIDE_PDF, status=503, body=b"Unavailable", request=pdf_req_err)
+    failure = Failure(HttpError(err_resp, "HTTP 503"))
+    failure.request = pdf_req_err
+    cleaned_err = cleaner.process_item(next(spider._handle_pdf_error(failure)))
+    assert cleaned_err["retrieval_status"] == "success"
+    assert "Obtained minimum SPM 8A" in cleaned_err["extracted_text"]
+    assert len(cleaned_err["attachment_warnings"]) == 1
+
     payload = BackendSyncPipeline().build_retrieval_payload(cleaned)
     assert payload["source_id"] == "src-yayasan-petronas"
     assert payload["programme_key"] == "petronas-education-sponsorship-spm-leavers"
     assert payload["attachment_urls"] == [PESP_GUIDE_PDF]
+
+
+def test_petronas_section_fallback_excludes_shared_ancestor_and_rejects_non_scholarship_only():
+    spider = PetronasSpider()
+    cleaner = ContentCleaningPipeline()
+
+    # PR #33 Finding #7: outer <section> wraps both sponsorship <article> and internship <article>.
+    nested_html = """
+    <html>
+      <body>
+        <main>
+          <section class="programmes-wrapper">
+            <article>
+              <h2>Education Sponsorship (SPM Leavers)</h2>
+              <p>Malaysian SPM leavers with minimum 8As and CEFR B1 for UTP and overseas study.</p>
+            </article>
+            <article>
+              <h2>Internship</h2>
+              <p>Mandatory university industrial placement for current undergraduates.</p>
+            </article>
+          </section>
+        </main>
+      </body>
+    </html>
+    """
+    nested_items = [cleaner.process_item(i) for i in spider.parse(_html_response(nested_html))]
+    assert len(nested_items) == 1
+    assert nested_items[0]["programme_id"] == "petronas-education-sponsorship-spm-leavers"
+    assert "minimum 8As" in nested_items[0]["extracted_text"]
+    assert "industrial placement" not in nested_items[0]["extracted_text"]
+
+    # PR #33 Finding #8: page with substantial Internship + GEES tabs but NO sponsorship section
+    # must emit a parsing failure rather than ingesting non-scholarship text.
+    non_scholarship_only = """
+    <html>
+      <head><title>Students &amp; Graduates | PETRONAS Global</title></head>
+      <body>
+        <main>
+          <div class="paragraph--type--page-tabs-item">
+            <div class="paragraph--type--inner-two-column">
+              <h2>Internship</h2>
+              <p>
+                A dynamic platform designed to provide undergraduates experiential learning
+                opportunities in the energy industry across PETRONAS operations.
+              </p>
+            </div>
+          </div>
+          <div class="paragraph--type--page-tabs-item">
+            <div class="paragraph--type--inner-two-column">
+              <h2>GEES</h2>
+              <p>
+                Graduate Employability Enhancement Scheme supporting unemployed Malaysian
+                graduates with minimum CGPA 3.00.
+              </p>
+            </div>
+          </div>
+        </main>
+      </body>
+    </html>
+    """
+    failed_items = [
+        cleaner.process_item(i) for i in spider.parse(_html_response(non_scholarship_only))
+    ]
+    assert len(failed_items) == 1
+    assert failed_items[0]["retrieval_status"] == "failed"
+    assert failed_items[0]["freshness"] == "uncertain"
+    assert failed_items[0]["extracted_text"] == ""
 
 
 def test_petronas_fallback_marks_empty_page_as_parsing_failure():

@@ -516,38 +516,40 @@ class RetrievalRepository(BaseRepository[Retrieval]):
         )
         return (await db.execute(stmt)).scalars().first()
 
-    async def get_scholarship_linked_to_retrieval(
+    async def get_scholarships_linked_to_retrieval(
         self,
         db: AsyncSession,
         retrieval_id: str,
-    ) -> Scholarship | None:
+    ) -> list[Scholarship]:
         """
-        Return the Scholarship already associated with `retrieval_id` via an ingested
-        ScholarshipVersion or ExtractionReview clarification record, if any.
+        Return all distinct Scholarships already associated with `retrieval_id` via an
+        ingested ScholarshipVersion or ExtractionReview clarification record, ordered
+        deterministically by Scholarship.id.
         """
+        linked_by_id: dict[str, Scholarship] = {}
+
         ver_stmt = (
             select(Scholarship)
             .join(ScholarshipVersion, ScholarshipVersion.scholarship_id == Scholarship.id)
             .where(ScholarshipVersion.retrieval_id == retrieval_id)
-            .limit(1)
+            .order_by(Scholarship.id.asc())
         )
-        linked = (await db.execute(ver_stmt)).scalars().first()
-        if linked is not None:
-            return linked
+        for scholarship in (await db.execute(ver_stmt)).scalars().all():
+            linked_by_id[scholarship.id] = scholarship
 
         retrieval = await self.get_by_id(db, retrieval_id)
-        if retrieval is None:
-            return None
+        if retrieval is not None:
+            rev_stmt = (
+                select(ExtractionReview, Scholarship)
+                .join(Scholarship, ExtractionReview.scholarship_id == Scholarship.id)
+                .where(Scholarship.source_id == retrieval.source_id)
+                .order_by(Scholarship.id.asc())
+            )
+            for rev, scholarship in (await db.execute(rev_stmt)).all():
+                if (rev.extracted_data or {}).get("retrieval_id") == retrieval_id:
+                    linked_by_id[scholarship.id] = scholarship
 
-        rev_stmt = (
-            select(ExtractionReview, Scholarship)
-            .join(Scholarship, ExtractionReview.scholarship_id == Scholarship.id)
-            .where(Scholarship.source_id == retrieval.source_id)
-        )
-        for rev, scholarship in (await db.execute(rev_stmt)).all():
-            if (rev.extracted_data or {}).get("retrieval_id") == retrieval_id:
-                return scholarship
-        return None
+        return [linked_by_id[sid] for sid in sorted(linked_by_id)]
 
     async def get_scholarships_for_retrieval(
         self,
