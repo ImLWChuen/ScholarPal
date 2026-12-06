@@ -2,14 +2,67 @@
 Base spider template for Malaysian scholarship portals.
 """
 
+import re
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Any, ClassVar
-from urllib.parse import unquote, urlparse
+from urllib.parse import unquote, urljoin, urlparse
 
 import scrapy
 from scrapy.spidermiddlewares.httperror import HttpError
 
 from crawler.items import RawScholarshipItem
+
+_NON_SLUG_RE = re.compile(r"[^a-z0-9]+")
+
+
+def slugify_programme_id(title: str) -> str:
+    """Convert a canonical programme title into a stable lowercase ASCII slug."""
+    return _NON_SLUG_RE.sub("-", title.lower()).strip("-")
+
+
+def collapse_node_text(node: Any) -> str:
+    """Extract single-line whitespace-normalized text from a BeautifulSoup node."""
+    return " ".join(node.get_text(" ", strip=True).split())
+
+
+def canonicalize_http_url(raw_url: str, *, preserve_query: bool = False) -> str | None:
+    """Normalize an HTTP(S) URL by stripping fragments and non-root trailing slashes."""
+    parsed = urlparse(raw_url.strip())
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        return None
+    path = parsed.path or "/"
+    if path != "/":
+        path = path.rstrip("/")
+    if preserve_query and parsed.query:
+        return f"{parsed.scheme}://{parsed.netloc}{path}?{parsed.query}"
+    return f"{parsed.scheme}://{parsed.netloc}{path}"
+
+
+def collect_unique_pdf_urls(raw_hrefs: Iterable[str], base_url: str) -> list[str]:
+    """Resolve, validate, and deduplicate HTTP(S) PDF URLs from raw anchor href strings."""
+    seen: set[str] = set()
+    pdf_urls: list[str] = []
+    for raw_href in raw_hrefs:
+        href = str(raw_href or "").strip()
+        if not href or href.startswith(("#", "javascript:", "mailto:", "tel:")):
+            continue
+        abs_url = urljoin(base_url, href)
+        if not urlparse(abs_url).path.lower().endswith(".pdf"):
+            continue
+        canonical = canonicalize_http_url(abs_url, preserve_query=True)
+        if canonical and canonical not in seen:
+            seen.add(canonical)
+            pdf_urls.append(canonical)
+    return pdf_urls
+
+
+def extract_pdf_urls_from_node(node: Any, base_url: str) -> list[str]:
+    """Extract unique HTTP(S) PDF attachment URLs from anchor tags inside a DOM node."""
+    return collect_unique_pdf_urls(
+        (str(anchor.get("href") or "") for anchor in node.select("a[href]")),
+        base_url,
+    )
 
 
 def clean_portal_title(
@@ -221,6 +274,29 @@ class BaseScholarshipSpider(scrapy.Spider):
             url=url,
             error=error_reason,
             http_status=http_status,
+        )
+
+    def build_fallback_page_item(
+        self,
+        response,
+        *,
+        title_prefixes: tuple[str, ...] = (),
+        title_suffixes: tuple[str, ...] = (),
+    ) -> RawScholarshipItem:
+        """Build a whole-page fallback RawScholarshipItem when structured sections are absent."""
+        raw_title = self.extract_title_from_response(
+            response,
+            selectors=(
+                "main h1",
+                "h1",
+                'meta[property="og:title"]::attr(content)',
+                "title",
+            ),
+        )
+        return self.build_raw_item(
+            response,
+            title=clean_portal_title(raw_title, prefixes=title_prefixes, suffixes=title_suffixes),
+            programme_id=extract_programme_id_from_url(response.url),
         )
 
     def parse(self, response):

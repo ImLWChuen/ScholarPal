@@ -17,7 +17,9 @@ import scrapy
 
 from crawler.spiders.base_spider import (
     BaseScholarshipSpider,
+    canonicalize_http_url,
     clean_portal_title,
+    collect_unique_pdf_urls,
     extract_programme_id_from_url,
 )
 
@@ -66,23 +68,12 @@ class JpaSpider(BaseScholarshipSpider):
     def _clean_programme_title(self, raw_title: str) -> str:
         return clean_portal_title(raw_title, prefixes=_TITLE_PREFIXES, suffixes=_TITLE_SUFFIXES)
 
-    def _canonicalize_url(self, raw_url: str, *, preserve_query: bool) -> str | None:
-        parsed = urlparse(raw_url.strip())
-        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-            return None
-        path = parsed.path or "/"
-        if path != "/":
-            path = path.rstrip("/")
-        if preserve_query and parsed.query:
-            return f"{parsed.scheme}://{parsed.netloc}{path}?{parsed.query}"
-        return f"{parsed.scheme}://{parsed.netloc}{path}"
-
     def _extract_links(self, response) -> tuple[list[str], list[str]]:
         """Discover unseen hub/pagination URLs and programme detail URLs from a JPA page."""
         hub_urls: list[str] = []
         programme_urls: list[str] = []
 
-        current_canonical = self._canonicalize_url(response.url, preserve_query=True)
+        current_canonical = canonicalize_http_url(response.url, preserve_query=True)
         if current_canonical:
             self._seen_hub_urls.add(current_canonical)
 
@@ -112,7 +103,7 @@ class JpaSpider(BaseScholarshipSpider):
             if normalized_path.startswith(_PROGRAMME_DETAIL_PREFIXES) and (
                 normalized_path not in _HUB_PATHS
             ):
-                detail_url = self._canonicalize_url(absolute_url, preserve_query=False)
+                detail_url = canonicalize_http_url(absolute_url, preserve_query=False)
                 if detail_url and detail_url not in self._seen_programme_urls:
                     self._seen_programme_urls.add(detail_url)
                     programme_urls.append(detail_url)
@@ -126,7 +117,7 @@ class JpaSpider(BaseScholarshipSpider):
             if not is_hub:
                 continue
 
-            hub_url = self._canonicalize_url(absolute_url, preserve_query=is_pagination)
+            hub_url = canonicalize_http_url(absolute_url, preserve_query=is_pagination)
             if hub_url and hub_url not in self._seen_hub_urls:
                 self._seen_hub_urls.add(hub_url)
                 hub_urls.append(hub_url)
@@ -149,20 +140,7 @@ class JpaSpider(BaseScholarshipSpider):
                 ")]/@href"
             ).getall()
 
-        seen: set[str] = set()
-        pdf_urls: list[str] = []
-        for raw_href in hrefs:
-            href = raw_href.strip()
-            if not href or href.startswith(("#", "javascript:", "mailto:")):
-                continue
-            abs_url = urljoin(response.url, href)
-            if not urlparse(abs_url).path.lower().endswith(".pdf"):
-                continue
-            canonical = self._canonicalize_url(abs_url, preserve_query=True)
-            if canonical and canonical not in seen:
-                seen.add(canonical)
-                pdf_urls.append(canonical)
-        return pdf_urls
+        return collect_unique_pdf_urls(hrefs, response.url)
 
     def parse(self, response):
         """Traverse JPA programme hubs/pagination and follow each programme detail page."""

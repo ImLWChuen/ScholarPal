@@ -6,6 +6,7 @@ Requirement, and RequiredDocument records inside a single atomic transaction.
 
 from __future__ import annotations
 
+import re
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
@@ -20,16 +21,27 @@ from app.domain.extraction_review.schemas import (
     EvidenceVerificationHandoff,
     StructuredScholarshipExtraction,
 )
-from app.domain.scholarship_discovery.models import Retrieval, ScholarshipVersion
+from app.domain.scholarship_discovery.models import Retrieval, ScholarshipVersion, Source
 from app.domain.scholarship_discovery.schemas import RetrievalStatus
 from app.repositories.base import supports_row_locks
-from app.repositories.retrieval_repository import RetrievalRepository, retrieval_repository
+from app.repositories.retrieval_repository import (
+    RetrievalRepository,
+    is_source_entry_url,
+    retrieval_repository,
+)
 from app.services.base import BaseService
 from app.services.ingestion import (
     RetrievalNotFoundError,
     _derive_programme_key_from_url,
     resolve_application_cycle,
 )
+
+_NON_SLUG_RE = re.compile(r"[^a-z0-9]+")
+
+
+def _slugify_title(title: str) -> str | None:
+    slug = _NON_SLUG_RE.sub("-", title.lower()).strip("-")
+    return slug or None
 
 
 @dataclass
@@ -93,12 +105,22 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
         self,
         db: AsyncSession,
         *,
+        retrieval_id: str,
+        source: Source | None,
         provider: str,
         retrieval_url: str,
         title: str,
         model_programme_key: str | None,
     ) -> str | None:
-        canonical_key = _derive_programme_key_from_url(retrieval_url)
+        linked = await self.repository.get_scholarship_linked_to_retrieval(db, retrieval_id)
+        if linked is not None and linked.programme_key:
+            return linked.programme_key
+
+        canonical_key = (
+            _slugify_title(title)
+            if is_source_entry_url(source, retrieval_url)
+            else _derive_programme_key_from_url(retrieval_url)
+        )
         if canonical_key is None:
             return model_programme_key
         if not model_programme_key:
@@ -188,8 +210,11 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
             if retrieval is None:
                 raise RetrievalNotFoundError(f"Retrieval '{retrieval_id}' does not exist.")
 
+            source = await self.repository.get_source_by_id(db, source_id)
             programme_key = await self._resolve_programme_key(
                 db,
+                retrieval_id=retrieval_id,
+                source=source,
                 provider=provider,
                 retrieval_url=retrieval_url,
                 title=extracted.title,

@@ -117,9 +117,14 @@ SAMPLE_SOURCES = [
     },
     {
         "id": "src-yayasan-petronas",
-        "name": "Yayasan PETRONAS",
-        "base_url": "https://www.yayasanpetronas.com.my",
-        "config": {"crawl_delay": 2, "timeout": 15},
+        "name": "PETRONAS",
+        "base_url": "https://www.petronas.com/careers/students-graduates",
+        "config": {
+            "spider_name": "petronas",
+            "listing_url": "https://www.petronas.com/careers/students-graduates",
+            "crawl_delay": 2,
+            "timeout": 15,
+        },
         "schedule": "0 5 * * *",
         "is_active": True,
     },
