@@ -96,13 +96,13 @@ export const SidebarNav: React.FC = () => {
     }
   });
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
-  const [avatarUrl, setAvatarUrl] = useState<string | null>(() =>
-    loadSupplementaryProfile(user?.id).avatarDataUrl
+  const [profileExtras, setProfileExtras] = useState(() =>
+    loadSupplementaryProfile(user?.id)
   );
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    const sync = () => setAvatarUrl(loadSupplementaryProfile(user?.id).avatarDataUrl);
+    const sync = () => setProfileExtras(loadSupplementaryProfile(user?.id));
     sync();
     return subscribeProfileMediaChanges(sync);
   }, [user?.id]);
@@ -136,7 +136,10 @@ export const SidebarNav: React.FC = () => {
   const isAdmin = user.role === "administrator";
   const navItems = isAdmin ? ADMIN_NAV_ITEMS : STUDENT_NAV_ITEMS;
   const homePath = isAdmin ? "/admin" : "/dashboard";
-  const initials = getUserInitials(user.full_name, user.email);
+  const effectiveName = profileExtras.displayNameOverride.trim() || user.full_name;
+  const effectiveEmail = profileExtras.emailOverride.trim() || user.email;
+  const avatarUrl = profileExtras.avatarDataUrl;
+  const initials = getUserInitials(effectiveName, effectiveEmail);
 
   const toggleCollapsed = () => {
     setCollapsed((prev) => {
@@ -224,7 +227,7 @@ export const SidebarNav: React.FC = () => {
             onClick={() => setAccountMenuOpen((prev) => !prev)}
             aria-expanded={accountMenuOpen}
             aria-haspopup="menu"
-            title={collapsed ? `${user.full_name} — Account` : undefined}
+            title={collapsed ? `${effectiveName} — Account` : undefined}
           >
             <span className="lg-profile-avatar" aria-hidden="true">
               {avatarUrl ? (
@@ -236,7 +239,7 @@ export const SidebarNav: React.FC = () => {
             {!collapsed && (
               <>
                 <span className="lg-profile-meta">
-                  <span className="lg-profile-name">{user.full_name}</span>
+                  <span className="lg-profile-name">{effectiveName}</span>
                   <span className="lg-profile-role">
                     {isAdmin ? "Administrator" : "Student"}
                   </span>
@@ -249,8 +252,8 @@ export const SidebarNav: React.FC = () => {
           {accountMenuOpen && (
             <div className="lg-sidebar-account-menu" role="menu">
               <div className="lg-account-menu-header">
-                <strong>{user.full_name}</strong>
-                <span>{user.email}</span>
+                <strong>{effectiveName}</strong>
+                <span>{effectiveEmail}</span>
               </div>
               {!isAdmin && (
                 <Link
@@ -299,7 +302,9 @@ export const Navbar: React.FC = () => {
 
   const isAdmin = user?.role === "administrator";
   const navItems = isAdmin ? ADMIN_NAV_ITEMS : STUDENT_NAV_ITEMS;
-  const initials = getUserInitials(user?.full_name, user?.email);
+  const drawerExtras = loadSupplementaryProfile(user?.id);
+  const effectiveName = drawerExtras.displayNameOverride.trim() || user?.full_name || "ScholarPal User";
+  const initials = getUserInitials(effectiveName, drawerExtras.emailOverride.trim() || user?.email);
 
   useEffect(() => {
     setDrawerOpen(false);
@@ -611,7 +616,7 @@ export const Navbar: React.FC = () => {
                     {initials}
                   </span>
                   <span className="lg-profile-meta">
-                    <span className="lg-profile-name">{user.full_name}</span>
+                    <span className="lg-profile-name">{effectiveName}</span>
                     <span className="lg-profile-role">
                       {isAdmin ? "Administrator" : "Student"}
                     </span>

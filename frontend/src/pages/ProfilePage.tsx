@@ -1,13 +1,16 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
+  Award,
   Camera,
   CheckCircle2,
   Edit3,
+  GraduationCap,
   Plus,
   RotateCcw,
   Save,
   Sparkles,
+  Trash2,
   X,
 } from "lucide-react";
 import { Link } from "react-router-dom";
@@ -32,7 +35,13 @@ import type {
   StudentProfileRead,
 } from "../types/api";
 import {
+  AcademicQualificationItem,
+  LEADERSHIP_QUICK_PRESETS,
+  LeadershipHighlightItem,
   loadSupplementaryProfile,
+  QUALIFICATION_LEVELS,
+  QualificationLevel,
+  QualificationStatus,
   saveSupplementaryProfile,
   SupplementaryProfileData,
 } from "../utils/profileMedia";
@@ -101,7 +110,18 @@ const BOND_OPTIONS = [
   "Government / GLC Service Bond OK",
 ];
 
+const QUALIFICATION_STATUS_OPTIONS: QualificationStatus[] = [
+  "Ongoing",
+  "Completed",
+  "Planned",
+];
+
 interface ProfileDraft {
+  firstName: string;
+  lastName: string;
+  primaryEmail: string;
+  confirmNewEmail: string;
+  emailChangePassword: string;
   nationality: string;
   citizenship: string;
   state_of_origin: string;
@@ -132,8 +152,29 @@ function extractAcademicEntries(
   return entries;
 }
 
-function buildDraftFromProfile(profile: StudentProfileRead | null): ProfileDraft {
+function splitFullName(fullName?: string | null): { firstName: string; lastName: string } {
+  const cleaned = (fullName || "").trim();
+  if (!cleaned) return { firstName: "ScholarPal", lastName: "Student" };
+  const parts = cleaned.split(/\s+/);
+  if (parts.length === 1) return { firstName: parts[0], lastName: "" };
   return {
+    firstName: parts[0],
+    lastName: parts.slice(1).join(" "),
+  };
+}
+
+function buildDraftFromProfile(
+  profile: StudentProfileRead | null,
+  effectiveName: string,
+  effectiveEmail: string
+): ProfileDraft {
+  const { firstName, lastName } = splitFullName(effectiveName);
+  return {
+    firstName,
+    lastName,
+    primaryEmail: effectiveEmail,
+    confirmNewEmail: effectiveEmail,
+    emailChangePassword: "",
     nationality: profile?.nationality ?? "",
     citizenship: profile?.citizenship ?? "",
     state_of_origin: profile?.state_of_origin ?? "",
@@ -173,17 +214,6 @@ function academicResultsEqual(
   const keysB = Object.keys(objB).sort();
   if (keysA.length !== keysB.length) return false;
   return keysA.every((k, i) => k === keysB[i] && String(objA[k]) === String(objB[k]));
-}
-
-function splitFullName(fullName?: string | null): { firstName: string; lastName: string } {
-  const cleaned = (fullName || "").trim();
-  if (!cleaned) return { firstName: "ScholarPal", lastName: "Student" };
-  const parts = cleaned.split(/\s+/);
-  if (parts.length === 1) return { firstName: parts[0], lastName: "—" };
-  return {
-    firstName: parts[0],
-    lastName: parts.slice(1).join(" "),
-  };
 }
 
 function deriveIncomeBracket(income: number | null | undefined): string {
@@ -244,14 +274,25 @@ export const ProfilePage: React.FC = () => {
   const confirmProposalMutation = useConfirmProfileChange();
   const cancelProposalMutation = useCancelProfileChange();
 
-  const [isEditing, setIsEditing] = useState(false);
-  const [draft, setDraft] = useState<ProfileDraft>(() => buildDraftFromProfile(null));
   const [extras, setExtras] = useState<SupplementaryProfileData>(() =>
     loadSupplementaryProfile(user?.id)
   );
   const [extrasDraft, setExtrasDraft] = useState<SupplementaryProfileData>(() =>
     loadSupplementaryProfile(user?.id)
   );
+
+  const effectiveFullName =
+    extras.displayNameOverride.trim() || user?.full_name || "ScholarPal Student";
+  const effectiveEmail = extras.emailOverride.trim() || user?.email || "";
+
+  const [isEditing, setIsEditing] = useState(false);
+  const [draft, setDraft] = useState<ProfileDraft>(() =>
+    buildDraftFromProfile(null, effectiveFullName, effectiveEmail)
+  );
+
+  const [selectedLeadershipPreset, setSelectedLeadershipPreset] = useState("");
+  const [selectedQualificationLevel, setSelectedQualificationLevel] =
+    useState<QualificationLevel>("Degree");
 
   const [newSubject, setNewSubject] = useState("");
   const [newGrade, setNewGrade] = useState("A");
@@ -268,8 +309,8 @@ export const ProfilePage: React.FC = () => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const isFirstTimeSetup = profile === null;
-  const initials = getUserInitials(user?.full_name, user?.email);
-  const { firstName, lastName } = splitFullName(user?.full_name);
+  const initials = getUserInitials(effectiveFullName, effectiveEmail);
+  const { firstName, lastName } = splitFullName(effectiveFullName);
 
   useEffect(() => {
     const loaded = loadSupplementaryProfile(user?.id);
@@ -279,9 +320,9 @@ export const ProfilePage: React.FC = () => {
 
   useEffect(() => {
     if (!isEditing && profile !== undefined) {
-      setDraft(buildDraftFromProfile(profile));
+      setDraft(buildDraftFromProfile(profile, effectiveFullName, effectiveEmail));
     }
-  }, [profile, isEditing]);
+  }, [profile, isEditing, effectiveFullName, effectiveEmail]);
 
   const handlePhotoSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -308,7 +349,7 @@ export const ProfilePage: React.FC = () => {
   };
 
   const startEditing = () => {
-    setDraft(buildDraftFromProfile(profile ?? null));
+    setDraft(buildDraftFromProfile(profile ?? null, effectiveFullName, effectiveEmail));
     setExtrasDraft(extras);
     setValidationError(null);
     setApiError(null);
@@ -326,12 +367,87 @@ export const ProfilePage: React.FC = () => {
       }
       setActiveProposal(null);
     }
-    setDraft(buildDraftFromProfile(profile ?? null));
+    setDraft(buildDraftFromProfile(profile ?? null, effectiveFullName, effectiveEmail));
     setExtrasDraft(extras);
     setValidationError(null);
     setApiError(null);
     setProposalError(null);
     setIsEditing(false);
+  };
+
+  const handleAddLeadershipFromPreset = (presetLabel: string) => {
+    setSelectedLeadershipPreset(presetLabel);
+    if (!presetLabel) return;
+    const preset = LEADERSHIP_QUICK_PRESETS.find((p) => p.label === presetLabel);
+    if (!preset) return;
+    const item: LeadershipHighlightItem = {
+      id: `lead-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      category: preset.category,
+      roleTitle: preset.roleTitle,
+      organization: "",
+      period: "",
+    };
+    setExtrasDraft((prev) => ({
+      ...prev,
+      leadershipItems: [...prev.leadershipItems, item],
+    }));
+    setSelectedLeadershipPreset("");
+  };
+
+  const handleUpdateLeadershipItem = (
+    id: string,
+    field: keyof LeadershipHighlightItem,
+    val: string
+  ) => {
+    setExtrasDraft((prev) => ({
+      ...prev,
+      leadershipItems: prev.leadershipItems.map((item) =>
+        item.id === id ? { ...item, [field]: val } : item
+      ),
+    }));
+  };
+
+  const handleRemoveLeadershipItem = (id: string) => {
+    setExtrasDraft((prev) => ({
+      ...prev,
+      leadershipItems: prev.leadershipItems.filter((item) => item.id !== id),
+    }));
+  };
+
+  const handleAddQualificationSection = (level: QualificationLevel) => {
+    const item: AcademicQualificationItem = {
+      id: `qual-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      level,
+      status: level === "Degree" ? "Ongoing" : "Completed",
+      institution: "",
+      program: "",
+      gradeOrCgpa: "",
+      period: "",
+    };
+    setExtrasDraft((prev) => ({
+      ...prev,
+      academicQualifications: [...prev.academicQualifications, item],
+    }));
+  };
+
+  const handleUpdateQualification = (
+    id: string,
+    field: keyof AcademicQualificationItem,
+    val: string
+  ) => {
+    setExtrasDraft((prev) => ({
+      ...prev,
+      academicQualifications: prev.academicQualifications.map((q) =>
+        q.id === id ? { ...q, [field]: val } : q
+      ),
+    }));
+  };
+
+  const handleRemoveQualification = (id: string) => {
+    setExtrasDraft((prev) => ({
+      ...prev,
+      academicQualifications: prev.academicQualifications.filter((q) => q.id !== id),
+    }));
   };
 
   const handleRemoveSubject = (index: number) => {
@@ -369,8 +485,35 @@ export const ProfilePage: React.FC = () => {
     setNewSubject("");
   };
 
+  const emailChanged =
+    draft.primaryEmail.trim().toLowerCase() !== effectiveEmail.trim().toLowerCase();
+
   const parseAndValidateDraft = () => {
     setValidationError(null);
+
+    if (!draft.firstName.trim()) {
+      setValidationError("First Name cannot be empty.");
+      return null;
+    }
+
+    const nextEmail = draft.primaryEmail.trim();
+    if (!nextEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextEmail)) {
+      setValidationError("Please enter a valid Primary Email address.");
+      return null;
+    }
+
+    if (emailChanged) {
+      if (draft.confirmNewEmail.trim().toLowerCase() !== nextEmail.toLowerCase()) {
+        setValidationError("Confirm New Email must match your new Primary Email.");
+        return null;
+      }
+      if (!draft.emailChangePassword.trim()) {
+        setValidationError(
+          "Please enter your current password to confirm your email change for future logins."
+        );
+        return null;
+      }
+    }
 
     let parsedCgpa: number | null = null;
     if (draft.cgpaDraft.trim() !== "") {
@@ -469,9 +612,18 @@ export const ProfilePage: React.FC = () => {
     const parsed = parseAndValidateDraft();
     if (!parsed) return;
 
-    // Persist supplementary scholarship fields & avatar locally right away
-    setExtras(extrasDraft);
-    saveSupplementaryProfile(user?.id, extrasDraft);
+    const combinedName = [draft.firstName.trim(), draft.lastName.trim()]
+      .filter(Boolean)
+      .join(" ");
+
+    const nextExtras: SupplementaryProfileData = {
+      ...extrasDraft,
+      displayNameOverride: combinedName,
+      emailOverride: draft.primaryEmail.trim(),
+    };
+    setExtras(nextExtras);
+    setExtrasDraft(nextExtras);
+    saveSupplementaryProfile(user?.id, nextExtras);
 
     if (isFirstTimeSetup) {
       const payload: StudentProfileCreateRequest = {
@@ -488,7 +640,11 @@ export const ProfilePage: React.FC = () => {
 
       try {
         await createProfileMutation.mutateAsync(payload);
-        setStatusMsg("Your scholarship student profile has been created and saved.");
+        setStatusMsg(
+          emailChanged
+            ? "Profile saved. Your updated email and password will be required for future logins."
+            : "Your scholarship student profile has been created and saved."
+        );
         setIsEditing(false);
       } catch (err) {
         const parsedErr = parseProfileApiError(err);
@@ -510,7 +666,11 @@ export const ProfilePage: React.FC = () => {
 
     const overrides = buildOverridesForProposal(parsed, profile);
     if (Object.keys(overrides).length === 0) {
-      setStatusMsg("Saved your scholarship contact & preference details.");
+      setStatusMsg(
+        emailChanged
+          ? "Saved! Your updated email and password will be required for future logins."
+          : "Saved your profile, leadership highlights, and academic qualifications."
+      );
       setIsEditing(false);
       return;
     }
@@ -576,7 +736,14 @@ export const ProfilePage: React.FC = () => {
   }
 
   const showEditMode = isFirstTimeSetup || isEditing;
-  const activeAvatar = (showEditMode ? extrasDraft.avatarDataUrl : extras.avatarDataUrl) ?? null;
+  const activeAvatar =
+    (showEditMode ? extrasDraft.avatarDataUrl : extras.avatarDataUrl) ?? null;
+  const activeLeadership = showEditMode
+    ? extrasDraft.leadershipItems
+    : extras.leadershipItems;
+  const activeQualifications = showEditMode
+    ? extrasDraft.academicQualifications
+    : extras.academicQualifications;
   const academicEntries = extractAcademicEntries(profile?.academic_results);
 
   const isBusy =
@@ -702,7 +869,7 @@ export const ProfilePage: React.FC = () => {
         />
       )}
 
-      {/* Two Side-by-Side Liquid Glass Cards (Exact Reference Split) */}
+      {/* Card Split: Left Personal & Academic Summary | Right Contact & Financial Criteria */}
       <div className="lg-about-split">
         {/* LEFT CARD: Avatar + Personal & Academic Background */}
         <section className="lg-about-card" aria-label="Personal and academic profile">
@@ -710,7 +877,7 @@ export const ProfilePage: React.FC = () => {
             <div className="lg-about-avatar-box">
               <div className="lg-about-avatar-circle">
                 {activeAvatar ? (
-                  <img src={activeAvatar} alt={user?.full_name || "Profile avatar"} />
+                  <img src={activeAvatar} alt={effectiveFullName} />
                 ) : (
                   <span>{initials}</span>
                 )}
@@ -728,9 +895,7 @@ export const ProfilePage: React.FC = () => {
             </div>
 
             <div className="lg-about-identity-meta">
-              <h2 className="lg-about-user-name">
-                {user?.full_name || "ScholarPal Student"}
-              </h2>
+              <h2 className="lg-about-user-name">{effectiveFullName}</h2>
               <div className="lg-about-user-sub">
                 <span>{profile?.study_level || "Scholarship Applicant"}</span>
               </div>
@@ -739,13 +904,43 @@ export const ProfilePage: React.FC = () => {
 
           <div className="lg-about-fields-grid">
             <div className="lg-about-field">
-              <span className="lg-about-label">First Name</span>
-              <span className="lg-about-value">{firstName}</span>
+              <label className="lg-about-label" htmlFor="sp-first-name">
+                First Name
+              </label>
+              {showEditMode ? (
+                <input
+                  id="sp-first-name"
+                  className="lg-about-input"
+                  value={draft.firstName}
+                  onChange={(e) =>
+                    setDraft((p) => ({ ...p, firstName: e.target.value }))
+                  }
+                  placeholder="First name"
+                />
+              ) : (
+                <span className="lg-about-value">{firstName}</span>
+              )}
             </div>
 
             <div className="lg-about-field">
-              <span className="lg-about-label">Last Name</span>
-              <span className="lg-about-value">{lastName}</span>
+              <label className="lg-about-label" htmlFor="sp-last-name">
+                Last Name
+              </label>
+              {showEditMode ? (
+                <input
+                  id="sp-last-name"
+                  className="lg-about-input"
+                  value={draft.lastName}
+                  onChange={(e) =>
+                    setDraft((p) => ({ ...p, lastName: e.target.value }))
+                  }
+                  placeholder="Last name"
+                />
+              ) : (
+                <span className={`lg-about-value ${!lastName ? "is-muted" : ""}`}>
+                  {lastName || "—"}
+                </span>
+              )}
             </div>
 
             <div className="lg-about-field">
@@ -839,7 +1034,7 @@ export const ProfilePage: React.FC = () => {
 
             <div className="lg-about-field">
               <label className="lg-about-label" htmlFor="sp-study-level">
-                Study Level
+                Current Study Level
               </label>
               {showEditMode ? (
                 <select
@@ -974,7 +1169,7 @@ export const ProfilePage: React.FC = () => {
           </div>
         </section>
 
-        {/* RIGHT CARD: Contact, Financial & Scholarship Readiness */}
+        {/* RIGHT CARD: Contact & Scholarship Criteria */}
         <section
           className="lg-about-card"
           aria-label="Contact and scholarship eligibility criteria"
@@ -982,14 +1177,29 @@ export const ProfilePage: React.FC = () => {
           <div className="lg-about-right-header">
             <h2 className="lg-about-card-title">Contact &amp; Scholarship Criteria</h2>
             <p className="lg-about-card-sub">
-              Contact details, financial tier &amp; exam qualifications
+              Contact details, login security &amp; financial preferences
             </p>
           </div>
 
           <div className="lg-about-fields-grid">
             <div className="lg-about-field">
-              <span className="lg-about-label">Primary Email</span>
-              <span className="lg-about-value">{user?.email || "—"}</span>
+              <label className="lg-about-label" htmlFor="sp-primary-email">
+                Primary Email
+              </label>
+              {showEditMode ? (
+                <input
+                  id="sp-primary-email"
+                  type="email"
+                  className="lg-about-input"
+                  value={draft.primaryEmail}
+                  onChange={(e) =>
+                    setDraft((p) => ({ ...p, primaryEmail: e.target.value }))
+                  }
+                  placeholder="you@example.com"
+                />
+              ) : (
+                <span className="lg-about-value">{effectiveEmail || "—"}</span>
+              )}
             </div>
 
             <div className="lg-about-field">
@@ -1013,6 +1223,46 @@ export const ProfilePage: React.FC = () => {
                 </span>
               )}
             </div>
+
+            {/* Email Change Confirmation + Current Password for future logins */}
+            {showEditMode && emailChanged && (
+              <div className="lg-email-confirm-box">
+                <p className="lg-email-confirm-note">
+                  <strong>Confirm Email Change:</strong> Your new Primary Email and current
+                  password will be required for all future logins.
+                </p>
+                <div className="lg-about-field">
+                  <label className="lg-about-label" htmlFor="sp-confirm-email">
+                    Confirm New Email
+                  </label>
+                  <input
+                    id="sp-confirm-email"
+                    type="email"
+                    className="lg-about-input"
+                    value={draft.confirmNewEmail}
+                    onChange={(e) =>
+                      setDraft((p) => ({ ...p, confirmNewEmail: e.target.value }))
+                    }
+                    placeholder="Re-enter new email"
+                  />
+                </div>
+                <div className="lg-about-field">
+                  <label className="lg-about-label" htmlFor="sp-email-password">
+                    Password (for future logins)
+                  </label>
+                  <input
+                    id="sp-email-password"
+                    type="password"
+                    className="lg-about-input"
+                    value={draft.emailChangePassword}
+                    onChange={(e) =>
+                      setDraft((p) => ({ ...p, emailChangePassword: e.target.value }))
+                    }
+                    placeholder="Enter your account password"
+                  />
+                </div>
+              </div>
+            )}
 
             <div className="lg-about-field">
               <label className="lg-about-label" htmlFor="sp-phone">
@@ -1072,7 +1322,7 @@ export const ProfilePage: React.FC = () => {
                   onChange={(e) =>
                     setDraft((p) => ({ ...p, householdIncomeDraft: e.target.value }))
                   }
-                  placeholder="Optional (leave blank if undisclosed)"
+                  placeholder="Optional (leave blank)"
                 />
               ) : (
                 <span
@@ -1154,114 +1404,374 @@ export const ProfilePage: React.FC = () => {
                 <span className="lg-about-value">{extras.bondPreference}</span>
               )}
             </div>
-
-            <div className="lg-about-field is-full">
-              <label className="lg-about-label" htmlFor="sp-leadership">
-                Co-Curricular &amp; Leadership Highlights
-              </label>
-              {showEditMode ? (
-                <input
-                  id="sp-leadership"
-                  className="lg-about-input"
-                  value={extrasDraft.leadershipSummary}
-                  onChange={(e) =>
-                    setExtrasDraft((p) => ({
-                      ...p,
-                      leadershipSummary: e.target.value,
-                    }))
-                  }
-                  placeholder="e.g. Society President, Dean's List, National Hackathon Finalist"
-                />
-              ) : (
-                <span
-                  className={`lg-about-value ${
-                    !extras.leadershipSummary ? "is-muted" : ""
-                  }`}
-                >
-                  {extras.leadershipSummary || "No leadership highlights added yet"}
-                </span>
-              )}
-            </div>
-          </div>
-
-          {/* Subject & Exam Results (SPM / STPM / A-Level / MUET) */}
-          <div className="lg-about-grades-block">
-            <span className="lg-about-label">
-              Exam &amp; Subject Grades (SPM / STPM / A-Level / MUET)
-            </span>
-
-            {showEditMode ? (
-              <>
-                <div className="lg-grade-pills">
-                  {draft.academicResults.map(([subj, grade], idx) => (
-                    <span key={subj} className="lg-grade-pill">
-                      <span>{subj}</span>
-                      <strong>{grade}</strong>
-                      <button
-                        type="button"
-                        className="lg-grade-remove-btn"
-                        onClick={() => handleRemoveSubject(idx)}
-                        aria-label={`Remove ${subj}`}
-                      >
-                        <X size={13} aria-hidden="true" />
-                      </button>
-                    </span>
-                  ))}
-                  {draft.academicResults.length === 0 && (
-                    <span className="lg-about-value is-muted" style={{ fontSize: "0.82rem" }}>
-                      Add key subjects (e.g. Mathematics, English) for subject-specific eligibility rules.
-                    </span>
-                  )}
-                </div>
-
-                <div className="lg-grade-add-row">
-                  <input
-                    className="lg-about-input"
-                    value={newSubject}
-                    onChange={(e) => setNewSubject(e.target.value)}
-                    placeholder="Subject (e.g. SPM Mathematics)"
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        e.preventDefault();
-                        handleAddSubject();
-                      }
-                    }}
-                  />
-                  <input
-                    className="lg-about-input"
-                    value={newGrade}
-                    onChange={(e) => setNewGrade(e.target.value)}
-                    placeholder="A+ / 92"
-                    aria-label="Grade or score"
-                  />
-                  <button
-                    type="button"
-                    className="lg-btn-secondary-glass"
-                    style={{ height: 38, minWidth: 84, padding: "0 0.85rem" }}
-                    onClick={handleAddSubject}
-                  >
-                    <Plus size={15} aria-hidden="true" />
-                    <span>Add</span>
-                  </button>
-                </div>
-              </>
-            ) : academicEntries.length > 0 ? (
-              <div className="lg-grade-pills">
-                {academicEntries.map(([subj, grade]) => (
-                  <span key={subj} className="lg-grade-pill">
-                    <span>{subj}</span>
-                    <strong>{grade}</strong>
-                  </span>
-                ))}
-              </div>
-            ) : (
-              <span className="lg-about-value is-muted" style={{ fontSize: "0.86rem" }}>
-                No subject grades recorded yet
-              </span>
-            )}
           </div>
         </section>
       </div>
+
+      {/* SEPARATE CARD 3: Co-Curricular & Leadership Highlights (LinkedIn-style Quick Select) */}
+      <section className="lg-about-card" aria-label="Co-curricular and leadership highlights">
+        <div className="lg-section-card-header">
+          <div>
+            <h2 className="lg-about-card-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <Award size={18} aria-hidden="true" />
+              <span>Co-Curricular &amp; Leadership Highlights</span>
+            </h2>
+            <p className="lg-about-card-sub">
+              Quick-select activities, honors, and leadership roles like LinkedIn
+            </p>
+          </div>
+
+          {showEditMode && (
+            <div className="lg-quick-add-row">
+              <select
+                aria-label="Quick select leadership or co-curricular highlight"
+                className="lg-about-select"
+                style={{ width: "auto", minWidth: 270 }}
+                value={selectedLeadershipPreset}
+                onChange={(e) => handleAddLeadershipFromPreset(e.target.value)}
+              >
+                <option value="">+ Quick select highlight...</option>
+                {LEADERSHIP_QUICK_PRESETS.map((preset) => (
+                  <option key={preset.label} value={preset.label}>
+                    {preset.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+        </div>
+
+        {activeLeadership.length === 0 ? (
+          <p className="lg-about-value is-muted">
+            {showEditMode
+              ? "Use the quick-select dropdown above to add leadership roles, awards, or co-curricular activities."
+              : "No co-curricular or leadership highlights added yet."}
+          </p>
+        ) : (
+          <div className="lg-leadership-list">
+            {activeLeadership.map((item) => (
+              <div key={item.id} className="lg-leadership-item">
+                <div className="lg-leadership-item-top">
+                  <span className="lg-category-pill">{item.category}</span>
+                  {showEditMode && (
+                    <button
+                      type="button"
+                      className="lg-grade-remove-btn"
+                      onClick={() => handleRemoveLeadershipItem(item.id)}
+                      aria-label={`Remove ${item.roleTitle}`}
+                    >
+                      <Trash2 size={14} aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+
+                {showEditMode ? (
+                  <div className="lg-about-fields-grid" style={{ gap: "0.65rem" }}>
+                    <div className="lg-about-field is-full">
+                      <label className="lg-about-label">Role / Award Title</label>
+                      <input
+                        className="lg-about-input"
+                        value={item.roleTitle}
+                        onChange={(e) =>
+                          handleUpdateLeadershipItem(item.id, "roleTitle", e.target.value)
+                        }
+                        placeholder="e.g. Computer Science Society President"
+                      />
+                    </div>
+                    <div className="lg-about-field">
+                      <label className="lg-about-label">Organization / Event</label>
+                      <input
+                        className="lg-about-input"
+                        value={item.organization}
+                        onChange={(e) =>
+                          handleUpdateLeadershipItem(item.id, "organization", e.target.value)
+                        }
+                        placeholder="e.g. USM / IEEE"
+                      />
+                    </div>
+                    <div className="lg-about-field">
+                      <label className="lg-about-label">Year / Period</label>
+                      <input
+                        className="lg-about-input"
+                        value={item.period}
+                        onChange={(e) =>
+                          handleUpdateLeadershipItem(item.id, "period", e.target.value)
+                        }
+                        placeholder="e.g. 2024 – 2025"
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  <div>
+                    <p className="lg-about-label" style={{ fontSize: "0.9rem" }}>
+                      {item.roleTitle}
+                    </p>
+                    <p className="lg-about-value">
+                      {[item.organization, item.period].filter(Boolean).join(" · ") ||
+                        "Details not specified"}
+                    </p>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* SEPARATE CARD 4: Academic Qualifications (High School, Foundation, Diploma, Degree, Master, PhD) */}
+      <section className="lg-about-card" aria-label="Academic qualifications">
+        <div className="lg-section-card-header">
+          <div>
+            <h2 className="lg-about-card-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <GraduationCap size={19} aria-hidden="true" />
+              <span>Academic Qualifications</span>
+            </h2>
+            <p className="lg-about-card-sub">
+              Add High School, Foundation, Diploma, Degree, Master, or PhD in separate sections
+            </p>
+          </div>
+
+          {showEditMode && (
+            <div className="lg-quick-add-row">
+              <select
+                aria-label="Select qualification level"
+                className="lg-about-select"
+                style={{ width: "auto", minWidth: 165 }}
+                value={selectedQualificationLevel}
+                onChange={(e) =>
+                  setSelectedQualificationLevel(e.target.value as QualificationLevel)
+                }
+              >
+                {QUALIFICATION_LEVELS.map((lvl) => (
+                  <option key={lvl} value={lvl}>
+                    {lvl}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className="lg-btn-primary-gold"
+                style={{ height: 38, minWidth: 120, borderRadius: 999, padding: "0 1rem" }}
+                onClick={() => handleAddQualificationSection(selectedQualificationLevel)}
+              >
+                <Plus size={15} aria-hidden="true" />
+                <span>Add Section</span>
+              </button>
+            </div>
+          )}
+        </div>
+
+        {activeQualifications.length === 0 ? (
+          <p className="lg-about-value is-muted">
+            {showEditMode
+              ? "Select a level from the dropdown (e.g. High School, Foundation, Diploma, Degree, Master, PhD) and click Add Section."
+              : "No academic qualification sections added yet."}
+          </p>
+        ) : (
+          <div className="lg-qual-section-list">
+            {activeQualifications.map((qual) => (
+              <div key={qual.id} className="lg-qual-section">
+                <div className="lg-qual-section-head">
+                  <div className="lg-qual-level-title">
+                    <span>{qual.level}</span>
+                    <span
+                      className={`lg-qual-status-pill ${
+                        qual.status === "Ongoing"
+                          ? "is-ongoing"
+                          : qual.status === "Completed"
+                            ? "is-completed"
+                            : ""
+                      }`}
+                    >
+                      {qual.status}
+                    </span>
+                  </div>
+
+                  {showEditMode && (
+                    <button
+                      type="button"
+                      className="lg-grade-remove-btn"
+                      onClick={() => handleRemoveQualification(qual.id)}
+                      aria-label={`Remove ${qual.level} section`}
+                    >
+                      <Trash2 size={14} aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+
+                <div className="lg-qual-fields-grid">
+                  <div className="lg-about-field">
+                    <label className="lg-about-label">Status</label>
+                    {showEditMode ? (
+                      <select
+                        className="lg-about-select"
+                        value={qual.status}
+                        onChange={(e) =>
+                          handleUpdateQualification(qual.id, "status", e.target.value)
+                        }
+                      >
+                        {QUALIFICATION_STATUS_OPTIONS.map((st) => (
+                          <option key={st} value={st}>
+                            {st}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <span className="lg-about-value">{qual.status}</span>
+                    )}
+                  </div>
+
+                  <div className="lg-about-field">
+                    <label className="lg-about-label">Institution</label>
+                    {showEditMode ? (
+                      <input
+                        className="lg-about-input"
+                        value={qual.institution}
+                        onChange={(e) =>
+                          handleUpdateQualification(qual.id, "institution", e.target.value)
+                        }
+                        placeholder="School / College / University"
+                      />
+                    ) : (
+                      <span className={`lg-about-value ${!qual.institution ? "is-muted" : ""}`}>
+                        {qual.institution || "Not set"}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="lg-about-field">
+                    <label className="lg-about-label">Program / Stream</label>
+                    {showEditMode ? (
+                      <input
+                        className="lg-about-input"
+                        value={qual.program}
+                        onChange={(e) =>
+                          handleUpdateQualification(qual.id, "program", e.target.value)
+                        }
+                        placeholder="e.g. Science Stream / BSc CS"
+                      />
+                    ) : (
+                      <span className={`lg-about-value ${!qual.program ? "is-muted" : ""}`}>
+                        {qual.program || "Not set"}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="lg-about-field">
+                    <label className="lg-about-label">Result / CGPA &amp; Year</label>
+                    {showEditMode ? (
+                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
+                        <input
+                          className="lg-about-input"
+                          value={qual.gradeOrCgpa}
+                          onChange={(e) =>
+                            handleUpdateQualification(qual.id, "gradeOrCgpa", e.target.value)
+                          }
+                          placeholder="CGPA / 9A+"
+                        />
+                        <input
+                          className="lg-about-input"
+                          value={qual.period}
+                          onChange={(e) =>
+                            handleUpdateQualification(qual.id, "period", e.target.value)
+                          }
+                          placeholder="2023–2027"
+                        />
+                      </div>
+                    ) : (
+                      <span
+                        className={`lg-about-value ${
+                          !qual.gradeOrCgpa && !qual.period ? "is-muted" : ""
+                        }`}
+                      >
+                        {[qual.gradeOrCgpa, qual.period].filter(Boolean).join(" · ") ||
+                          "Not set"}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Subject & Exam Grades (SPM / STPM / A-Level / MUET) */}
+        <div className="lg-about-grades-block">
+          <span className="lg-about-label">
+            Exam &amp; Subject Grades (SPM / STPM / A-Level / MUET)
+          </span>
+
+          {showEditMode ? (
+            <>
+              <div className="lg-grade-pills">
+                {draft.academicResults.map(([subj, grade], idx) => (
+                  <span key={subj} className="lg-grade-pill">
+                    <span>{subj}</span>
+                    <strong>{grade}</strong>
+                    <button
+                      type="button"
+                      className="lg-grade-remove-btn"
+                      onClick={() => handleRemoveSubject(idx)}
+                      aria-label={`Remove ${subj}`}
+                    >
+                      <X size={13} aria-hidden="true" />
+                    </button>
+                  </span>
+                ))}
+                {draft.academicResults.length === 0 && (
+                  <span className="lg-about-value is-muted" style={{ fontSize: "0.82rem" }}>
+                    Add key subjects (e.g. SPM Mathematics, MUET) for subject-specific eligibility rules.
+                  </span>
+                )}
+              </div>
+
+              <div className="lg-grade-add-row">
+                <input
+                  className="lg-about-input"
+                  value={newSubject}
+                  onChange={(e) => setNewSubject(e.target.value)}
+                  placeholder="Subject (e.g. SPM Mathematics)"
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      handleAddSubject();
+                    }
+                  }}
+                />
+                <input
+                  className="lg-about-input"
+                  value={newGrade}
+                  onChange={(e) => setNewGrade(e.target.value)}
+                  placeholder="A+ / 92"
+                  aria-label="Grade or score"
+                />
+                <button
+                  type="button"
+                  className="lg-btn-secondary-glass"
+                  style={{ height: 38, minWidth: 84, padding: "0 0.85rem" }}
+                  onClick={handleAddSubject}
+                >
+                  <Plus size={15} aria-hidden="true" />
+                  <span>Add</span>
+                </button>
+              </div>
+            </>
+          ) : academicEntries.length > 0 ? (
+            <div className="lg-grade-pills">
+              {academicEntries.map(([subj, grade]) => (
+                <span key={subj} className="lg-grade-pill">
+                  <span>{subj}</span>
+                  <strong>{grade}</strong>
+                </span>
+              ))}
+            </div>
+          ) : (
+            <span className="lg-about-value is-muted" style={{ fontSize: "0.86rem" }}>
+              No subject grades recorded yet
+            </span>
+          )}
+        </div>
+      </section>
     </form>
   );
 };
