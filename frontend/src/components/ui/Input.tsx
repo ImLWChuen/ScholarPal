@@ -12,7 +12,8 @@ export const Input: React.FC<InputProps> = ({
   className = "",
   ...props
 }) => {
-  const inputId = id || props.name;
+  const generatedId = React.useId();
+  const inputId = id || props.name || generatedId;
   return (
     <div className="input-group">
       {label && <label htmlFor={inputId} className="input-label">{label}</label>}

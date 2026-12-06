@@ -385,7 +385,7 @@ async def test_seed_golden_evaluations_and_what_if(
         )
 
 
-async def test_what_if_counts_empty_unchanged_and_excludes_demo(
+async def test_what_if_counts_empty_unchanged_and_excludes_demo_but_includes_open_samples(
     seeded_eligibility_db: async_sessionmaker[AsyncSession],
 ) -> None:
     async with seeded_eligibility_db() as db:
@@ -425,7 +425,7 @@ async def test_what_if_counts_empty_unchanged_and_excludes_demo(
         all_results = await evaluate_many(db, STUDENT_ID, profile, "all")
         ids = {item.scholarship_id for item in all_results.items}
         assert "sch-demo-hidden" not in ids
-        assert PETRONAS_ID not in ids
+        assert PETRONAS_ID in ids
 
         empty_version = await evaluate_scholarship(
             db,
@@ -547,7 +547,7 @@ async def test_what_if_sorts_regressions_before_improvements_and_truncates(
             now=datetime(2026, 4, 1, tzinfo=UTC),
         )
 
-        assert response.evaluated_count == 14
+        assert response.evaluated_count == 15
         assert response.truncated is True
         assert len(response.items) == 10
         assert [item.scholarship_id for item in response.items[:6]] == [

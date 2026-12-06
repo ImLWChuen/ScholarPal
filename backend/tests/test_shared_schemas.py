@@ -200,6 +200,34 @@ def test_academic_results_grade_validation():
         StudentProfileCreate(user_id="u1", academic_results={"Math": 150})
 
 
+def test_typed_academic_results_shape_and_bounds():
+    typed = {
+        "exam": "SPM",
+        "subjects": [
+            {"name": "Bahasa Melayu", "grade": "A+"},
+            {"name": "Mathematics", "grade": 92},
+        ],
+    }
+    profile = StudentProfileCreate(user_id="u1", academic_results=typed)
+    assert profile.academic_results == {
+        "exam": "SPM",
+        "subjects": [
+            {"name": "Bahasa Melayu", "grade": "A+"},
+            {"name": "Mathematics", "grade": 92.0},
+        ],
+    }
+
+    with pytest.raises(ValidationError, match="too large"):
+        StudentProfileCreate(user_id="u1", academic_results={"subject": "A" * 9000})
+    with pytest.raises(ValidationError, match="too deeply"):
+        StudentProfileCreate(user_id="u1", academic_results={"a": {"b": {"c": {"d": {"e": "A"}}}}})
+    with pytest.raises(ValidationError):
+        StudentProfileCreate(
+            user_id="u1",
+            academic_results={"exam": "SPM", "subjects": [{"name": "Math", "grade": "Z"}]},
+        )
+
+
 # ---------------------------------------------------------------------------
 # OpenAPI Schema Completeness & Registry Tests
 # ---------------------------------------------------------------------------

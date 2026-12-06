@@ -1,4 +1,4 @@
-- message: "Am I eligible for JPA PPN?"
+- message: "Could you check whether JPA PPN is a fit for me?"
   result: {intent: check_eligibility, mode: unclear, scholarship_mentions: [JPA PPN], scope: named, changes: [], language: en, confidence: 0.95}
 - message: "Kenapa saya tak layak untuk JPA?"
   result: {intent: explain, mode: unclear, scholarship_mentions: [JPA], scope: named, changes: [], language: ms, confidence: 0.91}
@@ -18,7 +18,7 @@
   result: {intent: propose_change, mode: actual, scholarship_mentions: [], scope: saved, changes: [{attribute: cgpa, raw_value: "3.85", unknown: false}], language: en, confidence: 0.95}
 - message: "Please change my field to Computer Science"
   result: {intent: propose_change, mode: actual, scholarship_mentions: [], scope: saved, changes: [{attribute: intended_field, raw_value: "Computer Science", unknown: false}], language: en, confidence: 0.90}
-- message: "My income is RM 0 per month"
+- message: "My income is now RM 0 per month"
   result: {intent: propose_change, mode: actual, scholarship_mentions: [], scope: saved, changes: [{attribute: household_income, raw_value: "RM 0 per month", unknown: false}], language: en, confidence: 0.94}
 - message: "I don't know my household income"
   result: {intent: propose_change, mode: actual, scholarship_mentions: [], scope: saved, changes: [{attribute: household_income, raw_value: null, unknown: true}], language: en, confidence: 0.90}

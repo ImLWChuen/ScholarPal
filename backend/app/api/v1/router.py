@@ -15,6 +15,7 @@ from app.api.v1.endpoints.offers import router as offers_router
 from app.api.v1.endpoints.profile_changes import router as profile_changes_router
 from app.api.v1.endpoints.profiles import router as profiles_router
 from app.api.v1.endpoints.reminders import router as reminders_router
+from app.api.v1.endpoints.scholarships import router as scholarships_router
 from app.api.v1.endpoints.tasks import router as tasks_router
 
 api_router = APIRouter()
@@ -22,6 +23,7 @@ api_router.include_router(health_router, prefix="", tags=["Health"])
 api_router.include_router(auth_router, prefix="/auth", tags=["Authentication"])
 api_router.include_router(profiles_router, prefix="/profiles", tags=["Profiles"])
 api_router.include_router(profiles_router, prefix="/profile", tags=["Profiles"])
+api_router.include_router(scholarships_router, prefix="/scholarships", tags=["Scholarships"])
 api_router.include_router(eligibility_router, prefix="/eligibility", tags=["Eligibility"])
 api_router.include_router(chat_router, prefix="/chat", tags=["Chat"])
 api_router.include_router(

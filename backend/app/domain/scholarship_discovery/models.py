@@ -18,8 +18,10 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    and_,
     event,
     func,
+    or_,
     select,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -263,9 +265,17 @@ def enforce_approved_version_immutability(
 
 
 def published_scholarship_filter(*, include_demo: bool = False) -> tuple[Any, ...]:
-    """Return SQLAlchemy filter clauses for published scholarships."""
+    """Return clauses for approved records and open baseline records without versions.
+
+    An open record without any version is still discoverable so the eligibility engine can return
+    ``no_requirements``. A record with only draft/rejected versions is not published.
+    """
+    approved_version = Scholarship.versions.any(
+        ScholarshipVersion.status == VersionStatus.APPROVED.value
+    )
+    no_versions = ~Scholarship.versions.any()
     clauses: list[Any] = [
-        Scholarship.versions.any(ScholarshipVersion.status == VersionStatus.APPROVED.value),
+        or_(approved_version, and_(Scholarship.status == "open", no_versions)),
     ]
     if not include_demo:
         clauses.extend([Scholarship.is_demo.is_(False), Scholarship.status != "demo"])

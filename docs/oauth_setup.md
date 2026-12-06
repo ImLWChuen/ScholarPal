@@ -4,7 +4,7 @@
 
 1. In [Google Cloud Console](https://console.cloud.google.com/apis/credentials), create an **OAuth 2.0 Client ID** (Web application).
 2. Add the exact Authorized Redirect URI:
-   - Local development: `http://localhost:8000/api/v1/auth/oauth/google/callback`
+   - Local development: `http://localhost:9000/api/v1/auth/oauth/google/callback`
    - Production: `https://<your-domain>/api/v1/auth/oauth/google/callback`
 3. Set these server-side environment variables in `.env` (never expose `GOOGLE_CLIENT_SECRET` to the frontend):
    - `GOOGLE_CLIENT_ID`

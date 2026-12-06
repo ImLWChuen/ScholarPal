@@ -174,6 +174,19 @@ export enum VersionStatus {
 // ===========================================================================
 
 /**
+ * Bounded exam record using an explicit exam and subject/grade list.
+ */
+export interface AcademicResults {
+  exam: string;
+  subjects: AcademicSubjectResult[];
+}
+
+export interface AcademicSubjectResult {
+  name: string;
+  grade: any;
+}
+
+/**
  * Immutable audit trail entry associated with a reviewed scholarship version.
  */
 export interface AdminReviewAuditEntry {
@@ -1035,6 +1048,7 @@ export interface ProfileChangeProposalRequest {
 export interface ProfileChangeProposalResponse {
   proposal_id: string;
   status: "pending" | "confirmed" | "cancelled" | "expired";
+  server_now: string;
   expires_at: string;
   changes: ProfileChangeField[];
   impact: EligibilityWhatIfResponse;
@@ -1439,7 +1453,7 @@ export interface SimulationOverrides {
   nationality?: string | null;
   citizenship?: string | null;
   state_of_origin?: string | null;
-  academic_results?: Record<string, any> | null;
+  academic_results?: Record<string, any> | AcademicResults | null;
 }
 
 export interface SourceBase {
@@ -1511,7 +1525,7 @@ export interface StudentProfileBase {
   field_of_study?: string | null;
   intended_field?: string | null;
   /** Grades mapping (e.g. {'BM': 'A+', 'Math': 'A'}) */
-  academic_results?: Record<string, any> | null;
+  academic_results?: Record<string, any> | AcademicResults | null;
   /** Gross monthly household income in MYR. None when unknown. */
   household_income?: number | null;
   /** Cumulative Grade Point Average (0.00 to 4.00 inclusive) */
@@ -1530,7 +1544,7 @@ export interface StudentProfileCreate {
   field_of_study?: string | null;
   intended_field?: string | null;
   /** Grades mapping (e.g. {'BM': 'A+', 'Math': 'A'}) */
-  academic_results?: Record<string, any> | null;
+  academic_results?: Record<string, any> | AcademicResults | null;
   /** Gross monthly household income in MYR. None when unknown. */
   household_income?: number | null;
   /** Cumulative Grade Point Average (0.00 to 4.00 inclusive) */
@@ -1550,7 +1564,7 @@ export interface StudentProfileCreateRequest {
   state_of_origin?: string | null;
   field_of_study?: string | null;
   intended_field?: string | null;
-  academic_results?: Record<string, any> | null;
+  academic_results?: Record<string, any> | AcademicResults | null;
   household_income?: number | null;
   cgpa?: number | null;
 }
@@ -1567,7 +1581,7 @@ export interface StudentProfileRead {
   field_of_study?: string | null;
   intended_field?: string | null;
   /** Grades mapping (e.g. {'BM': 'A+', 'Math': 'A'}) */
-  academic_results?: Record<string, any> | null;
+  academic_results?: Record<string, any> | AcademicResults | null;
   /** Gross monthly household income in MYR. None when unknown. */
   household_income?: number | null;
   /** Cumulative Grade Point Average (0.00 to 4.00 inclusive) */
@@ -1585,7 +1599,7 @@ export interface StudentProfileUpdate {
   state_of_origin?: string | null;
   field_of_study?: string | null;
   intended_field?: string | null;
-  academic_results?: Record<string, any> | null;
+  academic_results?: Record<string, any> | AcademicResults | null;
   household_income?: number | null;
   cgpa?: number | null;
 }
@@ -1673,6 +1687,8 @@ export interface WhatIfDiffBlock {
 
 export interface components {
   schemas: {
+    AcademicResults: AcademicResults;
+    AcademicSubjectResult: AcademicSubjectResult;
     AdminReviewAuditEntry: AdminReviewAuditEntry;
     AdminReviewDecision: AdminReviewDecision;
     AdminReviewDecisionRequest: AdminReviewDecisionRequest;

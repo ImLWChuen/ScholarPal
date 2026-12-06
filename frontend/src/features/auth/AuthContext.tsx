@@ -138,9 +138,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const logout = useCallback(async (): Promise<void> => {
     sessionEpochRef.current += 1;
-    await logoutUser();
-    setUser(null);
-    queryClient.clear();
+    try {
+      await logoutUser();
+    } finally {
+      setUser(null);
+      queryClient.clear();
+    }
   }, [queryClient]);
 
   return (

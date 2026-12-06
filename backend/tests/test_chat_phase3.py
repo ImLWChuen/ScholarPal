@@ -72,6 +72,9 @@ def test_parsers_and_grounding_cover_income_and_cgpa_formats() -> None:
     assert parse_cgpa("3.8/4.0") == Decimal("3.8")
     assert numbers_are_grounded("My CGPA is 3.8/4.0", ["3.8"])
     assert not numbers_are_grounded("My CGPA is 3.8", ["3.9"])
+    assert numbers_are_grounded("My income is RM4,500 per month", ["RM4,500"])
+    assert numbers_are_grounded("Pendapatan saya RM4,500 sebulan", ["RM4,500"])
+    assert numbers_are_grounded("My income is RM4.5k monthly", ["RM4.5k"])
     assert income_has_monthly_period("RM 4500 per month")
     assert not income_is_ambiguous("RM 54000 per year")
     assert not income_has_monthly_period("RM 4500")
@@ -397,6 +400,18 @@ def test_explicitly_ambiguous_income_unknown_asks_before_turning_it_into_null() 
     )
     assert isinstance(annual, ClarificationBlock)
     assert annual.text == text("clarify_income_period")
+    missing_cgpa = orchestrator._parse_changes(
+        "What if my CGPA changes?",
+        [SlotChange(attribute="cgpa", unknown=True)],
+    )
+    assert isinstance(missing_cgpa, ClarificationBlock)
+    assert missing_cgpa.text == text("clarify_change")
+    explicit_unknown = orchestrator._parse_changes(
+        "What if I don't know my CGPA?",
+        [SlotChange(attribute="cgpa", unknown=True)],
+    )
+    assert isinstance(explicit_unknown, SimulationOverrides)
+    assert explicit_unknown.cgpa is None
 
 
 def test_pending_clarifications_resume_mode_and_income_unknown_safely() -> None:

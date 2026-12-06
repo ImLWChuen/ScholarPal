@@ -17,6 +17,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.domain.academic_results import AcademicResults
 from app.domain.common_validators import normalize_and_validate_study_level
 from app.domain.shared_enums import (
     OverallEligibility,
@@ -142,7 +143,7 @@ class SimulationOverrides(BaseModel):
     nationality: str | None = Field(default=None, max_length=100)
     citizenship: str | None = Field(default=None, max_length=100)
     state_of_origin: str | None = Field(default=None, max_length=100)
-    academic_results: dict[str, Any] | None = None
+    academic_results: dict[str, Any] | AcademicResults | None = None
 
     @field_validator("cgpa", mode="before")
     @classmethod
@@ -256,6 +257,7 @@ class ProfileChangeField(BaseModel):
 class ProfileChangeProposalResponse(BaseModel):
     proposal_id: str
     status: Literal["pending", "confirmed", "cancelled", "expired"]
+    server_now: datetime
     expires_at: datetime
     changes: list[ProfileChangeField]
     impact: EligibilityWhatIfResponse

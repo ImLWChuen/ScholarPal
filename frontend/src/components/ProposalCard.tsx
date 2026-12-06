@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React from "react";
 import { AlertTriangle, ArrowRight, CheckCircle2, Clock, RefreshCw, X } from "lucide-react";
 import { Badge, Button, Card } from "./ui";
 import { OverallEligibilityBadge } from "./StatusBadges";
@@ -6,6 +6,7 @@ import type {
   ProfileChangeField,
   ProfileChangeProposalResponse,
 } from "../types/api";
+import { useProposalCountdown } from "../features/profile/useProposalCountdown";
 
 interface ProposalCardProps {
   proposal: ProfileChangeProposalResponse;
@@ -35,17 +36,6 @@ function formatFieldValue(value: unknown, unit?: string | null): string {
   return unit ? `${String(value)} ${unit}` : String(value);
 }
 
-function formatRemainingTime(expiresAtIso: string, nowMs: number): string {
-  const diffMs = Date.parse(expiresAtIso) - nowMs;
-  if (!Number.isFinite(diffMs) || diffMs <= 0) {
-    return "Expired";
-  }
-  const totalSeconds = Math.floor(diffMs / 1000);
-  const mins = Math.floor(totalSeconds / 60);
-  const secs = totalSeconds % 60;
-  return `${mins}:${secs.toString().padStart(2, "0")}`;
-}
-
 export const ProposalCard: React.FC<ProposalCardProps> = ({
   proposal,
   onConfirm,
@@ -55,15 +45,11 @@ export const ProposalCard: React.FC<ProposalCardProps> = ({
   isCancelling = false,
   error = null,
 }) => {
-  const [nowMs, setNowMs] = useState(() => Date.now());
-
-  useEffect(() => {
-    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [proposal.proposal_id]);
-
-  const expiresMs = Date.parse(proposal.expires_at);
-  const timeExpired = Number.isFinite(expiresMs) && nowMs >= expiresMs;
+  const remainingSeconds = useProposalCountdown(proposal.expires_at, proposal.server_now);
+  const timeExpired = remainingSeconds <= 0;
+  const remainingLabel = `${Math.floor(remainingSeconds / 60)}:${String(
+    remainingSeconds % 60,
+  ).padStart(2, "0")}`;
   const serverExpiredOrStale =
     error?.code === "proposal_expired" ||
     error?.code === "profile_changed" ||
@@ -71,7 +57,6 @@ export const ProposalCard: React.FC<ProposalCardProps> = ({
   const isStaleOrExpired = timeExpired || serverExpiredOrStale;
 
   const changedItems = proposal.impact.items.filter((item) => item.changed);
-  const remainingLabel = formatRemainingTime(proposal.expires_at, nowMs);
 
   return (
     <Card

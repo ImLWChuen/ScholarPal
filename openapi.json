@@ -1298,6 +1298,56 @@
         }
       }
     },
+    "/api/v1/scholarships": {
+      "get": {
+        "tags": [
+          "Scholarships"
+        ],
+        "summary": "List Published Scholarships",
+        "description": "List published, non-demo scholarships for the public catalogue.",
+        "operationId": "list_published_scholarships_api_v1_scholarships_get",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ScholarshipRead"
+                  },
+                  "title": "Response List Published Scholarships Api V1 Scholarships Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/eligibility/evaluate": {
       "post": {
         "tags": [
@@ -1380,6 +1430,33 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/eligibility/saved": {
+      "get": {
+        "tags": [
+          "Eligibility"
+        ],
+        "summary": "Evaluate Saved Eligibility",
+        "description": "Evaluate all of the authenticated student's saved scholarships.",
+        "operationId": "evaluate_saved_eligibility_api_v1_eligibility_saved_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EligibilityEvaluationBatch"
                 }
               }
             }
@@ -4247,6 +4324,53 @@
   },
   "components": {
     "schemas": {
+      "AcademicResults": {
+        "properties": {
+          "exam": {
+            "type": "string",
+            "maxLength": 50,
+            "minLength": 1,
+            "title": "Exam"
+          },
+          "subjects": {
+            "items": {
+              "$ref": "#/components/schemas/AcademicSubjectResult"
+            },
+            "type": "array",
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Subjects"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "exam",
+          "subjects"
+        ],
+        "title": "AcademicResults",
+        "description": "Bounded exam record using an explicit exam and subject/grade list."
+      },
+      "AcademicSubjectResult": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "grade": {
+            "title": "Grade"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "grade"
+        ],
+        "title": "AcademicSubjectResult"
+      },
       "AdminReviewAuditEntry": {
         "properties": {
           "id": {
@@ -6492,6 +6616,42 @@
         ],
         "title": "EligibilityCardBlock"
       },
+      "EligibilityEvaluationBatch": {
+        "properties": {
+          "scope": {
+            "type": "string",
+            "enum": [
+              "saved",
+              "all"
+            ],
+            "title": "Scope"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/EligibilityEvaluationResult"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "evaluated_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Evaluated Count"
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated"
+          }
+        },
+        "type": "object",
+        "required": [
+          "scope",
+          "items",
+          "evaluated_count",
+          "truncated"
+        ],
+        "title": "EligibilityEvaluationBatch"
+      },
       "EligibilityEvaluationRequest": {
         "properties": {
           "scholarship_id": {
@@ -7787,6 +7947,11 @@
             ],
             "title": "Status"
           },
+          "server_now": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Server Now"
+          },
           "expires_at": {
             "type": "string",
             "format": "date-time",
@@ -7807,6 +7972,7 @@
         "required": [
           "proposal_id",
           "status",
+          "server_now",
           "expires_at",
           "changes",
           "impact"
@@ -8570,6 +8736,112 @@
           "failed"
         ]
       },
+      "ScholarshipRead": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Title"
+          },
+          "provider": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Provider"
+          },
+          "programme_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Programme Key"
+          },
+          "official_portal_url": {
+            "type": "string",
+            "title": "Official Portal Url"
+          },
+          "deadline": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deadline"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ScholarshipStatus",
+            "default": "open"
+          },
+          "freshness": {
+            "$ref": "#/components/schemas/FreshnessStatus",
+            "default": "fresh"
+          },
+          "last_verified_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Verified At"
+          },
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "source_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Id"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "title",
+          "provider",
+          "official_portal_url",
+          "id",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "ScholarshipRead"
+      },
+      "ScholarshipStatus": {
+        "type": "string",
+        "title": "ScholarshipStatus",
+        "description": "Current portal availability status for a scholarship.",
+        "enum": [
+          "open",
+          "closed",
+          "upcoming"
+        ]
+      },
       "SimulationOverrides": {
         "properties": {
           "cgpa": {
@@ -8685,6 +8957,9 @@
                 "type": "object"
               },
               {
+                "$ref": "#/components/schemas/AcademicResults"
+              },
+              {
                 "type": "null"
               }
             ],
@@ -8791,6 +9066,9 @@
               {
                 "additionalProperties": true,
                 "type": "object"
+              },
+              {
+                "$ref": "#/components/schemas/AcademicResults"
               },
               {
                 "type": "null"
@@ -8923,6 +9201,9 @@
               {
                 "additionalProperties": true,
                 "type": "object"
+              },
+              {
+                "$ref": "#/components/schemas/AcademicResults"
               },
               {
                 "type": "null"
@@ -9262,16 +9543,6 @@
           "Postgraduate"
         ]
       },
-      "ScholarshipStatus": {
-        "type": "string",
-        "title": "ScholarshipStatus",
-        "description": "Current portal availability status for a scholarship.",
-        "enum": [
-          "open",
-          "closed",
-          "upcoming"
-        ]
-      },
       "ReviewStatus": {
         "type": "string",
         "title": "ReviewStatus",
@@ -9580,6 +9851,9 @@
                 "type": "object"
               },
               {
+                "$ref": "#/components/schemas/AcademicResults"
+              },
+              {
                 "type": "null"
               }
             ],
@@ -9725,6 +9999,9 @@
               {
                 "additionalProperties": true,
                 "type": "object"
+              },
+              {
+                "$ref": "#/components/schemas/AcademicResults"
               },
               {
                 "type": "null"
@@ -9873,6 +10150,9 @@
               {
                 "additionalProperties": true,
                 "type": "object"
+              },
+              {
+                "$ref": "#/components/schemas/AcademicResults"
               },
               {
                 "type": "null"
@@ -10656,106 +10936,6 @@
         "title": "ScholarshipUpdate",
         "type": "object"
       },
-      "ScholarshipRead": {
-        "properties": {
-          "title": {
-            "minLength": 1,
-            "title": "Title",
-            "type": "string"
-          },
-          "provider": {
-            "minLength": 1,
-            "title": "Provider",
-            "type": "string"
-          },
-          "programme_key": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Programme Key"
-          },
-          "official_portal_url": {
-            "title": "Official Portal Url",
-            "type": "string"
-          },
-          "deadline": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Deadline"
-          },
-          "status": {
-            "$ref": "#/components/schemas/ScholarshipStatus",
-            "default": "open"
-          },
-          "freshness": {
-            "$ref": "#/components/schemas/FreshnessStatus",
-            "default": "fresh"
-          },
-          "last_verified_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Last Verified At"
-          },
-          "id": {
-            "title": "Id",
-            "type": "string"
-          },
-          "source_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Source Id"
-          },
-          "created_at": {
-            "format": "date-time",
-            "title": "Created At",
-            "type": "string"
-          },
-          "updated_at": {
-            "format": "date-time",
-            "title": "Updated At",
-            "type": "string"
-          }
-        },
-        "required": [
-          "title",
-          "provider",
-          "official_portal_url",
-          "id",
-          "created_at",
-          "updated_at"
-        ],
-        "title": "ScholarshipRead",
-        "type": "object"
-      },
       "ScholarshipFilter": {
         "properties": {
           "query": {
@@ -11449,42 +11629,6 @@
           }
         },
         "title": "RequirementUpdate",
-        "type": "object"
-      },
-      "EligibilityEvaluationBatch": {
-        "properties": {
-          "scope": {
-            "enum": [
-              "saved",
-              "all"
-            ],
-            "title": "Scope",
-            "type": "string"
-          },
-          "items": {
-            "items": {
-              "$ref": "#/components/schemas/EligibilityEvaluationResult"
-            },
-            "title": "Items",
-            "type": "array"
-          },
-          "evaluated_count": {
-            "minimum": 0,
-            "title": "Evaluated Count",
-            "type": "integer"
-          },
-          "truncated": {
-            "title": "Truncated",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "scope",
-          "items",
-          "evaluated_count",
-          "truncated"
-        ],
-        "title": "EligibilityEvaluationBatch",
         "type": "object"
       },
       "EligibilityRuleBase": {

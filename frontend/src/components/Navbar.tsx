@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate, useSearchParams } from "react-router-do
 import {
   Bell,
   Calendar,
+  CheckCircle2,
   ChevronDown,
   KanbanSquare,
   LayoutDashboard,
@@ -30,6 +31,7 @@ interface NavItem {
 const STUDENT_NAV_ITEMS: NavItem[] = [
   { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
   { to: "/profile", label: "Profile", icon: User },
+  { to: "/eligibility", label: "Eligibility", icon: CheckCircle2 },
   { to: "/scholarships", label: "Scholarships", icon: Search },
   { to: "/applications", label: "Applications", icon: KanbanSquare },
   { to: "/interviews", label: "Interviews", icon: Calendar },

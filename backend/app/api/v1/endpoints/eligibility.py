@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_db, require_student
 from app.domain.eligibility_impact.registry import ProfileView
 from app.domain.eligibility_impact.schemas import (
+    EligibilityEvaluationBatch,
     EligibilityEvaluationRequest,
     EligibilityEvaluationResult,
     EligibilityWhatIfRequest,
@@ -13,6 +14,7 @@ from app.domain.eligibility_impact.schemas import (
 )
 from app.domain.profile_preparation.models import User
 from app.services.eligibility_service import (
+    evaluate_many,
     evaluate_scholarship,
     get_profile_view,
     what_if,
@@ -75,3 +77,21 @@ async def evaluate_what_if(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=str(exc),
         ) from exc
+
+
+@router.get("/saved", response_model=EligibilityEvaluationBatch)
+async def evaluate_saved_eligibility(
+    current_user: User = Depends(require_student),
+    db: AsyncSession = Depends(get_db),
+) -> EligibilityEvaluationBatch:
+    """Evaluate all of the authenticated student's saved scholarships."""
+
+    profile = await _require_profile(db, current_user.id)
+    return await evaluate_many(
+        db,
+        current_user.id,
+        profile,
+        "saved",
+        now=None,
+        include_demo=False,
+    )

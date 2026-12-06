@@ -12,6 +12,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.domain.academic_results import AcademicResults
 from app.domain.common_validators import (
     normalize_and_validate_study_level,
     validate_academic_results_dict,
@@ -80,7 +81,7 @@ class StudentProfileBase(BaseModel):
     state_of_origin: str | None = Field(default=None, max_length=100)
     field_of_study: str | None = Field(default=None, max_length=200)
     intended_field: str | None = Field(default=None, max_length=200)
-    academic_results: dict[str, Any] | None = Field(
+    academic_results: dict[str, Any] | AcademicResults | None = Field(
         default=None,
         description="Grades mapping (e.g. {'BM': 'A+', 'Math': 'A'})",
     )
@@ -132,7 +133,7 @@ class StudentProfileCreateRequest(BaseModel):
     state_of_origin: str | None = None
     field_of_study: str | None = None
     intended_field: str | None = None
-    academic_results: dict[str, Any] | None = None
+    academic_results: dict[str, Any] | AcademicResults | None = None
     household_income: float | None = Field(default=None, ge=0.0)
     cgpa: float | None = Field(default=None, ge=0.0, le=4.0)
 
@@ -165,7 +166,7 @@ class StudentProfileUpdate(BaseModel):
     state_of_origin: str | None = None
     field_of_study: str | None = None
     intended_field: str | None = None
-    academic_results: dict[str, Any] | None = None
+    academic_results: dict[str, Any] | AcademicResults | None = None
     household_income: float | None = Field(default=None, ge=0.0)
     cgpa: float | None = Field(default=None, ge=0.0, le=4.0)
 

@@ -155,6 +155,7 @@ async def create_proposal(
         return ProfileChangeProposalResponse(
             proposal_id=proposal.id,
             status="pending",
+            server_now=at,
             expires_at=proposal.expires_at,
             changes=fields,
             impact=impact,
