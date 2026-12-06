@@ -34,10 +34,10 @@ export interface AcademicQualificationItem {
 
 export interface LeadershipHighlightItem {
   id: string;
-  category: string;
-  roleTitle: string;
+  title: string;
   organization: string;
   period: string;
+  formattedDetails: string;
 }
 
 export const LEADERSHIP_QUICK_PRESETS: { label: string; category: string; roleTitle: string }[] = [
@@ -131,12 +131,21 @@ export function loadSupplementaryProfile(userId?: string | null): SupplementaryP
     const raw = window.localStorage.getItem(storageKey(userId));
     if (!raw) return { ...DEFAULT_SUPPLEMENTARY_PROFILE };
     const parsed = JSON.parse(raw) as Partial<SupplementaryProfileData>;
+    const rawLead = Array.isArray(parsed.leadershipItems) ? parsed.leadershipItems : [];
+    const normalizedLead: LeadershipHighlightItem[] = rawLead.map((item: unknown) => {
+      const rec = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
+      return {
+        id: String(rec.id || `lead-${Date.now()}`),
+        title: String(rec.title ?? rec.roleTitle ?? ""),
+        organization: String(rec.organization ?? ""),
+        period: String(rec.period ?? ""),
+        formattedDetails: String(rec.formattedDetails ?? rec.category ?? ""),
+      };
+    });
     return {
       ...DEFAULT_SUPPLEMENTARY_PROFILE,
       ...parsed,
-      leadershipItems: Array.isArray(parsed.leadershipItems)
-        ? parsed.leadershipItems
-        : [],
+      leadershipItems: normalizedLead,
       academicQualifications: Array.isArray(parsed.academicQualifications)
         ? parsed.academicQualifications
         : [],

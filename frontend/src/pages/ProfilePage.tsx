@@ -36,7 +36,6 @@ import type {
 } from "../types/api";
 import {
   AcademicQualificationItem,
-  LEADERSHIP_QUICK_PRESETS,
   LeadershipHighlightItem,
   loadSupplementaryProfile,
   QUALIFICATION_LEVELS,
@@ -115,6 +114,74 @@ const QUALIFICATION_STATUS_OPTIONS: QualificationStatus[] = [
   "Completed",
   "Planned",
 ];
+
+const NATIONALITY_OPTIONS = [
+  "",
+  "Malaysian",
+  "Singaporean",
+  "Indonesian",
+  "Bruneian",
+  "Chinese",
+  "Indian",
+  "Bangladeshi",
+  "Pakistani",
+  "British",
+  "Australian",
+  "American",
+  "Other",
+];
+
+const CITIZENSHIP_OPTIONS = [
+  "",
+  "Malaysian Citizen",
+  "Malaysian Permanent Resident",
+  "International Student",
+  "Singaporean Citizen",
+  "Other",
+];
+
+function withCurrentOption(options: string[], current: string): string[] {
+  const trimmed = current.trim();
+  if (!trimmed || options.includes(trimmed)) return options;
+  return [...options, trimmed];
+}
+
+function renderFormattedInline(line: string): React.ReactNode[] {
+  const tokens = line.split(/(\*\*[^*]+\*\*|\*[^*]+\*|_[^_]+_)/g);
+  return tokens.map((tok, i) => {
+    if (tok.startsWith("**") && tok.endsWith("**") && tok.length > 4) {
+      return <strong key={i}>{tok.slice(2, -2)}</strong>;
+    }
+    if (tok.startsWith("*") && tok.endsWith("*") && tok.length > 2) {
+      return <em key={i}>{tok.slice(1, -1)}</em>;
+    }
+    if (tok.startsWith("_") && tok.endsWith("_") && tok.length > 2) {
+      return <u key={i}>{tok.slice(1, -1)}</u>;
+    }
+    return <React.Fragment key={i}>{tok}</React.Fragment>;
+  });
+}
+
+function renderFormattedText(raw: string): React.ReactNode {
+  const lines = raw
+    .split("\n")
+    .map((l) => l.trimEnd())
+    .filter((l) => l.trim() !== "");
+  if (lines.length === 0) return null;
+  return (
+    <div className="lg-formatted-text">
+      {lines.map((line, idx) => {
+        const isBullet = line.trimStart().startsWith("• ") || line.trimStart().startsWith("- ");
+        const cleanLine = isBullet ? line.trimStart().slice(2) : line;
+        return (
+          <div key={idx} className={isBullet ? "lg-formatted-bullet" : undefined}>
+            {renderFormattedInline(cleanLine)}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
 
 interface ProfileDraft {
   firstName: string;
@@ -290,7 +357,6 @@ export const ProfilePage: React.FC = () => {
     buildDraftFromProfile(null, effectiveFullName, effectiveEmail)
   );
 
-  const [selectedLeadershipPreset, setSelectedLeadershipPreset] = useState("");
   const [selectedQualificationLevel, setSelectedQualificationLevel] =
     useState<QualificationLevel>("Degree");
 
@@ -375,23 +441,49 @@ export const ProfilePage: React.FC = () => {
     setIsEditing(false);
   };
 
-  const handleAddLeadershipFromPreset = (presetLabel: string) => {
-    setSelectedLeadershipPreset(presetLabel);
-    if (!presetLabel) return;
-    const preset = LEADERSHIP_QUICK_PRESETS.find((p) => p.label === presetLabel);
-    if (!preset) return;
+  const handleAddLeadershipHighlight = () => {
     const item: LeadershipHighlightItem = {
       id: `lead-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      category: preset.category,
-      roleTitle: preset.roleTitle,
+      title: "",
       organization: "",
       period: "",
+      formattedDetails: "",
     };
     setExtrasDraft((prev) => ({
       ...prev,
       leadershipItems: [...prev.leadershipItems, item],
     }));
-    setSelectedLeadershipPreset("");
+  };
+
+  const handleApplyTextFormat = (
+    id: string,
+    formatType: "bold" | "italic" | "underline" | "bullet"
+  ) => {
+    const textarea = document.getElementById(`lead-details-${id}`) as HTMLTextAreaElement | null;
+    const currentItem = extrasDraft.leadershipItems.find((i) => i.id === id);
+    if (!currentItem) return;
+
+    const text = currentItem.formattedDetails || "";
+    const start = textarea ? textarea.selectionStart : text.length;
+    const end = textarea ? textarea.selectionEnd : text.length;
+    const selected = text.slice(start, end);
+
+    let nextText = text;
+    if (formatType === "bold") {
+      const inner = selected || "bold text";
+      nextText = `${text.slice(0, start)}**${inner}**${text.slice(end)}`;
+    } else if (formatType === "italic") {
+      const inner = selected || "italic text";
+      nextText = `${text.slice(0, start)}*${inner}*${text.slice(end)}`;
+    } else if (formatType === "underline") {
+      const inner = selected || "underlined text";
+      nextText = `${text.slice(0, start)}_${inner}_${text.slice(end)}`;
+    } else if (formatType === "bullet") {
+      const prefix = start > 0 && text[start - 1] !== "\n" ? "\n• " : "• ";
+      nextText = `${text.slice(0, start)}${prefix}${selected}${text.slice(end)}`;
+    }
+
+    handleUpdateLeadershipItem(id, "formattedDetails", nextText);
   };
 
   const handleUpdateLeadershipItem = (
@@ -948,15 +1040,20 @@ export const ProfilePage: React.FC = () => {
                 Nationality
               </label>
               {showEditMode ? (
-                <input
+                <select
                   id="sp-nationality"
-                  className="lg-about-input"
+                  className="lg-about-select"
                   value={draft.nationality}
                   onChange={(e) =>
                     setDraft((p) => ({ ...p, nationality: e.target.value }))
                   }
-                  placeholder="e.g. Malaysian"
-                />
+                >
+                  {withCurrentOption(NATIONALITY_OPTIONS, draft.nationality).map((opt) => (
+                    <option key={opt || "empty"} value={opt}>
+                      {opt || "Select nationality..."}
+                    </option>
+                  ))}
+                </select>
               ) : (
                 <span className={`lg-about-value ${!profile?.nationality ? "is-muted" : ""}`}>
                   {profile?.nationality || "Not set"}
@@ -969,15 +1066,20 @@ export const ProfilePage: React.FC = () => {
                 Citizenship
               </label>
               {showEditMode ? (
-                <input
+                <select
                   id="sp-citizenship"
-                  className="lg-about-input"
+                  className="lg-about-select"
                   value={draft.citizenship}
                   onChange={(e) =>
                     setDraft((p) => ({ ...p, citizenship: e.target.value }))
                   }
-                  placeholder="e.g. Malaysian Citizen"
-                />
+                >
+                  {withCurrentOption(CITIZENSHIP_OPTIONS, draft.citizenship).map((opt) => (
+                    <option key={opt || "empty"} value={opt}>
+                      {opt || "Select citizenship..."}
+                    </option>
+                  ))}
+                </select>
               ) : (
                 <span className={`lg-about-value ${!profile?.citizenship ? "is-muted" : ""}`}>
                   {profile?.citizenship || profile?.nationality || "Not set"}
@@ -1408,108 +1510,170 @@ export const ProfilePage: React.FC = () => {
         </section>
       </div>
 
-      {/* SEPARATE CARD 3: Co-Curricular & Leadership Highlights (LinkedIn-style Quick Select) */}
+      {/* SEPARATE CARD 3: Co-Curricular & Leadership Highlights (Text fields + Simple Formatting) */}
       <section className="lg-about-card" aria-label="Co-curricular and leadership highlights">
         <div className="lg-section-card-header">
-          <div>
-            <h2 className="lg-about-card-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <Award size={18} aria-hidden="true" />
-              <span>Co-Curricular &amp; Leadership Highlights</span>
-            </h2>
-            <p className="lg-about-card-sub">
-              Quick-select activities, honors, and leadership roles like LinkedIn
-            </p>
-          </div>
+          <h2 className="lg-about-card-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <Award size={18} aria-hidden="true" />
+            <span>Co-Curricular &amp; Leadership Highlights</span>
+          </h2>
 
           {showEditMode && (
-            <div className="lg-quick-add-row">
-              <select
-                aria-label="Quick select leadership or co-curricular highlight"
-                className="lg-about-select"
-                style={{ width: "auto", minWidth: 270 }}
-                value={selectedLeadershipPreset}
-                onChange={(e) => handleAddLeadershipFromPreset(e.target.value)}
-              >
-                <option value="">+ Quick select highlight...</option>
-                {LEADERSHIP_QUICK_PRESETS.map((preset) => (
-                  <option key={preset.label} value={preset.label}>
-                    {preset.label}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <button
+              type="button"
+              className="lg-btn-primary-gold"
+              style={{ height: 38, minWidth: 132, borderRadius: 999, padding: "0 1rem" }}
+              onClick={handleAddLeadershipHighlight}
+            >
+              <Plus size={15} aria-hidden="true" />
+              <span>Add Highlight</span>
+            </button>
           )}
         </div>
 
         {activeLeadership.length === 0 ? (
           <p className="lg-about-value is-muted">
             {showEditMode
-              ? "Use the quick-select dropdown above to add leadership roles, awards, or co-curricular activities."
+              ? "Click Add Highlight to record your leadership roles, competitions, or co-curricular achievements."
               : "No co-curricular or leadership highlights added yet."}
           </p>
         ) : (
           <div className="lg-leadership-list">
             {activeLeadership.map((item) => (
               <div key={item.id} className="lg-leadership-item">
-                <div className="lg-leadership-item-top">
-                  <span className="lg-category-pill">{item.category}</span>
-                  {showEditMode && (
-                    <button
-                      type="button"
-                      className="lg-grade-remove-btn"
-                      onClick={() => handleRemoveLeadershipItem(item.id)}
-                      aria-label={`Remove ${item.roleTitle}`}
-                    >
-                      <Trash2 size={14} aria-hidden="true" />
-                    </button>
-                  )}
-                </div>
-
                 {showEditMode ? (
-                  <div className="lg-about-fields-grid" style={{ gap: "0.65rem" }}>
-                    <div className="lg-about-field is-full">
-                      <label className="lg-about-label">Role / Award Title</label>
-                      <input
-                        className="lg-about-input"
-                        value={item.roleTitle}
-                        onChange={(e) =>
-                          handleUpdateLeadershipItem(item.id, "roleTitle", e.target.value)
-                        }
-                        placeholder="e.g. Computer Science Society President"
-                      />
+                  <>
+                    <div className="lg-leadership-item-top">
+                      <span className="lg-about-label">Highlight Entry</span>
+                      <button
+                        type="button"
+                        className="lg-grade-remove-btn"
+                        onClick={() => handleRemoveLeadershipItem(item.id)}
+                        aria-label="Remove highlight"
+                      >
+                        <Trash2 size={14} aria-hidden="true" />
+                      </button>
                     </div>
-                    <div className="lg-about-field">
-                      <label className="lg-about-label">Organization / Event</label>
-                      <input
-                        className="lg-about-input"
-                        value={item.organization}
-                        onChange={(e) =>
-                          handleUpdateLeadershipItem(item.id, "organization", e.target.value)
-                        }
-                        placeholder="e.g. USM / IEEE"
-                      />
+
+                    <div className="lg-about-fields-grid" style={{ gap: "0.65rem" }}>
+                      <div className="lg-about-field is-full">
+                        <label className="lg-about-label">Role / Activity Title</label>
+                        <input
+                          className="lg-about-input"
+                          value={item.title}
+                          onChange={(e) =>
+                            handleUpdateLeadershipItem(item.id, "title", e.target.value)
+                          }
+                          placeholder="e.g. Computer Science Society President"
+                        />
+                      </div>
+                      <div className="lg-about-field">
+                        <label className="lg-about-label">Organization / Event</label>
+                        <input
+                          className="lg-about-input"
+                          value={item.organization}
+                          onChange={(e) =>
+                            handleUpdateLeadershipItem(item.id, "organization", e.target.value)
+                          }
+                          placeholder="e.g. USM / IEEE"
+                        />
+                      </div>
+                      <div className="lg-about-field">
+                        <label className="lg-about-label">Year / Period</label>
+                        <input
+                          className="lg-about-input"
+                          value={item.period}
+                          onChange={(e) =>
+                            handleUpdateLeadershipItem(item.id, "period", e.target.value)
+                          }
+                          placeholder="e.g. 2024 – 2025"
+                        />
+                      </div>
+                      <div className="lg-about-field is-full">
+                        <div
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 8,
+                            flexWrap: "wrap",
+                            marginBottom: 4,
+                          }}
+                        >
+                          <label
+                            className="lg-about-label"
+                            htmlFor={`lead-details-${item.id}`}
+                          >
+                            Details &amp; Achievements
+                          </label>
+                          <div className="lg-format-toolbar" role="toolbar" aria-label="Text formatting">
+                            <button
+                              type="button"
+                              className="lg-format-btn"
+                              onClick={() => handleApplyTextFormat(item.id, "bold")}
+                              title="Bold"
+                              aria-label="Bold"
+                            >
+                              B
+                            </button>
+                            <button
+                              type="button"
+                              className="lg-format-btn"
+                              style={{ fontStyle: "italic" }}
+                              onClick={() => handleApplyTextFormat(item.id, "italic")}
+                              title="Italic"
+                              aria-label="Italic"
+                            >
+                              I
+                            </button>
+                            <button
+                              type="button"
+                              className="lg-format-btn"
+                              style={{ textDecoration: "underline" }}
+                              onClick={() => handleApplyTextFormat(item.id, "underline")}
+                              title="Underline"
+                              aria-label="Underline"
+                            >
+                              U
+                            </button>
+                            <button
+                              type="button"
+                              className="lg-format-btn"
+                              onClick={() => handleApplyTextFormat(item.id, "bullet")}
+                              title="Bullet point"
+                              aria-label="Bullet list"
+                            >
+                              • List
+                            </button>
+                          </div>
+                        </div>
+                        <textarea
+                          id={`lead-details-${item.id}`}
+                          className="lg-rich-textarea"
+                          value={item.formattedDetails}
+                          onChange={(e) =>
+                            handleUpdateLeadershipItem(
+                              item.id,
+                              "formattedDetails",
+                              e.target.value
+                            )
+                          }
+                          placeholder="Describe your contributions or achievements..."
+                        />
+                      </div>
                     </div>
-                    <div className="lg-about-field">
-                      <label className="lg-about-label">Year / Period</label>
-                      <input
-                        className="lg-about-input"
-                        value={item.period}
-                        onChange={(e) =>
-                          handleUpdateLeadershipItem(item.id, "period", e.target.value)
-                        }
-                        placeholder="e.g. 2024 – 2025"
-                      />
-                    </div>
-                  </div>
+                  </>
                 ) : (
-                  <div>
-                    <p className="lg-about-label" style={{ fontSize: "0.9rem" }}>
-                      {item.roleTitle}
+                  <div style={{ display: "flex", flexDirection: "column", gap: "0.3rem" }}>
+                    <p className="lg-about-label" style={{ fontSize: "0.92rem" }}>
+                      {item.title || "Leadership Highlight"}
                     </p>
-                    <p className="lg-about-value">
-                      {[item.organization, item.period].filter(Boolean).join(" · ") ||
-                        "Details not specified"}
-                    </p>
+                    {(item.organization || item.period) && (
+                      <p className="lg-about-value is-muted" style={{ fontSize: "0.8rem" }}>
+                        {[item.organization, item.period].filter(Boolean).join(" · ")}
+                      </p>
+                    )}
+                    {item.formattedDetails && renderFormattedText(item.formattedDetails)}
                   </div>
                 )}
               </div>
@@ -1518,18 +1682,13 @@ export const ProfilePage: React.FC = () => {
         )}
       </section>
 
-      {/* SEPARATE CARD 4: Academic Qualifications (High School, Foundation, Diploma, Degree, Master, PhD) */}
-      <section className="lg-about-card" aria-label="Academic qualifications">
+      {/* SEPARATE CARD 4: Academic Qualifications & Exam Results (Combined, No Subtitle) */}
+      <section className="lg-about-card" aria-label="Academic qualifications and exam results">
         <div className="lg-section-card-header">
-          <div>
-            <h2 className="lg-about-card-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <GraduationCap size={19} aria-hidden="true" />
-              <span>Academic Qualifications</span>
-            </h2>
-            <p className="lg-about-card-sub">
-              Add High School, Foundation, Diploma, Degree, Master, or PhD in separate sections
-            </p>
-          </div>
+          <h2 className="lg-about-card-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <GraduationCap size={19} aria-hidden="true" />
+            <span>Academic Qualifications &amp; Exam Results</span>
+          </h2>
 
           {showEditMode && (
             <div className="lg-quick-add-row">
