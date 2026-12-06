@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
+from pathlib import Path
 from unittest.mock import patch
 
 import httpx
@@ -15,6 +16,7 @@ from app.clients.llm.client import LLMClient, LLMConfigurationError, LLMExtracti
 from app.domain.eligibility_impact.models import Requirement
 from app.domain.extraction_review.models import ExtractionReview, RequiredDocument
 from app.domain.extraction_review.schemas import (
+    EvidenceVerificationHandoff,
     ExtractedRequirement,
     StructuredScholarshipExtraction,
 )
@@ -609,3 +611,100 @@ async def test_pr22_extraction_cycle_conflict_canonical_key_and_releases_read_tx
         assert res_closed.status == "needs_clarification"
         assert res_closed.version is None
         assert res_closed.clarification is not None
+
+
+@pytest.mark.asyncio
+async def test_module3_evidence_handoff_positive_negative_and_missing_excerpt(async_db):
+    fixture_rel = "crawler/tests/fixtures/yayasan_khazanah_global_cleaned.txt"
+    fixture_path = Path(__file__).resolve().parents[2] / fixture_rel
+    snapshot_text = fixture_path.read_text(encoding="utf-8")
+
+    excerpt = (
+        "Not exceeding 21 years of age as at the enrolment date "
+        "for the Bachelor’s Degree Programme."
+    )
+    assert excerpt in snapshot_text
+
+    # 1. Positive candidate (age_max <= 21) validates cleanly and pairs with offline fixture ref
+    positive_req = ExtractedRequirement.model_validate(
+        {
+            "type": "age_max",
+            "operator": "lte",
+            "value": 21,
+            "is_mandatory": True,
+            "is_subjective": False,
+            "source_excerpt": excerpt,
+        }
+    )
+    offline_handoff = EvidenceVerificationHandoff(
+        fixture_path=fixture_rel,
+        programme_scope="Khazanah Global Scholarship Programme — Undergraduate (Bachelor's Degree)",
+        contextual_claim="Undergraduate applicants must be at most 21 years of age at enrolment.",
+        qualifiers_in_excerpt_only=["as at the enrolment date", "Bachelor's Degree Programme"],
+        requirement=positive_req,
+    )
+    assert offline_handoff.retrieval_id is None
+    assert offline_handoff.scholarship_version_id is None
+    assert offline_handoff.requirement_id is None
+    assert offline_handoff.requirement.value == 21
+
+    # 2. Negative control (age_max <= 18) with the same verbatim excerpt also passes schema check
+    negative_req = ExtractedRequirement.model_validate(
+        {
+            "type": "age_max",
+            "operator": "lte",
+            "value": 18,
+            "is_mandatory": True,
+            "is_subjective": False,
+            "source_excerpt": excerpt,
+        }
+    )
+    assert negative_req.value == 18
+    assert negative_req.source_excerpt == excerpt
+
+    # 3. Missing, blank, and placeholder source excerpts normalize consistently to None
+    for missing_excerpt in (None, "", "   ", "N/A", "unknown"):
+        req_missing = ExtractedRequirement.model_validate(
+            {
+                "type": "age_max",
+                "operator": "lte",
+                "value": 21,
+                "source_excerpt": missing_excerpt,
+            }
+        )
+        assert req_missing.source_excerpt is None
+
+    # 4. Persisted handoff exposes retrieval_id, scholarship_version_id, and requirement_id
+    ret = await _seed_source_and_retrieval(
+        async_db,
+        retrieval_suffix="handoff",
+        snapshot=f"# Khazanah Global Scholarship Programme\n\n2027 intake.\n{excerpt}",
+    )
+
+    class _StaticHandoffLLM(LLMClient):
+        def __init__(self) -> None:
+            super().__init__(api_key="test-key")
+
+        async def extract_structured(self, raw_html_or_text: str, response_schema):
+            return response_schema.model_validate(
+                {
+                    "title": "Khazanah Global Scholarship Programme",
+                    "provider": "Yayasan Khazanah",
+                    "application_cycle": "2027",
+                    "requirements": [positive_req.model_dump(mode="json")],
+                }
+            )
+
+    async with async_db() as db:
+        result = await extraction_review_service.extract_from_retrieval(
+            db, ret.id, llm_client=_StaticHandoffLLM()
+        )
+        handoffs = extraction_review_service.build_evidence_handoffs(
+            result,
+            programme_scope="Khazanah Global Scholarship Programme — Undergraduate",
+        )
+        assert len(handoffs) == 1
+        assert handoffs[0].retrieval_id == ret.id
+        assert handoffs[0].scholarship_version_id == result.version.id
+        assert handoffs[0].requirement_id == result.requirements[0].id
+        assert handoffs[0].requirement.source_excerpt == excerpt
