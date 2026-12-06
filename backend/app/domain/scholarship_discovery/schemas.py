@@ -86,6 +86,19 @@ class RetrievalRead(RetrievalBase):
     retrieved_at: datetime
 
 
+class RetrievalSourceSummary(BaseModel):
+    """Per-source aggregated retrieval counts for administrator history grouping."""
+
+    source_id: str
+    source_name: str
+    base_url: str
+    is_active: bool
+    total_retrievals: int = 0
+    success_count: int = 0
+    failed_count: int = 0
+    latest_retrieved_at: datetime | None = None
+
+
 class RetrievalProcessingClaimBase(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

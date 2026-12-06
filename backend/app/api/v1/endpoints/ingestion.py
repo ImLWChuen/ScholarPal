@@ -10,6 +10,7 @@ from app.domain.profile_preparation.models import User
 from app.domain.scholarship_discovery.schemas import (
     RetrievalIngestRequest,
     RetrievalRead,
+    RetrievalSourceSummary,
     RetrievalStatus,
 )
 from app.services.ingestion import (
@@ -45,6 +46,15 @@ async def record_retrieval(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=str(exc),
         ) from exc
+
+
+@router.get("/sources", response_model=list[RetrievalSourceSummary])
+async def list_retrieval_sources(
+    _admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """List scholarship sources with aggregated retrieval counts (administrator only)."""
+    return await ingestion_service.list_retrieval_source_summaries(db)
 
 
 @router.get("/retrievals", response_model=list[RetrievalRead])
