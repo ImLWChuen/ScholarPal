@@ -8,11 +8,13 @@ import {
   updateApplication,
 } from "../../api/applications";
 import type { ApplicationCreateRequest, ApplicationUpdate } from "../../types/api";
+import { notificationKeys, reminderKeys } from "../notifications/hooks";
 
 export const applicationKeys = {
   all: ["applications"] as const,
   list: () => [...applicationKeys.all, "list"] as const,
   detail: (id: string) => [...applicationKeys.all, "detail", id] as const,
+  checklist: (id: string) => [...applicationKeys.all, id, "checklist"] as const,
   readiness: (id: string) => [...applicationKeys.all, id, "readiness"] as const,
 };
 
@@ -38,6 +40,8 @@ export function useCreateApplication() {
     mutationFn: (payload: ApplicationCreateRequest) => createApplication(payload),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: applicationKeys.list() });
+      queryClient.invalidateQueries({ queryKey: notificationKeys.all });
+      queryClient.invalidateQueries({ queryKey: reminderKeys.all });
     },
   });
 }
@@ -50,6 +54,8 @@ export function useUpdateApplication() {
     onSuccess: (updated) => {
       queryClient.invalidateQueries({ queryKey: applicationKeys.list() });
       queryClient.setQueryData(applicationKeys.detail(updated.id), updated);
+      queryClient.invalidateQueries({ queryKey: notificationKeys.all });
+      queryClient.invalidateQueries({ queryKey: reminderKeys.all });
     },
   });
 }
@@ -60,6 +66,8 @@ export function useDeleteApplication() {
     mutationFn: (id: string) => deleteApplication(id),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: applicationKeys.list() });
+      queryClient.invalidateQueries({ queryKey: notificationKeys.all });
+      queryClient.invalidateQueries({ queryKey: reminderKeys.all });
     },
   });
 }

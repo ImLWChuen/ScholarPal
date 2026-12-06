@@ -184,7 +184,7 @@ export const LoginPage: React.FC = () => {
             />
           </div>
           <div className="signin-mobile-brand-bar">
-            <p className="signin-brand-wordmark">ScholarPal</p>
+            <img src="/logo-long.svg" alt="ScholarPal" className="signin-brand-logo" />
           </div>
         </header>
 

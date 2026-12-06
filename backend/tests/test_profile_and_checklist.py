@@ -486,7 +486,8 @@ async def test_checklist_optional_docs_integrity_and_version_revision(
     assert resp_app.status_code == 201
     app_id = resp_app.json()["id"]
 
-    chk = (await async_client.get(f"/api/v1/applications/{app_id}/checklist", headers=headers_a)).json()
+    chk_resp = await async_client.get(f"/api/v1/applications/{app_id}/checklist", headers=headers_a)
+    chk = chk_resp.json()
     assert len(chk["items"]) == 2
     opt_item = next(i for i in chk["items"] if i["required_document_id"] == "doc-rev-opt-1")
     req_item = next(i for i in chk["items"] if i["required_document_id"] == "doc-rev-req-1")
@@ -569,7 +570,10 @@ async def test_checklist_optional_docs_integrity_and_version_revision(
     ).json()
     assert len(synced["missing_documents"]) == 0
     assert len(synced["items"]) == 3
-    assert any(i["required_document_id"] == "doc-rev-req-v2" and i["is_ready"] is False for i in synced["items"])
+    assert any(
+        i["required_document_id"] == "doc-rev-req-v2" and i["is_ready"] is False
+        for i in synced["items"]
+    )
     assert any(i["id"] == req_item["id"] and i["is_ready"] is True for i in synced["items"])
 
 
@@ -581,6 +585,14 @@ async def test_application_lifecycle_uniqueness_and_metadata(
     headers_a = {"Authorization": f"Bearer {seeded_student['token_a']}"}
     headers_b = {"Authorization": f"Bearer {seeded_student['token_b']}"}
     sch_id = seeded_scholarships["full"]
+
+    # 0. Non-existent scholarship returns 404 (never creates orphan or false 409)
+    resp_missing_sch = await async_client.post(
+        "/api/v1/applications",
+        json={"scholarship_id": "sch-does-not-exist"},
+        headers=headers_a,
+    )
+    assert resp_missing_sch.status_code == 404
 
     # 1. Create without student_id (or even with spoofed student_id) -> derived from auth token
     resp_create = await async_client.post(
@@ -608,7 +620,15 @@ async def test_application_lifecycle_uniqueness_and_metadata(
     assert resp_dup.status_code == 409
 
     # 3. Transition through stages including Submitted with reference
-    for next_stage in ["Preparing", "Submitted", "Interview", "Offered", "Unsuccessful", "Withdrawn"]:
+    stages_to_test = [
+        "Preparing",
+        "Submitted",
+        "Interview",
+        "Offered",
+        "Unsuccessful",
+        "Withdrawn",
+    ]
+    for next_stage in stages_to_test:
         payload: dict[str, object] = {"stage": next_stage}
         if next_stage == "Submitted":
             payload["submitted_at"] = "2026-12-05T12:00:00Z"
@@ -634,8 +654,10 @@ async def test_application_lifecycle_uniqueness_and_metadata(
     assert reapply_id != app_id
 
     # 5. Student B cannot read, update, or delete Student A's application
-    assert (await async_client.get(f"/api/v1/applications/{reapply_id}", headers=headers_b)).status_code == 404
-    assert (await async_client.delete(f"/api/v1/applications/{reapply_id}", headers=headers_b)).status_code == 404
+    resp_b_get = await async_client.get(f"/api/v1/applications/{reapply_id}", headers=headers_b)
+    assert resp_b_get.status_code == 404
+    resp_b_del = await async_client.delete(f"/api/v1/applications/{reapply_id}", headers=headers_b)
+    assert resp_b_del.status_code == 404
 
     # 6. Student A can delete their application
     resp_del = await async_client.delete(f"/api/v1/applications/{reapply_id}", headers=headers_a)
@@ -781,3 +803,334 @@ async def test_interview_crud_timezone_overlap_and_audit(
         headers=headers_a,
     )
     assert del_resp.status_code == 200
+
+
+async def test_notifications_and_reminders_idempotency_and_delivery(
+    async_client: AsyncClient,
+    async_db: async_sessionmaker[AsyncSession],
+    seeded_student: dict[str, str],
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from app.services.reminder_service import generate_and_dispatch_due_reminders
+
+    headers_a = {"Authorization": f"Bearer {seeded_student['token_a']}"}
+    headers_b = {"Authorization": f"Bearer {seeded_student['token_b']}"}
+    now = datetime(2026, 12, 10, 4, 0, tzinfo=UTC)
+
+    async with async_db() as session:
+        sch_with_deadline = Scholarship(
+            id="sch-rem-dead",
+            title="Deadline Scholarship",
+            provider="Yayasan Deadline",
+            official_portal_url="https://deadline.example.org",
+            deadline=now + timedelta(days=2),
+        )
+        ver_dead = ScholarshipVersion(
+            id="ver-rem-dead-1",
+            scholarship_id="sch-rem-dead",
+            application_cycle="2026",
+            version_number=1,
+            title="Deadline Scholarship 2026",
+            deadline=now + timedelta(days=2),
+            status=VersionStatus.APPROVED.value,
+        )
+        sch_no_deadline = Scholarship(
+            id="sch-rem-nodead",
+            title="No Deadline Scholarship",
+            provider="Yayasan Open",
+            official_portal_url="https://open.example.org",
+            deadline=None,
+        )
+        session.add_all([sch_with_deadline, ver_dead, sch_no_deadline])
+        await session.commit()
+
+    app_dead_resp = await async_client.post(
+        "/api/v1/applications",
+        json={"scholarship_id": "sch-rem-dead"},
+        headers=headers_a,
+    )
+    app_nodead_resp = await async_client.post(
+        "/api/v1/applications",
+        json={"scholarship_id": "sch-rem-nodead"},
+        headers=headers_a,
+    )
+    assert app_dead_resp.status_code == 201
+    assert app_nodead_resp.status_code == 201
+    app_dead_id = app_dead_resp.json()["id"]
+    app_nodead_id = app_nodead_resp.json()["id"]
+
+    # Missing deadline with days_before must return 422
+    missing_dead_rem = await async_client.post(
+        "/api/v1/reminders",
+        json={"application_id": app_nodead_id, "days_before": 3},
+        headers=headers_a,
+    )
+    assert missing_dead_rem.status_code == 422
+
+    # Schedule manual 1-day deadline reminder -> 201, duplicate -> 409
+    rem_create = await async_client.post(
+        "/api/v1/reminders",
+        json={"application_id": app_dead_id, "days_before": 1},
+        headers=headers_a,
+    )
+    assert rem_create.status_code == 201
+    rem_dup = await async_client.post(
+        "/api/v1/reminders",
+        json={"application_id": app_dead_id, "days_before": 1},
+        headers=headers_a,
+    )
+    assert rem_dup.status_code == 409
+
+    # Schedule an interview 12 hours from `now`
+    int_resp = await async_client.post(
+        "/api/v1/interviews",
+        json={
+            "application_id": app_dead_id,
+            "round_name": "Panel Interview",
+            "scheduled_at": (now + timedelta(hours=12)).isoformat(),
+            "duration_minutes": 45,
+        },
+        headers=headers_a,
+    )
+    assert int_resp.status_code == 201
+
+    # Run scheduler reminder generation + delivery TWICE -> 2nd run creates 0 duplicates
+    async with async_db() as session:
+        run1 = await generate_and_dispatch_due_reminders(
+            session, now=now, intervals_days=(7, 3, 1, 0)
+        )
+        run2 = await generate_and_dispatch_due_reminders(
+            session, now=now, intervals_days=(7, 3, 1, 0)
+        )
+
+    assert run1["notifications_delivered"] >= 2
+    assert run2["deadline_reminders_created"] == 0
+    assert run2["interview_reminders_created"] == 0
+    assert run2["notifications_delivered"] == 0
+
+    # Student A sees delivered notifications; Student B sees none
+    notifs_a = (await async_client.get("/api/v1/notifications", headers=headers_a)).json()
+    notifs_b = (await async_client.get("/api/v1/notifications", headers=headers_b)).json()
+    assert len(notifs_a) >= 2
+    assert len(notifs_b) == 0
+    assert all(n["is_read"] is False for n in notifs_a)
+
+    # Mark notification read -> sets read_at; Student B gets 404
+    first_notif_id = notifs_a[0]["id"]
+    resp_b_patch = await async_client.patch(
+        f"/api/v1/notifications/{first_notif_id}",
+        json={"is_read": True},
+        headers=headers_b,
+    )
+    assert resp_b_patch.status_code == 404
+
+    resp_a_patch = await async_client.patch(
+        f"/api/v1/notifications/{first_notif_id}",
+        json={"is_read": True},
+        headers=headers_a,
+    )
+    assert resp_a_patch.status_code == 200
+    assert resp_a_patch.json()["is_read"] is True
+    assert resp_a_patch.json()["read_at"] is not None
+
+    # Delete notification & cancel reminder
+    del_notif = await async_client.delete(
+        f"/api/v1/notifications/{first_notif_id}", headers=headers_a
+    )
+    assert del_notif.status_code == 200
+
+    del_rem = await async_client.delete(
+        f"/api/v1/reminders/{rem_create.json()['id']}", headers=headers_a
+    )
+    assert del_rem.status_code == 200
+
+
+async def test_complete_student_workspace_end_to_end_journey(
+    async_client: AsyncClient,
+    async_db: async_sessionmaker[AsyncSession],
+    seeded_scholarships: dict[str, str],
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from app.services.reminder_service import generate_and_dispatch_due_reminders
+
+    # 1. Register & login
+    reg = await async_client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "e2e.student@example.com",
+            "password": "StrongPassword123!",
+            "full_name": "E2E Student",
+            "accept_terms": True,
+        },
+    )
+    assert reg.status_code == 201
+
+    login1 = await async_client.post(
+        "/api/v1/auth/login",
+        json={"email": "e2e.student@example.com", "password": "StrongPassword123!"},
+    )
+    assert login1.status_code == 200
+    headers = {"Authorization": f"Bearer {login1.json()['access_token']}"}
+
+    # 2. Registration creates a blank profile shell (household_income=None); also test POST create
+    initial_get = await async_client.get("/api/v1/profiles/me", headers=headers)
+    assert initial_get.status_code == 200
+    assert initial_get.json()["household_income"] is None
+
+    del_shell = await async_client.delete("/api/v1/profiles/me", headers=headers)
+    assert del_shell.status_code == 200
+    assert (await async_client.get("/api/v1/profiles/me", headers=headers)).status_code == 404
+
+    prof_resp = await async_client.post(
+        "/api/v1/profiles",
+        json={
+            "study_level": "Undergraduate",
+            "nationality": "Malaysian",
+            "citizenship": "Malaysian",
+            "state_of_origin": "Selangor",
+            "cgpa": 3.6,
+            "field_of_study": "Computer Science",
+            "household_income": None,
+            "academic_results": {"BM": "A", "Math": "A+"},
+        },
+        headers=headers,
+    )
+    assert prof_resp.status_code == 201
+    assert prof_resp.json()["household_income"] is None
+
+    # 3-5. Edit profile via proposal -> preview -> cancel -> new proposal -> confirm
+    prop_cancel_resp = await async_client.post(
+        "/api/v1/eligibility/profile-changes",
+        json={"overrides": {"cgpa": 3.7}},
+        headers=headers,
+    )
+    assert prop_cancel_resp.status_code == 201
+    cancel_id = prop_cancel_resp.json()["proposal_id"]
+    cancelled = await async_client.post(
+        f"/api/v1/eligibility/profile-changes/{cancel_id}/cancel",
+        headers=headers,
+    )
+    assert cancelled.status_code == 200
+    assert cancelled.json()["status"] == "cancelled"
+
+    prop_resp = await async_client.post(
+        "/api/v1/eligibility/profile-changes",
+        json={"overrides": {"cgpa": 3.88, "household_income": 4500.0}},
+        headers=headers,
+    )
+    assert prop_resp.status_code == 201
+    proposal_id = prop_resp.json()["proposal_id"]
+    assert len(prop_resp.json()["changes"]) == 2
+
+    conf_resp = await async_client.post(
+        f"/api/v1/eligibility/profile-changes/{proposal_id}/confirm",
+        headers=headers,
+    )
+    assert conf_resp.status_code == 200
+
+    # 7-10. Create application -> checklist seeded -> mark all ready -> 100%
+    app_resp = await async_client.post(
+        "/api/v1/applications",
+        json={"scholarship_id": seeded_scholarships["full"]},
+        headers=headers,
+    )
+    assert app_resp.status_code == 201
+    app_id = app_resp.json()["id"]
+
+    chk = (
+        await async_client.get(f"/api/v1/applications/{app_id}/checklist", headers=headers)
+    ).json()
+    assert len(chk["items"]) == 3
+    for item in chk["items"]:
+        upd_chk = await async_client.patch(
+            f"/api/v1/applications/{app_id}/checklist/{item['id']}",
+            json={"is_ready": True, "notes": "Checked"},
+            headers=headers,
+        )
+        assert upd_chk.status_code == 200
+
+    readiness = (
+        await async_client.get(f"/api/v1/applications/{app_id}/readiness", headers=headers)
+    ).json()
+    assert readiness["status"] == "complete"
+    assert readiness["readiness_percentage"] == 100.0
+
+    # 11-12. Move through stages & confirm portal submission
+    sub_resp = await async_client.patch(
+        f"/api/v1/applications/{app_id}",
+        json={
+            "stage": "Submitted",
+            "submitted_at": "2026-12-05T14:00:00Z",
+            "submission_reference": "PORTAL-E2E-001",
+        },
+        headers=headers,
+    )
+    assert sub_resp.status_code == 200
+    assert sub_resp.json()["submission_reference"] == "PORTAL-E2E-001"
+
+    # 13-16. Record interview, reschedule, overlap check, and reminder notification
+    now = datetime(2026, 12, 12, 2, 0, tzinfo=UTC)
+    int1 = await async_client.post(
+        "/api/v1/interviews",
+        json={
+            "application_id": app_id,
+            "round_name": "Round 1",
+            "scheduled_at": (now + timedelta(hours=3)).isoformat(),
+            "duration_minutes": 60,
+        },
+        headers=headers,
+    )
+    assert int1.status_code == 201
+    int1_id = int1.json()["id"]
+
+    int1_resched = await async_client.patch(
+        f"/api/v1/interviews/{int1_id}",
+        json={
+            "scheduled_at": (now + timedelta(hours=4)).isoformat(),
+            "status": "rescheduled",
+        },
+        headers=headers,
+    )
+    assert int1_resched.status_code == 200
+
+    int2 = await async_client.post(
+        "/api/v1/interviews",
+        json={
+            "application_id": app_id,
+            "round_name": "Overlapping Assessment",
+            "scheduled_at": (now + timedelta(hours=4, minutes=30)).isoformat(),
+            "duration_minutes": 60,
+        },
+        headers=headers,
+    )
+    assert int2.status_code == 201
+    assert int2.json()["has_conflict"] is True
+
+    async with async_db() as session:
+        await generate_and_dispatch_due_reminders(session, now=now, intervals_days=(1, 0))
+
+    # 17. Re-login and verify full persistence across profile, apps, interviews, notifications
+    login2 = await async_client.post(
+        "/api/v1/auth/login",
+        json={"email": "e2e.student@example.com", "password": "StrongPassword123!"},
+    )
+    assert login2.status_code == 200
+    headers2 = {"Authorization": f"Bearer {login2.json()['access_token']}"}
+
+    prof_after = (await async_client.get("/api/v1/profiles/me", headers=headers2)).json()
+    assert prof_after["cgpa"] == 3.88
+    assert prof_after["household_income"] == 4500.0
+
+    apps_after = (await async_client.get("/api/v1/applications", headers=headers2)).json()
+    assert len(apps_after) == 1
+    assert apps_after[0]["stage"] == "Submitted"
+    assert apps_after[0]["readiness"]["readiness_percentage"] == 100.0
+
+    ints_after = (await async_client.get("/api/v1/interviews", headers=headers2)).json()
+    assert len(ints_after) == 2
+    assert any(i["has_conflict"] is True for i in ints_after)
+
+    notifs_after = (await async_client.get("/api/v1/notifications", headers=headers2)).json()
+    assert len(notifs_after) >= 1

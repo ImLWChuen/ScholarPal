@@ -16,6 +16,7 @@ from sqlalchemy import (
     String,
     Text,
     func,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, synonym
 
@@ -41,11 +42,26 @@ class Reminder(Base):
         String, ForeignKey("interviews.id", ondelete="SET NULL"), nullable=True
     )
     remind_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    reminder_type: Mapped[str] = mapped_column(
+        String(32), default="custom", server_default="custom", nullable=False
+    )
+    reminder_key: Mapped[str | None] = mapped_column(String(255), nullable=True)
     message: Mapped[str] = mapped_column(String, nullable=False)
     is_sent: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, index=True)
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        Index(
+            "uq_reminders_user_key",
+            "user_id",
+            "reminder_key",
+            unique=True,
+            postgresql_where=text("reminder_key IS NOT NULL"),
+            sqlite_where=text("reminder_key IS NOT NULL"),
+        ),
     )
 
 

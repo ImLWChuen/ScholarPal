@@ -14,6 +14,7 @@ from app.api.v1.endpoints.notifications import router as notifications_router
 from app.api.v1.endpoints.offers import router as offers_router
 from app.api.v1.endpoints.profile_changes import router as profile_changes_router
 from app.api.v1.endpoints.profiles import router as profiles_router
+from app.api.v1.endpoints.reminders import router as reminders_router
 from app.api.v1.endpoints.tasks import router as tasks_router
 
 api_router = APIRouter()
@@ -33,5 +34,6 @@ api_router.include_router(tasks_router, prefix="/tasks", tags=["Tasks"])
 api_router.include_router(interviews_router, prefix="/interviews", tags=["Interviews"])
 api_router.include_router(offers_router, prefix="/offers", tags=["Offers"])
 api_router.include_router(notifications_router, prefix="/notifications", tags=["Notifications"])
+api_router.include_router(reminders_router, prefix="/reminders", tags=["Reminders"])
 api_router.include_router(ingestion_router, prefix="/ingestion", tags=["Ingestion"])
 api_router.include_router(admin_reviews_router, prefix="/admin/reviews", tags=["Admin Reviews"])

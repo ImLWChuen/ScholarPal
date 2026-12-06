@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError } from "../../api/client";
+import { evaluateScholarshipEligibility, evaluateWhatIfEligibility } from "../../api/eligibility";
 import {
   cancelProfileChangeProposal,
   confirmProfileChangeProposal,
@@ -8,9 +9,12 @@ import {
   getMyProfile,
 } from "../../api/profiles";
 import type {
+  EligibilityWhatIfRequest,
   SimulationOverrides,
   StudentProfileCreateRequest,
 } from "../../types/api";
+import { applicationKeys } from "../applications/hooks";
+import { notificationKeys } from "../notifications/hooks";
 
 export const profileKeys = {
   all: ["profile"] as const,
@@ -19,6 +23,8 @@ export const profileKeys = {
 
 export const eligibilityKeys = {
   all: ["eligibility"] as const,
+  scholarship: (scholarshipId: string) =>
+    [...eligibilityKeys.all, "scholarship", scholarshipId] as const,
 };
 
 export function useMyProfile(enabled = true) {
@@ -27,6 +33,21 @@ export function useMyProfile(enabled = true) {
     queryFn: getMyProfile,
     enabled,
     retry: false,
+  });
+}
+
+export function useScholarshipEligibility(scholarshipId: string | undefined, enabled = true) {
+  return useQuery({
+    queryKey: eligibilityKeys.scholarship(scholarshipId ?? ""),
+    queryFn: () => evaluateScholarshipEligibility(scholarshipId!),
+    enabled: Boolean(scholarshipId) && enabled,
+    retry: false,
+  });
+}
+
+export function useWhatIfEligibility() {
+  return useMutation({
+    mutationFn: (payload: EligibilityWhatIfRequest) => evaluateWhatIfEligibility(payload),
   });
 }
 
@@ -59,6 +80,8 @@ export function useConfirmProfileChange() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: profileKeys.me() });
       queryClient.invalidateQueries({ queryKey: eligibilityKeys.all });
+      queryClient.invalidateQueries({ queryKey: applicationKeys.all });
+      queryClient.invalidateQueries({ queryKey: notificationKeys.all });
     },
   });
 }

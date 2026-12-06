@@ -1,25 +1,28 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
   Bell,
   Calendar,
+  CheckCheck,
   ChevronDown,
   KanbanSquare,
   LayoutDashboard,
-  LogOut,
   List,
+  LogOut,
   Scale,
   Search,
   ShieldCheck,
+  Trash2,
   User,
   X,
 } from "lucide-react";
 import { useAuth } from "../features/auth/AuthContext";
 import {
-  getStoredApplications,
-  getStoredInterviews,
-  getStoredScholarships,
-} from "../mock/mockData";
+  useDeleteNotification,
+  useMarkNotificationRead,
+  useNotifications,
+} from "../features/notifications/hooks";
+import type { NotificationRead } from "../types/api";
 
 interface NavItem {
   to: string;
@@ -79,8 +82,8 @@ export const SidebarNav: React.FC = () => {
   return (
     <aside className="sp-sidebar" aria-label="Workspace navigation">
       <div className="sp-sidebar-top">
-        <Link to={homePath} className="sp-sidebar-brand">
-          <span className="sp-wordmark">ScholarPal</span>
+        <Link to={homePath} className="sp-sidebar-brand" aria-label="ScholarPal home">
+          <img src="/logo-long.svg" alt="ScholarPal" className="sp-brand-logo" />
           {isAdmin && <span className="sp-drawer-console-label">Admin console</span>}
         </Link>
 
@@ -133,6 +136,19 @@ export const Navbar: React.FC = () => {
   const navItems = isAdmin ? ADMIN_NAV_ITEMS : STUDENT_NAV_ITEMS;
   const homePath = isAdmin ? "/admin" : "/dashboard";
   const initials = getUserInitials(user?.full_name, user?.email);
+
+  const {
+    data: notifications = [],
+    isLoading: isNotificationsLoading,
+  } = useNotifications(isAuthenticated && Boolean(user) && !isAdmin);
+  const markReadMutation = useMarkNotificationRead();
+  const deleteNotifMutation = useDeleteNotification();
+
+  const unreadNotifications = useMemo(
+    () => notifications.filter((n) => !n.is_read),
+    [notifications]
+  );
+  const unreadCount = unreadNotifications.length;
 
   useEffect(() => {
     setDrawerOpen(false);
@@ -191,59 +207,26 @@ export const Navbar: React.FC = () => {
     };
   }, [accountMenuOpen, notifOpen]);
 
-  const notifications = React.useMemo(() => {
-    if (!isAuthenticated || isAdmin) return [];
-    const items: { id: string; title: string; desc: string; to: string }[] = [];
-    const interviews = getStoredInterviews();
-    for (let i = 0; i < interviews.length; i += 1) {
-      for (let j = i + 1; j < interviews.length; j += 1) {
-        const a = interviews[i];
-        const b = interviews[j];
-        const sA = Date.parse(a.scheduled_at);
-        const sB = Date.parse(b.scheduled_at);
-        if (!Number.isNaN(sA) && !Number.isNaN(sB)) {
-          const eA = sA + a.duration_minutes * 60000;
-          const eB = sB + b.duration_minutes * 60000;
-          if (sA < eB && sB < eA) {
-            items.push({
-              id: `conflict-${a.id}-${b.id}`,
-              title: "Interview scheduling overlap",
-              desc: `${a.scholarship_title} overlaps with ${b.scholarship_title}`,
-              to: "/interviews",
-            });
-          }
-        }
-      }
+  const handleNotificationSelect = (notif: NotificationRead) => {
+    if (!notif.is_read) {
+      markReadMutation.mutate({ id: notif.id, isRead: true });
     }
+    setNotifOpen(false);
+  };
 
-    const nowMs = Date.now();
-    for (const sch of getStoredScholarships()) {
-      const ms = Date.parse(sch.deadline);
-      if (!Number.isNaN(ms) && ms >= nowMs && ms - nowMs <= 14 * 86400000) {
-        items.push({
-          id: `deadline-${sch.id}`,
-          title: "Approaching deadline",
-          desc: `${sch.title} (${sch.provider})`,
-          to: `/scholarships/${sch.id}`,
-        });
-      }
-    }
+  const handleMarkAllRead = async () => {
+    await Promise.all(
+      unreadNotifications.map((n) =>
+        markReadMutation.mutateAsync({ id: n.id, isRead: true })
+      )
+    );
+  };
 
-    for (const app of getStoredApplications()) {
-      const ready = app.checklist.filter((c) => c.is_ready).length;
-      const total = app.checklist.length;
-      if (total > 0 && ready < total) {
-        items.push({
-          id: `app-${app.id}`,
-          title: "Checklist incomplete",
-          desc: `${ready} of ${total} documents ready`,
-          to: "/applications",
-        });
-        break;
-      }
-    }
-    return items;
-  }, [isAuthenticated, isAdmin, notifOpen]);
+  const handleDismissNotification = (e: React.MouseEvent, id: string) => {
+    e.preventDefault();
+    e.stopPropagation();
+    deleteNotifMutation.mutate(id);
+  };
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -270,15 +253,12 @@ export const Navbar: React.FC = () => {
         <div className="workspace-header-inner">
           <div className="sp-header-left">
             {isAuthenticated ? (
-              <>
-
-                <Link to={homePath} className="workspace-wordmark">
-                  ScholarPal
-                </Link>
-              </>
+              <Link to={homePath} className="workspace-wordmark" aria-label="ScholarPal home">
+                <img src="/logo-long.svg" alt="ScholarPal" className="sp-brand-logo" />
+              </Link>
             ) : (
-              <Link to="/scholarships" className="sp-wordmark">
-                ScholarPal
+              <Link to="/scholarships" className="sp-wordmark" aria-label="ScholarPal scholarships">
+                <img src="/logo-long.svg" alt="ScholarPal" className="sp-brand-logo" />
               </Link>
             )}
 
@@ -303,98 +283,160 @@ export const Navbar: React.FC = () => {
           <div className="sp-header-right">
             {isAuthenticated && user ? (
               <>
-                <div className="sp-notif-wrap" ref={notifRef}>
-                  <button
-                    type="button"
-                    className="sp-notif-btn"
-                    onClick={() => {
-                      setNotifOpen((prev) => !prev);
-                      setAccountMenuOpen(false);
-                    }}
-                    aria-label={`View notifications (${notifications.length})`}
-                    aria-expanded={notifOpen}
-                    aria-haspopup="menu"
-                  >
-                    <Bell size={17} aria-hidden="true" />
-                    {notifications.length > 0 && (
-                      <span className="sp-notif-badge" aria-hidden="true">
-                        {notifications.length}
-                      </span>
-                    )}
-                  </button>
-
-                  {notifOpen && (
-                    <div className="sp-notif-menu" role="menu" aria-label="Notifications">
-                      <div className="sp-notif-header">
-                        <span>Notifications</span>
-                        <span>{notifications.length}</span>
-                      </div>
-                      {notifications.length === 0 ? (
-                        <p className="sp-notif-empty">No new notifications right now.</p>
-                      ) : (
-                        <div className="sp-notif-list">
-                          {notifications.map((n) => (
-                            <Link
-                              key={n.id}
-                              to={n.to}
-                              className="sp-notif-item"
-                              role="menuitem"
-                              onClick={() => setNotifOpen(false)}
-                            >
-                              <span className="sp-notif-item-title">{n.title}</span>
-                              <span className="sp-notif-item-desc">{n.desc}</span>
-                            </Link>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                <div className="sp-account-wrap" ref={accountMenuRef}>
-                <button
-                  type="button"
-                  className="sp-account-trigger"
-                  onClick={() => setAccountMenuOpen((prev) => !prev)}
-                  aria-expanded={accountMenuOpen}
-                  aria-haspopup="menu"
-                >
-                  <span className="sp-account-avatar" aria-hidden="true">
-                    {initials}
-                  </span>
-                  <span className="sp-account-meta">
-                    <span className="sp-account-name">{user.full_name}</span>
-                    <span className="sp-account-role">
-                      {isAdmin ? "Administrator" : "Student"}
-                    </span>
-                  </span>
-                  <ChevronDown size={15} aria-hidden="true" />
-                </button>
-
-                {accountMenuOpen && (
-                  <div className="sp-account-menu" role="menu">
-                    {!isAdmin && (
-                      <Link
-                        to="/profile"
-                        className="sp-account-menu-item"
-                        role="menuitem"
-                        onClick={() => setAccountMenuOpen(false)}
-                      >
-                        <User size={15} aria-hidden="true" />
-                        <span>Profile</span>
-                      </Link>
-                    )}
+                {!isAdmin && (
+                  <div className="sp-notif-wrap" ref={notifRef}>
                     <button
                       type="button"
-                      className="sp-account-menu-item"
-                      role="menuitem"
-                      onClick={handleLogout}
+                      className="sp-notif-btn"
+                      onClick={() => {
+                        setNotifOpen((prev) => !prev);
+                        setAccountMenuOpen(false);
+                      }}
+                      aria-label={`View notifications (${unreadCount} unread)`}
+                      aria-expanded={notifOpen}
+                      aria-haspopup="menu"
                     >
-                      <LogOut size={15} aria-hidden="true" />
-                      <span>Log out</span>
+                      <Bell size={17} aria-hidden="true" />
+                      {unreadCount > 0 && (
+                        <span className="sp-notif-badge" aria-hidden="true">
+                          {unreadCount}
+                        </span>
+                      )}
                     </button>
+
+                    {notifOpen && (
+                      <div className="sp-notif-menu" role="menu" aria-label="Notifications">
+                        <div className="sp-notif-header">
+                          <span>Notifications ({unreadCount} unread)</span>
+                          {unreadCount > 0 && (
+                            <button
+                              type="button"
+                              onClick={handleMarkAllRead}
+                              disabled={markReadMutation.isPending}
+                              style={{
+                                background: "none",
+                                border: "none",
+                                cursor: "pointer",
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: 4,
+                                fontSize: "0.78rem",
+                                fontWeight: 600,
+                                color: "#0C0B08",
+                                padding: 0,
+                              }}
+                            >
+                              <CheckCheck size={13} aria-hidden="true" />
+                              Mark all read
+                            </button>
+                          )}
+                        </div>
+                        {isNotificationsLoading ? (
+                          <p className="sp-notif-empty">Loading notifications…</p>
+                        ) : notifications.length === 0 ? (
+                          <p className="sp-notif-empty">No notifications right now.</p>
+                        ) : (
+                          <div className="sp-notif-list">
+                            {notifications.map((n) => {
+                              const dest =
+                                n.link && n.link.startsWith("/") ? n.link : "/dashboard";
+                              return (
+                                <div
+                                  key={n.id}
+                                  style={{
+                                    display: "flex",
+                                    alignItems: "flex-start",
+                                    gap: "0.35rem",
+                                    background: n.is_read ? "transparent" : "#FFF8E1",
+                                    borderRadius: 8,
+                                  }}
+                                >
+                                  <Link
+                                    to={dest}
+                                    className="sp-notif-item"
+                                    role="menuitem"
+                                    style={{ flex: 1 }}
+                                    onClick={() => handleNotificationSelect(n)}
+                                  >
+                                    <span
+                                      className="sp-notif-item-title"
+                                      style={{ fontWeight: n.is_read ? 500 : 700 }}
+                                    >
+                                      {!n.is_read ? "• " : ""}
+                                      {n.title}
+                                    </span>
+                                    <span className="sp-notif-item-desc">{n.content}</span>
+                                  </Link>
+                                  <button
+                                    type="button"
+                                    aria-label={`Dismiss notification: ${n.title}`}
+                                    title="Dismiss notification"
+                                    onClick={(e) => handleDismissNotification(e, n.id)}
+                                    disabled={deleteNotifMutation.isPending}
+                                    style={{
+                                      background: "none",
+                                      border: "none",
+                                      cursor: "pointer",
+                                      color: "#5C574E",
+                                      padding: "0.55rem 0.45rem",
+                                    }}
+                                  >
+                                    <Trash2 size={13} aria-hidden="true" />
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
+
+                <div className="sp-account-wrap" ref={accountMenuRef}>
+                  <button
+                    type="button"
+                    className="sp-account-trigger"
+                    onClick={() => setAccountMenuOpen((prev) => !prev)}
+                    aria-expanded={accountMenuOpen}
+                    aria-haspopup="menu"
+                  >
+                    <span className="sp-account-avatar" aria-hidden="true">
+                      {initials}
+                    </span>
+                    <span className="sp-account-meta">
+                      <span className="sp-account-name">{user.full_name}</span>
+                      <span className="sp-account-role">
+                        {isAdmin ? "Administrator" : "Student"}
+                      </span>
+                    </span>
+                    <ChevronDown size={15} aria-hidden="true" />
+                  </button>
+
+                  {accountMenuOpen && (
+                    <div className="sp-account-menu" role="menu">
+                      {!isAdmin && (
+                        <Link
+                          to="/profile"
+                          className="sp-account-menu-item"
+                          role="menuitem"
+                          onClick={() => setAccountMenuOpen(false)}
+                        >
+                          <User size={15} aria-hidden="true" />
+                          <span>Profile</span>
+                        </Link>
+                      )}
+                      <button
+                        type="button"
+                        className="sp-account-menu-item"
+                        role="menuitem"
+                        onClick={handleLogout}
+                      >
+                        <LogOut size={15} aria-hidden="true" />
+                        <span>Log out</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
               </>
             ) : (
@@ -445,7 +487,7 @@ export const Navbar: React.FC = () => {
           >
             <div className="sp-drawer-header">
               <div>
-                <p className="sp-wordmark">ScholarPal</p>
+                <img src="/logo-long.svg" alt="ScholarPal" className="sp-brand-logo" />
                 {isAdmin && <p className="sp-drawer-console-label">Admin console</p>}
               </div>
               <button
@@ -483,7 +525,7 @@ export const Navbar: React.FC = () => {
                 className="sp-sidebar-logout"
                 onClick={() => {
                   setDrawerOpen(false);
-                  handleLogout();
+                  void handleLogout();
                 }}
               >
                 <LogOut size={16} aria-hidden="true" />

@@ -7,6 +7,7 @@ import {
 } from "../../api/interviews";
 import type { InterviewCreate, InterviewUpdate } from "../../types/api";
 import { applicationKeys } from "./hooks";
+import { notificationKeys, reminderKeys } from "../notifications/hooks";
 
 export const interviewKeys = {
   all: ["interviews"] as const,
@@ -28,7 +29,8 @@ export function useCreateInterview() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: interviewKeys.all });
       queryClient.invalidateQueries({ queryKey: applicationKeys.all });
-      queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+      queryClient.invalidateQueries({ queryKey: notificationKeys.all });
+      queryClient.invalidateQueries({ queryKey: reminderKeys.all });
     },
   });
 }
@@ -41,7 +43,8 @@ export function useUpdateInterview() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: interviewKeys.all });
       queryClient.invalidateQueries({ queryKey: applicationKeys.all });
-      queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+      queryClient.invalidateQueries({ queryKey: notificationKeys.all });
+      queryClient.invalidateQueries({ queryKey: reminderKeys.all });
     },
   });
 }
@@ -53,7 +56,8 @@ export function useDeleteInterview() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: interviewKeys.all });
       queryClient.invalidateQueries({ queryKey: applicationKeys.all });
-      queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+      queryClient.invalidateQueries({ queryKey: notificationKeys.all });
+      queryClient.invalidateQueries({ queryKey: reminderKeys.all });
     },
   });
 }

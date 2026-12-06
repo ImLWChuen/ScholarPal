@@ -145,7 +145,9 @@ async def _serialize_application(
             else (scholarship.title if scholarship is not None else None)
         ),
         scholarship_provider=scholarship.provider if scholarship is not None else None,
-        application_cycle=approved_version.application_cycle if approved_version is not None else None,
+        application_cycle=(
+            approved_version.application_cycle if approved_version is not None else None
+        ),
         scholarship_deadline=(
             approved_version.deadline
             if approved_version is not None and approved_version.deadline is not None
@@ -177,6 +179,13 @@ async def create_application(
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """Create a new application for the current student (student_id derived from auth token)."""
+    scholarship = await db.get(Scholarship, app_in.scholarship_id)
+    if scholarship is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Scholarship not found in approved catalogue.",
+        )
+
     stage_val = app_in.stage.value if hasattr(app_in.stage, "value") else str(app_in.stage)
 
     # Enforce active application uniqueness (uq_applications_active_student_scholarship)
