@@ -82,5 +82,7 @@ readiness limits for acting when clarification is needed. Therefore it does **no
 precondition to spend the sealed v2 set.
 
 Tune only with the dev split. Keep chat disabled outside local development. No sealed v2 set was
-created, read or scored. The current local changes have not been pushed, a PR has not been opened,
-and CI has not run.
+created, read or scored. At the time of this run, its worktree changes had not been pushed, the PR
+had not been opened, and CI had not run. The Phase 4A/Phase 5 branch was subsequently pushed and PR
+#34 is open. Because the evaluation recorded a dirty worktree, the recorded HEAD alone does not
+identify the exact source snapshot used. CI for the latest post-merge push has not yet been verified.
