@@ -5,6 +5,7 @@ import {
   Camera,
   CheckCircle2,
   Edit3,
+  FileUp,
   GraduationCap,
   Plus,
   RotateCcw,
@@ -44,6 +45,10 @@ import {
   saveSupplementaryProfile,
   SupplementaryProfileData,
 } from "../utils/profileMedia";
+import {
+  extractTextFromUploadedDocument,
+  parseResumeText,
+} from "../utils/resumeParser";
 import "../styles/liquid-glass-dashboard.css";
 
 const VALID_LETTER_GRADES = [
@@ -194,12 +199,22 @@ const HOUSEHOLD_INCOME_OPTIONS: { value: string; label: string }[] = [
   { value: "20000", label: "15,001 & above (T20)" },
 ];
 
-function FieldRequirementTag({ required }: { required: boolean }) {
-  return (
-    <span className={required ? "lg-req-tag" : "lg-opt-tag"}>
-      {required ? "Required" : "Optional"}
-    </span>
-  );
+function FieldRequirementTag({
+  required,
+  show,
+}: {
+  required: boolean;
+  show: boolean;
+}) {
+  if (!show) return null;
+  if (required) {
+    return (
+      <span className="lg-req-asterisk" title="Required" aria-label="Required">
+        *
+      </span>
+    );
+  }
+  return <span className="lg-opt-tag">Optional</span>;
 }
 
 const STUDY_LEVEL_OPTIONS = [
@@ -410,39 +425,51 @@ function deriveIncomeBracket(income: number | null | undefined): string {
   return "T20 (≥ RM 11,820)";
 }
 
-async function resizeImageToDataUrl(file: File): Promise<string> {
+async function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error("Could not read image file."));
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(new Error("Invalid image format."));
-      img.onload = () => {
-        const maxDim = 256;
-        let { width, height } = img;
-        if (width > maxDim || height > maxDim) {
-          if (width >= height) {
-            height = Math.round((height * maxDim) / width);
-            width = maxDim;
-          } else {
-            width = Math.round((width * maxDim) / height);
-            height = maxDim;
-          }
-        }
-        const canvas = document.createElement("canvas");
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext("2d");
-        if (!ctx) {
-          resolve(String(reader.result));
-          return;
-        }
-        ctx.drawImage(img, 0, 0, width, height);
-        resolve(canvas.toDataURL("image/jpeg", 0.86));
-      };
-      img.src = String(reader.result);
-    };
+    reader.onload = () => resolve(String(reader.result));
     reader.readAsDataURL(file);
+  });
+}
+
+async function renderCroppedAvatarDataUrl(
+  src: string,
+  zoom: number,
+  offsetXPercent: number,
+  offsetYPercent: number
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onerror = () => reject(new Error("Invalid image format."));
+    img.onload = () => {
+      const size = 256;
+      const canvas = document.createElement("canvas");
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        resolve(src);
+        return;
+      }
+
+      const baseScale = Math.max(size / img.width, size / img.height);
+      const scale = baseScale * zoom;
+      const drawW = img.width * scale;
+      const drawH = img.height * scale;
+
+      const overflowX = Math.max(0, drawW - size);
+      const overflowY = Math.max(0, drawH - size);
+      const dx = -((offsetXPercent / 100) * overflowX);
+      const dy = -((offsetYPercent / 100) * overflowY);
+
+      ctx.fillStyle = "#f7f5f0";
+      ctx.fillRect(0, 0, size, size);
+      ctx.drawImage(img, dx, dy, drawW, drawH);
+      resolve(canvas.toDataURL("image/jpeg", 0.88));
+    };
+    img.src = src;
   });
 }
 
@@ -494,6 +521,12 @@ export const ProfilePage: React.FC = () => {
     useState<ProfileChangeConfirmResponse | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const resumeInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [cropSrc, setCropSrc] = useState<string | null>(null);
+  const [cropZoom, setCropZoom] = useState(1.1);
+  const [cropOffsetX, setCropOffsetX] = useState(50);
+  const [cropOffsetY, setCropOffsetY] = useState(50);
 
   const isFirstTimeSetup = profile === null;
   const initials = getUserInitials(effectiveFullName, effectiveEmail);
@@ -520,18 +553,100 @@ export const ProfilePage: React.FC = () => {
       return;
     }
     try {
-      const dataUrl = await resizeImageToDataUrl(file);
+      const dataUrl = await readFileAsDataUrl(file);
+      setCropSrc(dataUrl);
+      setCropZoom(1.1);
+      setCropOffsetX(50);
+      setCropOffsetY(50);
+      setValidationError(null);
+    } catch {
+      setValidationError("Could not process the selected image. Please try another photo.");
+    }
+  };
+
+  const handleApplyCroppedPhoto = async () => {
+    if (!cropSrc) return;
+    try {
+      const croppedUrl = await renderCroppedAvatarDataUrl(
+        cropSrc,
+        cropZoom,
+        cropOffsetX,
+        cropOffsetY
+      );
       const updated: SupplementaryProfileData = {
         ...(isEditing ? extrasDraft : extras),
-        avatarDataUrl: dataUrl,
+        avatarDataUrl: croppedUrl,
       };
       setExtras(updated);
       setExtrasDraft(updated);
       saveSupplementaryProfile(user?.id, updated);
-      setStatusMsg("Profile picture updated.");
-      setValidationError(null);
+      setCropSrc(null);
+      setStatusMsg("Profile picture cropped and updated.");
     } catch {
-      setValidationError("Could not process the selected image. Please try another photo.");
+      setValidationError("Could not crop the image. Please try another photo.");
+    }
+  };
+
+  const handleResumeUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setValidationError(null);
+    setApiError(null);
+    try {
+      const rawText = await extractTextFromUploadedDocument(file);
+      const extracted = parseResumeText(rawText);
+
+      if (extracted.extractedFieldCount === 0 && extracted.qualifications.length === 0) {
+        setValidationError(
+          `Could not auto-extract fields from "${file.name}". Try a text-based PDF, DOCX, or TXT resume.`
+        );
+        return;
+      }
+
+      setDraft((prev) => ({
+        ...prev,
+        firstName: extracted.firstName ?? prev.firstName,
+        lastName: extracted.lastName ?? prev.lastName,
+        primaryEmail: extracted.email ?? prev.primaryEmail,
+        confirmNewEmail: extracted.email ?? prev.confirmNewEmail,
+        nationality: extracted.nationality ?? prev.nationality,
+        citizenship: extracted.citizenship ?? prev.citizenship,
+        state_of_origin: extracted.stateOfOrigin ?? prev.state_of_origin,
+        study_level: extracted.studyLevel ?? prev.study_level,
+        cgpaDraft: extracted.cgpa ?? prev.cgpaDraft,
+        field_of_study: extracted.fieldOfStudy ?? prev.field_of_study,
+        intended_field: extracted.intendedField ?? prev.intended_field,
+      }));
+
+      setExtrasDraft((prev) => ({
+        ...prev,
+        phoneCountryCode: extracted.phoneCountryCode ?? prev.phoneCountryCode,
+        phone: extracted.phone
+          ? formatPhoneDigits(
+              extracted.phoneCountryCode ?? prev.phoneCountryCode,
+              extracted.phone
+            )
+          : prev.phone,
+        portfolioUrl: extracted.portfolioUrl ?? prev.portfolioUrl,
+        institution: extracted.institution ?? prev.institution,
+        graduationYear: extracted.graduationYear ?? prev.graduationYear,
+        academicQualifications:
+          extracted.qualifications.length > 0
+            ? extracted.qualifications
+            : prev.academicQualifications,
+        leadershipItems:
+          extracted.leadershipItems.length > 0
+            ? [...prev.leadershipItems, ...extracted.leadershipItems]
+            : prev.leadershipItems,
+      }));
+
+      setIsEditing(true);
+      setStatusMsg(
+        `Extracted ${extracted.extractedFieldCount} field(s) from "${file.name}". Review the highlighted fields and click Save.`
+      );
+    } catch {
+      setValidationError(`Unable to read "${file.name}". Please upload a valid document.`);
     }
   };
 
@@ -1000,7 +1115,7 @@ export const ProfilePage: React.FC = () => {
 
   return (
     <form className="lg-about-wrapper" onSubmit={handleSave}>
-      {/* Hidden file input for profile picture upload */}
+      {/* Hidden file inputs for profile picture & resume auto-fill */}
       <input
         ref={fileInputRef}
         type="file"
@@ -1009,47 +1124,156 @@ export const ProfilePage: React.FC = () => {
         style={{ display: "none" }}
         aria-label="Upload profile picture"
       />
+      <input
+        ref={resumeInputRef}
+        type="file"
+        accept=".pdf,.doc,.docx,.txt,.md,.csv,.json"
+        onChange={handleResumeUpload}
+        style={{ display: "none" }}
+        aria-label="Upload resume or document to auto-fill profile"
+      />
 
-      {/* Top Row: "About Me" + Edit Icon Button (reveals "Edit Profile" on hover) */}
-      <div className="lg-about-topbar">
-        <h1 className="lg-about-heading">About Me</h1>
+      {/* Profile Picture Crop & Resize Modal */}
+      {cropSrc && (
+        <div
+          className="lg-crop-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Crop and resize profile picture"
+        >
+          <div className="lg-crop-modal">
+            <div className="lg-about-topbar">
+              <h2 className="lg-about-card-title">Crop &amp; Resize Photo</h2>
+              <button
+                type="button"
+                className="lg-collapse-btn"
+                onClick={() => setCropSrc(null)}
+                aria-label="Close photo cropper"
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
+            </div>
 
-        {showEditMode ? (
-          <div className="lg-topbar-edit-actions">
-            {!isFirstTimeSetup && (
+            <div className="lg-crop-stage">
+              <img
+                src={cropSrc}
+                alt="Crop preview"
+                className="lg-crop-preview-img"
+                style={{
+                  objectPosition: `${cropOffsetX}% ${cropOffsetY}%`,
+                  transform: `scale(${cropZoom})`,
+                  transformOrigin: `${cropOffsetX}% ${cropOffsetY}%`,
+                }}
+              />
+            </div>
+
+            <div className="lg-crop-sliders">
+              <label className="lg-crop-slider-row">
+                <span className="lg-about-label">Zoom ({cropZoom.toFixed(2)}×)</span>
+                <input
+                  type="range"
+                  min={1}
+                  max={2.5}
+                  step={0.05}
+                  value={cropZoom}
+                  onChange={(e) => setCropZoom(Number(e.target.value))}
+                />
+              </label>
+              <label className="lg-crop-slider-row">
+                <span className="lg-about-label">Horizontal Position</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={cropOffsetX}
+                  onChange={(e) => setCropOffsetX(Number(e.target.value))}
+                />
+              </label>
+              <label className="lg-crop-slider-row">
+                <span className="lg-about-label">Vertical Position</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={cropOffsetY}
+                  onChange={(e) => setCropOffsetY(Number(e.target.value))}
+                />
+              </label>
+            </div>
+
+            <div className="lg-about-actions">
               <button
                 type="button"
                 className="lg-btn-secondary-glass"
-                style={{ height: 38, minWidth: 94, borderRadius: 999, padding: "0 1rem" }}
-                onClick={() => void handleCancelEdit()}
-                disabled={isBusy}
+                onClick={() => setCropSrc(null)}
               >
-                <X size={15} aria-hidden="true" />
-                <span>Cancel</span>
+                Cancel
               </button>
-            )}
-            <button
-              type="submit"
-              className="lg-btn-primary-gold"
-              style={{ height: 38, minWidth: 102, borderRadius: 999, padding: "0 1.15rem" }}
-              disabled={isBusy}
-            >
-              <Save size={15} aria-hidden="true" />
-              <span>{isFirstTimeSetup ? "Create Profile" : "Save"}</span>
-            </button>
+              <button
+                type="button"
+                className="lg-btn-primary-gold"
+                onClick={() => void handleApplyCroppedPhoto()}
+              >
+                Apply Photo
+              </button>
+            </div>
           </div>
-        ) : (
+        </div>
+      )}
+
+      {/* Top Row: "About Me" + Upload Resume & Edit Profile Controls */}
+      <div className="lg-about-topbar">
+        <h1 className="lg-about-heading">About Me</h1>
+
+        <div className="lg-about-topbar-actions">
           <button
             type="button"
             className="lg-edit-icon-btn"
-            onClick={startEditing}
-            aria-label="Edit Profile"
-            title="Edit Profile"
+            onClick={() => resumeInputRef.current?.click()}
+            aria-label="Upload Resume"
+            title="Upload resume or CV to auto-fill fields"
           >
-            <Edit3 size={16} aria-hidden="true" />
-            <span className="lg-edit-icon-label">Edit Profile</span>
+            <FileUp size={16} aria-hidden="true" />
+            <span className="lg-edit-icon-label">Upload Resume</span>
           </button>
-        )}
+
+          {showEditMode ? (
+            <div className="lg-topbar-edit-actions">
+              {!isFirstTimeSetup && (
+                <button
+                  type="button"
+                  className="lg-btn-secondary-glass"
+                  style={{ height: 38, minWidth: 94, borderRadius: 999, padding: "0 1rem" }}
+                  onClick={() => void handleCancelEdit()}
+                  disabled={isBusy}
+                >
+                  <X size={15} aria-hidden="true" />
+                  <span>Cancel</span>
+                </button>
+              )}
+              <button
+                type="submit"
+                className="lg-btn-primary-gold"
+                style={{ height: 38, minWidth: 102, borderRadius: 999, padding: "0 1.15rem" }}
+                disabled={isBusy}
+              >
+                <Save size={15} aria-hidden="true" />
+                <span>{isFirstTimeSetup ? "Create Profile" : "Save"}</span>
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="lg-edit-icon-btn"
+              onClick={startEditing}
+              aria-label="Edit Profile"
+              title="Edit Profile"
+            >
+              <Edit3 size={16} aria-hidden="true" />
+              <span className="lg-edit-icon-label">Edit Profile</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Banners & Proposal Confirmation */}
@@ -1155,7 +1379,7 @@ export const ProfilePage: React.FC = () => {
                 <label className="lg-about-label" htmlFor="sp-first-name">
                   First Name
                 </label>
-                <FieldRequirementTag required={true} />
+                <FieldRequirementTag required={true} show={showEditMode} />
               </div>
               {showEditMode ? (
                 <input
@@ -1177,7 +1401,7 @@ export const ProfilePage: React.FC = () => {
                 <label className="lg-about-label" htmlFor="sp-last-name">
                   Last Name
                 </label>
-                <FieldRequirementTag required={false} />
+                <FieldRequirementTag required={false} show={showEditMode} />
               </div>
               {showEditMode ? (
                 <input
@@ -1201,7 +1425,7 @@ export const ProfilePage: React.FC = () => {
                 <label className="lg-about-label" htmlFor="sp-nationality">
                   Nationality
                 </label>
-                <FieldRequirementTag required={true} />
+                <FieldRequirementTag required={true} show={showEditMode} />
               </div>
               {showEditMode ? (
                 <select
@@ -1239,7 +1463,7 @@ export const ProfilePage: React.FC = () => {
                 <label className="lg-about-label" htmlFor="sp-citizenship">
                   Citizenship
                 </label>
-                <FieldRequirementTag required={true} />
+                <FieldRequirementTag required={true} show={showEditMode} />
               </div>
               {showEditMode ? (
                 <select
@@ -1277,7 +1501,7 @@ export const ProfilePage: React.FC = () => {
                 <label className="lg-about-label" htmlFor="sp-state">
                   {isMalaysianContext ? "State of Origin" : "State / Region of Origin"}
                 </label>
-                <FieldRequirementTag required={isMalaysianContext} />
+                <FieldRequirementTag required={isMalaysianContext} show={showEditMode} />
               </div>
               {showEditMode ? (
                 activeStateOptions.length > 0 ? (
@@ -1321,7 +1545,7 @@ export const ProfilePage: React.FC = () => {
                 <label className="lg-about-label" htmlFor="sp-dob">
                   Date of Birth
                 </label>
-                <FieldRequirementTag required={false} />
+                <FieldRequirementTag required={false} show={showEditMode} />
               </div>
               {showEditMode ? (
                 <input
@@ -1345,7 +1569,7 @@ export const ProfilePage: React.FC = () => {
                 <label className="lg-about-label" htmlFor="sp-study-level">
                   Current Study Level
                 </label>
-                <FieldRequirementTag required={true} />
+                <FieldRequirementTag required={true} show={showEditMode} />
               </div>
               {showEditMode ? (
                 <select
@@ -1374,7 +1598,7 @@ export const ProfilePage: React.FC = () => {
                 <label className="lg-about-label" htmlFor="sp-cgpa">
                   Current CGPA (4.00)
                 </label>
-                <FieldRequirementTag required={isEnrolledOrEnrolling && draft.study_level !== StudyLevel.SECONDARY} />
+                <FieldRequirementTag required={isEnrolledOrEnrolling && draft.study_level !== StudyLevel.SECONDARY} show={showEditMode} />
               </div>
               {showEditMode ? (
                 <input
@@ -1402,7 +1626,7 @@ export const ProfilePage: React.FC = () => {
                 <label className="lg-about-label" htmlFor="sp-field">
                   Current Field of Study
                 </label>
-                <FieldRequirementTag required={isEnrolledOrEnrolling} />
+                <FieldRequirementTag required={isEnrolledOrEnrolling} show={showEditMode} />
               </div>
               {showEditMode ? (
                 <input
@@ -1426,7 +1650,7 @@ export const ProfilePage: React.FC = () => {
                 <label className="lg-about-label" htmlFor="sp-intended-field">
                   Target Scholarship Major
                 </label>
-                <FieldRequirementTag required={true} />
+                <FieldRequirementTag required={true} show={showEditMode} />
               </div>
               {showEditMode ? (
                 <input
@@ -1450,7 +1674,7 @@ export const ProfilePage: React.FC = () => {
                 <label className="lg-about-label" htmlFor="sp-institution">
                   Current Institution
                 </label>
-                <FieldRequirementTag required={isEnrolledOrEnrolling} />
+                <FieldRequirementTag required={isEnrolledOrEnrolling} show={showEditMode} />
               </div>
               {showEditMode ? (
                 <input
@@ -1474,7 +1698,7 @@ export const ProfilePage: React.FC = () => {
                 <label className="lg-about-label" htmlFor="sp-grad-year">
                   Expected Graduation
                 </label>
-                <FieldRequirementTag required={isEnrolledOrEnrolling} />
+                <FieldRequirementTag required={isEnrolledOrEnrolling} show={showEditMode} />
               </div>
               {showEditMode ? (
                 <input
@@ -1498,7 +1722,7 @@ export const ProfilePage: React.FC = () => {
                 <label className="lg-about-label" htmlFor="sp-enrollment-status">
                   Enrollment Status
                 </label>
-                <FieldRequirementTag required={true} />
+                <FieldRequirementTag required={true} show={showEditMode} />
               </div>
               {showEditMode ? (
                 <select
@@ -1540,7 +1764,7 @@ export const ProfilePage: React.FC = () => {
                 <label className="lg-about-label" htmlFor="sp-primary-email">
                   Primary Email
                 </label>
-                <FieldRequirementTag required={true} />
+                <FieldRequirementTag required={true} show={showEditMode} />
               </div>
               {showEditMode ? (
                 <input
@@ -1563,7 +1787,7 @@ export const ProfilePage: React.FC = () => {
                 <label className="lg-about-label" htmlFor="sp-sec-email">
                   Secondary Email
                 </label>
-                <FieldRequirementTag required={false} />
+                <FieldRequirementTag required={false} show={showEditMode} />
               </div>
               {showEditMode ? (
                 <input
@@ -1595,7 +1819,7 @@ export const ProfilePage: React.FC = () => {
                     <label className="lg-about-label" htmlFor="sp-confirm-email">
                       Confirm New Email
                     </label>
-                    <FieldRequirementTag required={true} />
+                    <FieldRequirementTag required={true} show={showEditMode} />
                   </div>
                   <input
                     id="sp-confirm-email"
@@ -1613,7 +1837,7 @@ export const ProfilePage: React.FC = () => {
                     <label className="lg-about-label" htmlFor="sp-email-password">
                       Password (for future logins)
                     </label>
-                    <FieldRequirementTag required={true} />
+                    <FieldRequirementTag required={true} show={showEditMode} />
                   </div>
                   <input
                     id="sp-email-password"
@@ -1634,7 +1858,7 @@ export const ProfilePage: React.FC = () => {
                 <label className="lg-about-label" htmlFor="sp-phone">
                   Mobile Phone
                 </label>
-                <FieldRequirementTag required={false} />
+                <FieldRequirementTag required={false} show={showEditMode} />
               </div>
               {showEditMode ? (
                 <div className="lg-phone-row">
@@ -1689,7 +1913,7 @@ export const ProfilePage: React.FC = () => {
                 <label className="lg-about-label" htmlFor="sp-portfolio">
                   Portfolio / LinkedIn
                 </label>
-                <FieldRequirementTag required={false} />
+                <FieldRequirementTag required={false} show={showEditMode} />
               </div>
               {showEditMode ? (
                 <input
@@ -1713,7 +1937,7 @@ export const ProfilePage: React.FC = () => {
                 <label className="lg-about-label" htmlFor="sp-income">
                   Household Income
                 </label>
-                <FieldRequirementTag required={false} />
+                <FieldRequirementTag required={false} show={showEditMode} />
               </div>
               {showEditMode ? (
                 <select
@@ -1773,7 +1997,7 @@ export const ProfilePage: React.FC = () => {
                 <label className="lg-about-label" htmlFor="sp-destination">
                   Preferred Study Destination
                 </label>
-                <FieldRequirementTag required={false} />
+                <FieldRequirementTag required={false} show={showEditMode} />
               </div>
               {showEditMode ? (
                 <select
