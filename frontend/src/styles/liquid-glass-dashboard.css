@@ -86,12 +86,12 @@
   min-height: 100dvh;
   font-family: var(--sp-font-sans);
   color: var(--sp-ink);
-  background-color: #c8c4bc;
+  background-color: #dfdcd5;
   background-image:
-    radial-gradient(at 10% 12%, rgba(253, 196, 8, 0.13) 0px, transparent 42%),
-    radial-gradient(at 88% 16%, rgba(41, 171, 226, 0.09) 0px, transparent 40%),
-    radial-gradient(at 72% 86%, rgba(253, 196, 8, 0.1) 0px, transparent 46%),
-    linear-gradient(160deg, #ccc8c0 0%, #bfbbb3 52%, #c7c3bb 100%);
+    radial-gradient(at 10% 12%, rgba(253, 196, 8, 0.12) 0px, transparent 42%),
+    radial-gradient(at 88% 16%, rgba(41, 171, 226, 0.08) 0px, transparent 40%),
+    radial-gradient(at 72% 86%, rgba(253, 196, 8, 0.09) 0px, transparent 46%),
+    linear-gradient(160deg, #e4e1da 0%, #dad6ce 52%, #e0ddd5 100%);
   background-attachment: fixed;
   display: flex;
   align-items: stretch;
