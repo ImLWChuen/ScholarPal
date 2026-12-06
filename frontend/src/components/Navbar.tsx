@@ -5,6 +5,7 @@ import {
   BookmarkCheck,
   ChevronUp,
   FileText,
+  Flag,
   FolderKanban,
   GraduationCap,
   LayoutGrid,
@@ -40,11 +41,13 @@ const STUDENT_NAV_ITEMS: NavItem[] = [
   { id: "applications", to: "/applications", label: "Applications", icon: FolderKanban },
   { id: "meet", to: "/interviews", label: "Meet", icon: Video },
   { id: "scholarships", to: "/scholarships", label: "Scholarships", icon: GraduationCap },
+  { id: "report", to: "/report", label: "Report", icon: Flag },
 ];
 
 const ADMIN_NAV_ITEMS: NavItem[] = [
   { id: "admin", to: "/admin", label: "Review Queue", icon: ShieldCheck },
   { id: "scholarships", to: "/scholarships", label: "Scholarships", icon: GraduationCap },
+  { id: "report", to: "/report", label: "Report", icon: Flag },
 ];
 
 export function getUserInitials(name?: string | null, email?: string | null): string {

@@ -17,6 +17,7 @@ import { ResetPasswordPage } from "../pages/ResetPasswordPage";
 import { TermsOfServicePage } from "../pages/TermsOfServicePage";
 import { PrivacyNoticePage } from "../pages/PrivacyNoticePage";
 import { NotFoundPage } from "../pages/NotFoundPage";
+import { ReportPage } from "../pages/ReportPage";
 
 import { LandingPage } from "../pages/LandingPage";
 
@@ -98,6 +99,14 @@ export const router = createBrowserRouter([
         element: (
           <ProtectedRoute>
             <ComparisonPage />
+          </ProtectedRoute>
+        ),
+      },
+      {
+        path: "report",
+        element: (
+          <ProtectedRoute>
+            <ReportPage />
           </ProtectedRoute>
         ),
       },
