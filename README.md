@@ -17,6 +17,7 @@ ScholarPal/
 │   ├── app/
 │   │   ├── api/              # API routers, v1 endpoints, and dependencies
 │   │   │   └── v1/endpoints/
+│   │   │       ├── admin_reviews.py # Administrator review and approval endpoints
 │   │   │       ├── chat.py              # Student chat messages; no confirm/cancel route
 │   │   │       ├── eligibility.py   # Deterministic evaluate, saved, and what-if endpoints
 │   │   │       ├── profile_changes.py # Profile proposal, confirm, cancel, and read API
@@ -39,14 +40,19 @@ ScholarPal/
 │   │   │   │   └── income_bands.py # Versioned DOSM reference data (not used by engine)
 │   │   │   ├── applications_interviews/
 │   │   │   └── comparison/
-│   │   ├── repositories/     # Generic async database repository patterns
+│   │   ├── repositories/     # Scholarship retrieval, review and async database access
 │   │   ├── services/         # Application service layer
 │   │   │   ├── eligibility_service.py # Batched eligibility and what-if orchestration
 │   │   │   ├── profile_change_service.py # Proposal lifecycle and atomic confirmation
 │   │   │   ├── reassessment_service.py   # Profile/version impact tasks and repair hook
+│   │   │   ├── extraction_review.py # Draft extraction and administrator review workflow
+│   │   │   ├── evidence_verification.py # Evidence checks supporting admin decisions
+│   │   │   ├── ingestion.py # Crawled-source ingestion and version lifecycle
 │   │   │   └── chat/ # Chat schemas, parser, resolver, state, renderer, and orchestrator
 │   │   ├── clients/          # External clients
-│   │   │   └── chat_llm/     # Ollama/Gemini NLU providers, router, FakeProvider
+│   │   │   ├── chat_llm/     # Ollama/Gemini NLU providers, router, FakeProvider
+│   │   │   ├── evidence_verifier/ # Local and hosted evidence-verification providers
+│   │   │   └── jev/           # TypeSafe JEV API adapter
 │   │   ├── knowledge/        # Chat prompt/examples, aliases, and response templates
 │   │   └── jobs/             # Scheduled background jobs & runner daemon
 │   │       ├── runner.py     # Scheduler container loop with healthcheck heartbeat
