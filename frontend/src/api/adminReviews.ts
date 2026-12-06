@@ -73,6 +73,64 @@ export interface AdminReviewQueueItemDto {
   created_at: string;
 }
 
+export interface ExcerptLocationDto {
+  status: string;
+  match_type: string | null;
+  score: number | null;
+  start: number | null;
+  end: number | null;
+  matched_text: string | null;
+  context: string | null;
+  warnings: string[];
+}
+
+export interface NumericPrecheckDto {
+  verdict: EvidenceLabel | null;
+  confidence: number;
+  reason_code: string;
+  qualifiers: string[];
+  explanation: string;
+}
+
+export type RequirementVerificationInsightDto = Pick<AdminReviewEvidenceCheckDto,
+  "evidence_excerpt" | "admin_notes"> & {
+  requirement_id: string;
+  admin_verdict: EvidenceLabel | null;
+  jev_label: EvidenceLabel | null;
+  probabilities: Record<string,number> | null;
+  confidence: number | null;
+  excerpt_location: ExcerptLocationDto | null;
+  numeric_precheck: NumericPrecheckDto | null;
+};
+
+export type DraftRequirementPatchDto = Omit<AdminReviewRequirementDto,
+  "id" | "created_at" | "scholarship_version_id"> & {id?: string};
+export type DraftRequiredDocumentPatchDto = Omit<AdminReviewDocumentDto,
+  "id" | "created_at" | "scholarship_version_id"> & {id?: string};
+
+export interface AdminReviewDraftUpdateRequestDto {
+  title?: string;
+  application_cycle?: string;
+  description?: string;
+  deadline?: string;
+  clear_deadline?: boolean;
+  coverage_details?: Record<string,unknown>;
+  expected_status?: VersionStatus;
+  notes?: string;
+  requirements?: DraftRequirementPatchDto[];
+  required_documents?: DraftRequiredDocumentPatchDto[];
+}
+
+export function updateAdminReviewDraft(versionId: string, payload: AdminReviewDraftUpdateRequestDto) {
+  return apiClient<AdminReviewDetailDto>(`/api/v1/admin/reviews/${encodeURIComponent(versionId)}`,
+    {method:"PATCH", body:JSON.stringify(payload)});
+}
+
+export function reverifyAdminReview(versionId: string) {
+  return apiClient<AdminReviewDetailDto>(`/api/v1/admin/reviews/${encodeURIComponent(versionId)}/reverify`,
+    {method:"POST"});
+}
+
 export interface AdminReviewDetailDto extends AdminReviewQueueItemDto {
   description: string | null;
   coverage_details: Record<string, unknown> | null;
@@ -84,6 +142,7 @@ export interface AdminReviewDetailDto extends AdminReviewQueueItemDto {
   required_documents: AdminReviewDocumentDto[];
   evidence_checks: AdminReviewEvidenceCheckDto[];
   clarification_notes: string[];
+  requirement_verifications: RequirementVerificationInsightDto[];
   audit_history: AdminReviewAuditEntryDto[];
 }
 

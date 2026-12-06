@@ -13,7 +13,8 @@ from contextlib import asynccontextmanager
 from typing import Any, TypeVar
 
 import httpx
-from pydantic import BaseModel, ValidationError
+from google import genai
+from pydantic import BaseModel
 
 from app.core.config import settings
 
@@ -77,19 +78,51 @@ class LLMClient:
         base_url: str | None = None,
         timeout_seconds: float | None = None,
         http_client: httpx.AsyncClient | None = None,
+        genai_client: Any | None = None,
+        max_retries: int | None = None,
+        ollama_fallback_enabled: bool | None = None,
+        ollama_base_url: str | None = None,
+        ollama_model: str | None = None,
+        ollama_http_client: httpx.AsyncClient | None = None,
     ) -> None:
-        self.api_key = api_key if api_key is not None else settings.LLM_API_KEY
+        key = api_key
+        if key is None:
+            key = (settings.LLM_API_KEY or "").strip()
+            if not key or key == _PLACEHOLDER_LLM_KEY:
+                key = settings.resolved_gemini_api_key
+        self.api_key = (key or "").strip()
+        if self.api_key == _PLACEHOLDER_LLM_KEY:
+            self.api_key = ""
         self.model = model or settings.LLM_MODEL
         self.base_url = (base_url or settings.LLM_API_BASE_URL).rstrip("/")
         self.timeout_seconds = (
             timeout_seconds if timeout_seconds is not None else settings.LLM_TIMEOUT_SECONDS
         )
         self._http_client = http_client
+        self._genai_client = genai_client
+        self._rest = http_client is not None or (
+            genai_client is None and self.base_url != settings.LLM_API_BASE_URL.rstrip("/")
+        )
+        self.max_retries = settings.LLM_MAX_RETRIES if max_retries is None else max_retries
+        if not 0 <= self.max_retries <= 5:
+            raise ValueError("max_retries must be between 0 and 5")
+        self.ollama_fallback_enabled = (
+            settings.LLM_OLLAMA_FALLBACK_ENABLED
+            if ollama_fallback_enabled is None
+            else ollama_fallback_enabled
+        )
+        self.ollama_base_url = (ollama_base_url or settings.OLLAMA_BASE_URL).rstrip("/")
+        self.ollama_model = ollama_model or settings.OLLAMA_MODEL
+        self._ollama_http_client = ollama_http_client
+
+    @property
+    def is_configured(self) -> bool:
+        return bool(self.api_key or self._genai_client is not None or self.ollama_fallback_enabled)
 
     @asynccontextmanager
-    async def _client_session(self):
-        if self._http_client is not None:
-            yield self._http_client
+    async def _client_session(self, injected):
+        if injected is not None:
+            yield injected
             return
         async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
             yield client
@@ -116,33 +149,96 @@ class LLMClient:
         """
         if not raw_html_or_text or not raw_html_or_text.strip():
             raise LLMExtractionError("Cannot extract structured data from empty input text.")
-        if not self.api_key or self.api_key == _PLACEHOLDER_LLM_KEY:
+        if not self.is_configured:
             raise LLMConfigurationError("LLM_API_KEY is not configured for structured extraction.")
+        if self.api_key or self._genai_client is not None:
+            try:
+                return await self._extract_with(
+                    self._gemini_text, raw_html_or_text, response_schema
+                )
+            except LLMExtractionError:
+                if not self.ollama_fallback_enabled:
+                    raise
+        return await self._extract_with(self._ollama_text, raw_html_or_text, response_schema)
 
-        endpoint = f"{self.base_url}/models/{self.model}:generateContent"
-        payload = self._build_request_payload(raw_html_or_text, response_schema)
-        headers = {
-            "Content-Type": "application/json",
-            "x-goog-api-key": self.api_key,
-        }
-
-        try:
-            async with self._client_session() as client:
-                response = await client.post(endpoint, json=payload, headers=headers)
+    async def _gemini_text(self, prompt, schema):
+        if self._rest:
+            async with self._client_session(self._http_client) as client:
+                response = await client.post(
+                    f"{self.base_url}/models/{self.model}:generateContent",
+                    json=self._build_request_payload(prompt, schema),
+                    headers={"x-goog-api-key": self.api_key},
+                )
                 response.raise_for_status()
-                response_data = response.json()
-        except httpx.HTTPError as exc:
-            raise LLMExtractionError(f"LLM API request failed: {exc}") from exc
-        except ValueError as exc:
-            raise LLMExtractionError(f"LLM API returned invalid JSON envelope: {exc}") from exc
-
-        raw_output = _extract_candidate_text(response_data)
+                return _extract_candidate_text(response.json())
+        args = {
+            "model": self.model,
+            "contents": prompt,
+            "config": {
+                "system_instruction": _SYSTEM_INSTRUCTION,
+                "temperature": 0.0,
+                "response_mime_type": "application/json",
+                "response_schema": schema,
+            },
+        }
         try:
-            parsed_json = json.loads(_strip_json_fences(raw_output))
-        except json.JSONDecodeError as exc:
-            raise LLMExtractionError(f"LLM output is not valid JSON: {exc}") from exc
+            if self._genai_client is not None:
+                response = await self._genai_client.aio.models.generate_content(**args)
+            else:
+                async with genai.Client(
+                    api_key=self.api_key, http_options={"timeout": int(self.timeout_seconds * 1000)}
+                ).aio as client:
+                    response = await client.models.generate_content(**args)
+            return response.text
+        except Exception as exc:
+            raise LLMExtractionError("Gemini structured extraction request failed.") from exc
 
-        try:
-            return response_schema.model_validate(parsed_json)
-        except ValidationError as exc:
-            raise LLMExtractionError(f"LLM output failed schema validation: {exc}") from exc
+    async def _ollama_text(self, prompt, schema):
+        async with self._client_session(self._ollama_http_client) as client:
+            response = await client.post(
+                f"{self.ollama_base_url}/api/chat",
+                json={
+                    "model": self.ollama_model,
+                    "stream": False,
+                    "options": {"temperature": 0},
+                    "format": schema.model_json_schema(),
+                    "messages": [
+                        {"role": "system", "content": _SYSTEM_INSTRUCTION},
+                        {"role": "user", "content": prompt},
+                    ],
+                },
+            )
+            response.raise_for_status()
+            data = response.json()
+            message = data.get("message") if isinstance(data, dict) else None
+            return message.get("content") if isinstance(message, dict) else None
+
+    async def _extract_with(self, generate, source: str, schema: type[T]) -> T:
+        from app.services.source_excerpt import locate_excerpt
+
+        prompt = source
+        for attempt in range(self.max_retries + 1):
+            try:
+                raw = await generate(prompt, schema)
+                if not isinstance(raw, str) or not raw.strip():
+                    raise LLMExtractionError("LLM response contained no text output.")
+                result = schema.model_validate(json.loads(_strip_json_fences(raw)))
+            except httpx.HTTPError as exc:
+                raise LLMExtractionError("LLM API request failed.") from exc
+            except (ValueError, LLMExtractionError) as exc:
+                feedback = str(exc)
+                if attempt == self.max_retries:
+                    raise LLMExtractionError(feedback) from exc
+            else:
+                if attempt == self.max_retries:
+                    return result
+                missing = [
+                    req.source_excerpt
+                    for req in getattr(result, "requirements", [])
+                    if req.source_excerpt
+                    and locate_excerpt(source, req.source_excerpt)["status"] == "not_found"
+                ]
+                if not missing:
+                    return result
+                feedback = f"Copy exact verbatim substrings for these unlocated excerpts: {missing}"
+            prompt = f"{source}\n\nCorrect the previous extraction: {feedback}"

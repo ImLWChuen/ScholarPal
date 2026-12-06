@@ -16,6 +16,7 @@ from app.domain.extraction_review.schemas import (
     AdminReviewDecisionRequest,
     AdminReviewDecisionResponse,
     AdminReviewDetail,
+    AdminReviewDraftUpdateRequest,
     AdminReviewQueueItem,
 )
 from app.domain.profile_preparation.models import User
@@ -74,6 +75,39 @@ async def get_admin_review_detail(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=str(exc),
         ) from exc
+
+
+@router.patch("/{version_id}", response_model=AdminReviewDetail)
+async def correct_draft(
+    version_id: str,
+    payload: AdminReviewDraftUpdateRequest,
+    current_admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        return await review_repository.update_draft(
+            db, version_id=version_id, admin_id=current_admin.id, payload=payload
+        )
+    except ReviewNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except StaleReviewDecisionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.post("/{version_id}/reverify", response_model=AdminReviewDetail)
+async def reverify_evidence(
+    version_id: str,
+    current_admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        return await review_repository.reverify_version(
+            db, version_id=version_id, admin_id=current_admin.id
+        )
+    except ReviewNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except StaleReviewDecisionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.post("/{version_id}/decision", response_model=AdminReviewDecisionResponse)

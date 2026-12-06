@@ -13,6 +13,7 @@ from enum import Enum
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from typing_extensions import TypedDict
 
 from app.domain.common_validators import (
     normalize_and_validate_study_level,
@@ -211,15 +212,24 @@ def _parse_non_negative_exact_int(raw: Any, field_name: str) -> int:
 class ExtractedCoverageDetails(BaseModel):
     """Structured funding and tenure coverage extracted from source text."""
 
-    model_config = ConfigDict(extra="allow", allow_inf_nan=False)
+    model_config = ConfigDict(allow_inf_nan=False)
 
     summary: str | None = None
     tuition: str | None = None
     monthly_allowance: float | None = Field(default=None, ge=0)
     monthly_stipend: float | None = Field(default=None, ge=0)
-    currency: str | None = "MYR"
+    currency: str | None = None
+    other_benefits: list[str] = Field(default_factory=list)
     bond_years: int | None = Field(default=None, ge=0)
     notes: str | None = None
+
+
+class CgpaOrSpmValue(TypedDict, total=False):
+    cgpa: float | int | str | None
+    spm_a_count: int | float | str | bool | None
+
+
+RequirementValue = bool | int | float | str | list[str] | CgpaOrSpmValue
 
 
 class ExtractedRequirement(BaseModel):
@@ -227,10 +237,19 @@ class ExtractedRequirement(BaseModel):
 
     type: RequirementType
     operator: RequirementOperator
-    value: Any
+    model_config = ConfigDict(allow_inf_nan=False)
+    value: RequirementValue
     is_mandatory: bool = True
     is_subjective: bool = False
     source_excerpt: str | None = None
+
+    @field_validator("value", mode="before")
+    @classmethod
+    def reject_boolean_cgpa(cls, value: Any) -> Any:
+        # A typed numeric union can coerce a nested JSON boolean before range validation.
+        if isinstance(value, dict) and isinstance(value.get("cgpa"), bool):
+            raise ValueError("CGPA must be a finite number, got boolean.")
+        return value
 
     @field_validator("source_excerpt", mode="before")
     @classmethod
@@ -464,6 +483,89 @@ class AdminReviewQueueItem(BaseModel):
     created_at: datetime
 
 
+class ExcerptLocationRead(BaseModel):
+    status: str
+    match_type: str | None = None
+    score: float | None = None
+    start: int | None = None
+    end: int | None = None
+    matched_text: str | None = None
+    context: str | None = None
+    warnings: list[str] = Field(default_factory=list)
+
+
+class NumericPrecheckRead(BaseModel):
+    verdict: EvidenceLabel | None = None
+    confidence: float
+    reason_code: str
+    qualifiers: list[str] = Field(default_factory=list)
+    explanation: str
+
+
+class RequirementVerificationInsight(BaseModel):
+    requirement_id: str
+    jev_label: EvidenceLabel | None = None
+    confidence: float | None = None
+    probabilities: dict[str, float] | None = None
+    evidence_excerpt: str | None = None
+    admin_verdict: EvidenceLabel | None = None
+    admin_notes: str | None = None
+    excerpt_location: ExcerptLocationRead | None = None
+    numeric_precheck: NumericPrecheckRead | None = None
+
+
+class DraftRequirementPatch(ExtractedRequirement):
+    id: str | None = Field(default=None, min_length=1)
+
+    @field_validator("id", mode="before")
+    @classmethod
+    def strip_id(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+
+class DraftRequiredDocumentPatch(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    id: str | None = Field(default=None, min_length=1)
+    name: str = Field(min_length=1, max_length=255)
+    description: str | None = Field(default=None, max_length=2000)
+    is_mandatory: bool = True
+    format_instructions: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("name", "description", "format_instructions", mode="before")
+    @classmethod
+    def clean_text(cls, value):
+        return _strip_optional_text(value)
+
+
+class AdminReviewDraftUpdateRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    title: str | None = Field(default=None, min_length=1, max_length=255)
+    description: str | None = Field(default=None, max_length=10000)
+    application_cycle: str | None = Field(default=None, min_length=1, max_length=64)
+    deadline: datetime | None = None
+    clear_deadline: bool = False
+    coverage_details: ExtractedCoverageDetails | None = None
+    requirements: list[DraftRequirementPatch] | None = None
+    required_documents: list[DraftRequiredDocumentPatch] | None = None
+    notes: str | None = Field(default=None, max_length=2000)
+    expected_status: VersionStatus | None = None
+
+    @model_validator(mode="after")
+    def validate_patch(self):
+        if self.deadline is not None and self.clear_deadline:
+            raise ValueError("Choose a deadline or clear it.")
+        if not self.clear_deadline and not any(
+            getattr(self, k) is not None
+            for k in self.model_fields_set - {"expected_status", "clear_deadline"}
+        ):
+            raise ValueError("Supply a draft correction or revision notes.")
+        for items in (self.requirements, self.required_documents):
+            ids = [item.id for item in items or [] if item.id is not None]
+            if len(set(ids)) != len(ids):
+                raise ValueError("Duplicate child ID in draft correction.")
+        return self
+
+
 class AdminReviewDetail(AdminReviewQueueItem):
     """Detailed version, source snapshot, child criteria, and evidence payload."""
 
@@ -477,6 +579,7 @@ class AdminReviewDetail(AdminReviewQueueItem):
     required_documents: list[RequiredDocumentRead] = Field(default_factory=list)
     evidence_checks: list[EvidenceCheckRead] = Field(default_factory=list)
     clarification_notes: list[str] = Field(default_factory=list)
+    requirement_verifications: list[RequirementVerificationInsight] = Field(default_factory=list)
     audit_history: list[AdminReviewAuditEntry] = Field(default_factory=list)
 
 

@@ -6,17 +6,21 @@ Requirement, and RequiredDocument records inside a single atomic transaction.
 
 from __future__ import annotations
 
+import logging
 import re
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.clients.evidence_verifier import EvidenceVerifier
 from app.clients.llm.client import LLMClient
+from app.core.config import settings
 from app.domain.eligibility_impact.models import Requirement
-from app.domain.extraction_review.models import ExtractionReview, RequiredDocument
+from app.domain.extraction_review.models import EvidenceCheck, ExtractionReview, RequiredDocument
 from app.domain.extraction_review.schemas import (
     EvidenceVerificationHandoff,
     StructuredScholarshipExtraction,
@@ -30,6 +34,7 @@ from app.repositories.retrieval_repository import (
     retrieval_repository,
 )
 from app.services.base import BaseService
+from app.services.evidence_verification import evidence_verification_service
 from app.services.ingestion import (
     RetrievalNotFoundError,
     _derive_programme_key_from_url,
@@ -91,6 +96,7 @@ class ExtractionPipelineResult:
     requirements: list[Requirement] = field(default_factory=list)
     required_documents: list[RequiredDocument] = field(default_factory=list)
     clarification: ExtractionReview | None = None
+    evidence_checks: list[EvidenceCheck] = field(default_factory=list)
 
 
 class ExtractionReviewService(BaseService[RetrievalRepository]):
@@ -242,6 +248,9 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
         retrieval_id: str,
         *,
         llm_client: LLMClient | None = None,
+        verify: bool | None = None,
+        verifier: EvidenceVerifier | None = None,
+        before_commit: Callable[[ExtractionPipelineResult], Awaitable[None]] | None = None,
     ) -> ExtractionPipelineResult:
         """
         Run structured LLM extraction against a successful retrieval snapshot and
@@ -339,6 +348,8 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
                     extracted=extracted,
                     clarification=clarification,
                 )
+                if before_commit:
+                    await before_commit(result)
                 await db.commit()
                 return result
 
@@ -405,11 +416,31 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
                 required_documents=created_documents,
                 clarification=clarification,
             )
+            if before_commit:
+                await before_commit(result)
             await db.commit()
-            return result
         except Exception:
             await db.rollback()
             raise
+
+        should_verify = settings.AUTO_VERIFY_ON_EXTRACT if verify is None else verify
+        if should_verify:
+            try:
+                result.evidence_checks = await evidence_verification_service.verify_version(
+                    db, version.id, verifier=verifier
+                )
+            except Exception:
+                logging.getLogger(__name__).warning(
+                    "Evidence verification failed for committed draft from retrieval %s",
+                    retrieval_id,
+                    exc_info=True,
+                )
+                await db.rollback()
+                for record in [version, *result.requirements, *result.required_documents]:
+                    await db.refresh(record)
+                if result.clarification:
+                    await db.refresh(result.clarification)
+        return result
 
     def build_evidence_handoffs(
         self,

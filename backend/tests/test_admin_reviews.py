@@ -191,6 +191,13 @@ async def test_admin_reviews_rbac_and_detail_with_jev_evidence(
         )
     ).status_code == 403
 
+    url = f"/api/v1/admin/reviews/{version_id}"
+    for headers, expected in (({}, 401), (student_headers, 403)):
+        assert (
+            await async_client.patch(url, headers=headers, json={"title": "Edit"})
+        ).status_code == expected
+        assert (await async_client.post(url + "/reverify", headers=headers)).status_code == expected
+
     # Admin queue & detail inspection
     admin_headers = {"Authorization": f"Bearer {ctx['admin1_token']}"}
     queue_resp = await async_client.get("/api/v1/admin/reviews", headers=admin_headers)
@@ -220,11 +227,131 @@ async def test_admin_reviews_rbac_and_detail_with_jev_evidence(
     assert detail["required_documents"][0]["name"] == "Academic Transcript"
     assert len(detail["evidence_checks"]) == 1
     assert detail["evidence_checks"][0]["jev_label"] == "supported"
+    (insight,) = detail["requirement_verifications"]
+    loc = insight["excerpt_location"]
+    assert detail["cleaned_snapshot"][loc["start"] : loc["end"]] == loc["matched_text"]
+    assert loc["status"] == "located" and loc["matched_text"] in loc["context"]
+    assert insight["numeric_precheck"]["verdict"] == "supported"
+
     assert detail["clarification_notes"] == ["Confirm bond tenure wording."]
 
     assert (
         await async_client.get("/api/v1/admin/reviews/ver-nonexistent", headers=admin_headers)
     ).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_correct_and_reverify_draft(async_client, async_db):
+    ctx = await _seed_admin_review_fixtures(async_db)
+    headers = {"Authorization": f"Bearer {ctx['admin1_token']}"}
+    quote = "Maximum age of 21 years as at the enrolment date."
+    async with async_db() as db:
+        scholarship = Scholarship(
+            id="sch-edit",
+            source_id="src-yayasan-khazanah",
+            title="Published",
+            official_portal_url=ctx["detail_url"],
+            provider="Foundation",
+        )
+        retrieval = Retrieval(
+            id="ret-edit",
+            source_id=scholarship.source_id,
+            url=ctx["detail_url"],
+            status="success",
+            cleaned_snapshot=quote,
+        )
+        draft = ScholarshipVersion(
+            id="edit",
+            scholarship_id=scholarship.id,
+            title="Original",
+            application_cycle="2026",
+            retrieval_id=retrieval.id,
+            status="draft",
+        )
+        db.add_all([scholarship, retrieval, draft])
+        await db.commit()
+    url = "/api/v1/admin/reviews/edit"
+
+    async def patch(payload):
+        return await async_client.patch(url, json=payload, headers=headers)
+
+    async def verify():
+        return await async_client.post(url + "/reverify", headers=headers)
+
+    rule = {"type": "age_max", "operator": "lte", "value": 21, "source_excerpt": quote}
+    for bad in (
+        {},
+        {"expected_status": "draft"},
+        {"clear_deadline": True, "deadline": "2027-08-01"},
+        {"requirements": [{**rule, "id": "a"}, {**rule, "id": "a"}]},
+    ):
+        assert (await patch(bad)).status_code == 422
+    assert (await patch({"title": "X", "expected_status": "deferred"})).status_code == 409
+    saved = await patch(
+        {
+            "title": "Revised",
+            "application_cycle": "2027",
+            "description": "Edited",
+            "deadline": "2027-09-01T00:00:00Z",
+            "coverage_details": {"summary": "Tuition"},
+            "requirements": [rule, rule, rule],
+            "required_documents": [{"name": "Transcript"}],
+            "notes": "Review",
+        }
+    )
+    assert saved.status_code == 200, saved.text
+    data = saved.json()
+    assert data["deadline"].startswith("2027-09-01") and data["application_cycle"] == "2027"
+    assert data["description"] == "Edited" and data["coverage_details"]["summary"] == "Tuition"
+    event = data["audit_history"][-1]
+    assert event["action"] == "version_corrected" and event["changes"]["notes"] == "Review"
+    assert (
+        event["changes"]["before"]["title"] == "Original"
+        and event["changes"]["after"]["title"] == "Revised"
+    )
+    verified = await verify()
+    assert verified.status_code == 200, verified.text
+    data = verified.json()
+    assert len(data["evidence_checks"]) == 3
+    assert "enrolment date" in " ".join(
+        data["requirement_verifications"][0]["numeric_precheck"]["qualifiers"]
+    )
+    keep, edit, remove = [r["id"] for r in data["requirements"]]
+    document = data["required_documents"][0]["id"]
+    saved = await patch(
+        {
+            "clear_deadline": True,
+            "requirements": [{**rule, "id": keep}, {**rule, "id": edit, "value": 18}],
+            "required_documents": [{"id": document, "name": "Certified transcript"}],
+        }
+    )
+    assert saved.status_code == 200, saved.text
+    data = saved.json()
+    assert (
+        data["deadline"] is None and data["required_documents"][0]["name"] == "Certified transcript"
+    )
+    assert [c["requirement_id"] for c in data["evidence_checks"]] == [keep]
+    assert remove not in {r["id"] for r in data["requirements"]}
+    data = (await verify()).json()
+    assert (
+        data["review_status"] == "draft"
+        and data["approved_at"] is None
+        and data["approved_by"] is None
+    )
+    assert {c["requirement_id"]: c["jev_label"] for c in data["evidence_checks"]} == {
+        keep: "supported",
+        edit: "contradicted",
+    }
+    assert data["audit_history"][-1]["changes"] == {"checked_count": 2}
+    assert data["audit_history"][-1]["action"] == "evidence_reverified"
+    async with async_db() as db:
+        parent = await db.get(Scholarship, "sch-edit")
+        assert parent.title == "Published" and parent.deadline is None and parent.status == "open"
+    assert (
+        await async_client.post(url + "/decision", headers=headers, json={"decision": "reject"})
+    ).status_code == 200
+    assert (await patch({"title": "Another edit"})).status_code == 409
+    assert (await verify()).status_code == 409
 
 
 @pytest.mark.asyncio
@@ -676,6 +803,13 @@ async def test_pr22_clarification_queue_superseded_approval_and_freshness_proven
     assert detail_resp.json()["application_cycle"] is None
     assert detail_resp.json()["cleaned_snapshot"].startswith("# Clarify Programme")
 
+    url = f"/api/v1/admin/reviews/{clar_item['id']}"
+    assert detail_resp.json()["requirement_verifications"] == []
+    assert (
+        await async_client.patch(url, headers=admin_headers, json={"title": "Change"})
+    ).status_code == 409
+    assert (await async_client.post(url + "/reverify", headers=admin_headers)).status_code == 409
+
     # Cannot directly decide on a versionless clarification -> 409 Conflict
     decide_clar_resp = await async_client.post(
         f"/api/v1/admin/reviews/{clar_item['id']}/decision",
@@ -743,6 +877,14 @@ async def test_pr22_clarification_queue_superseded_approval_and_freshness_proven
         headers=admin_headers,
         json={"decision": "approve"},
     )
+    for guarded in ("ver-sup-1", "ver-sup-2"):
+        url = f"/api/v1/admin/reviews/{guarded}"
+        assert (
+            await async_client.patch(url, headers=admin_headers, json={"title": "Change"})
+        ).status_code == 409
+        assert (
+            await async_client.post(url + "/reverify", headers=admin_headers)
+        ).status_code == 409
     assert approve_v2.status_code == 200
     async with async_db() as db:
         sch_reloaded = await db.get(Scholarship, "sch-superseded")

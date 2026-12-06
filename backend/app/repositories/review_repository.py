@@ -5,11 +5,12 @@ auditable lifecycle transitions, and student-facing published lookup (Phase 7).
 
 from __future__ import annotations
 
+import uuid
 from collections import defaultdict
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select, text, update
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clients.jev.client import normalize_evidence_label
@@ -25,9 +26,13 @@ from app.domain.extraction_review.schemas import (
     AdminReviewDecision,
     AdminReviewDecisionResponse,
     AdminReviewDetail,
+    AdminReviewDraftUpdateRequest,
     AdminReviewQueueItem,
     EvidenceCheckRead,
+    ExcerptLocationRead,
+    NumericPrecheckRead,
     RequiredDocumentRead,
+    RequirementVerificationInsight,
 )
 from app.domain.scholarship_discovery.models import (
     Retrieval,
@@ -90,6 +95,43 @@ def _parse_optional_iso_dt(raw: Any) -> datetime | None:
         return _to_utc(datetime.fromisoformat(raw.strip().replace("Z", "+00:00")))
     except ValueError:
         return None
+
+
+def _verification_insight(req, check, snapshot):
+    from app.services.numeric_verifier import verify_numeric_claim
+    from app.services.source_excerpt import locate_excerpt
+
+    excerpt = req.source_excerpt or (check.evidence_excerpt if check else None)
+    loc = locate_excerpt(snapshot, excerpt) if snapshot else None
+    numeric = verify_numeric_claim(
+        req_type=req.type,
+        operator=req.operator,
+        value=req.value,
+        source_excerpt=excerpt,
+        excerpt_location=loc,
+    )
+    admin_label = None
+    if check and check.admin_verdict:
+        # Historical free-text decisions remain available on EvidenceCheckRead.
+        try:
+            admin_label = normalize_evidence_label(check.admin_verdict)
+        except ValueError:
+            pass
+    return RequirementVerificationInsight(
+        requirement_id=req.id,
+        jev_label=normalize_evidence_label(check.jev_label) if check else None,
+        confidence=check.confidence if check else None,
+        probabilities=check.probabilities if check else None,
+        admin_verdict=admin_label,
+        admin_notes=check.admin_notes if check else None,
+        evidence_excerpt=check.evidence_excerpt if check else None,
+        excerpt_location=ExcerptLocationRead.model_validate(loc)
+        if loc
+        else ExcerptLocationRead(
+            status="unverified", warnings=["No cleaned_snapshot available on retrieval."]
+        ),
+        numeric_precheck=NumericPrecheckRead.model_validate(numeric.model_dump()),
+    )
 
 
 def _build_queue_item(
@@ -413,6 +455,7 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
             entity_id=version_id,
         )
 
+        checks_by_req = {check.requirement_id: check for check in evidence_checks}
         queue_item = _build_queue_item(version, scholarship, retrieval, evidence_checks)
         return AdminReviewDetail(
             **queue_item.model_dump(),
@@ -422,6 +465,14 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
             retrieval_error=retrieval.error if retrieval else None,
             content_hash=retrieval.content_hash if retrieval else None,
             cleaned_snapshot=retrieval.cleaned_snapshot if retrieval else None,
+            requirement_verifications=[
+                _verification_insight(
+                    req,
+                    checks_by_req.get(req.id),
+                    retrieval.cleaned_snapshot if retrieval else None,
+                )
+                for req in reqs
+            ],
             requirements=[RequirementRead.model_validate(req) for req in reqs],
             required_documents=[RequiredDocumentRead.model_validate(doc) for doc in docs],
             evidence_checks=[
@@ -436,6 +487,171 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
             clarification_notes=clarification_notes,
             audit_history=[AdminReviewAuditEntry.model_validate(entry) for entry in audit_rows],
         )
+
+    async def _editable_version(self, db, version_id, expected_status=None):
+        if not supports_row_locks(db):
+            await db.execute(
+                update(ScholarshipVersion)
+                .where(ScholarshipVersion.id == version_id)
+                .values(version_number=ScholarshipVersion.version_number)
+            )
+        version = await db.scalar(
+            with_row_lock(select(ScholarshipVersion).where(ScholarshipVersion.id == version_id), db)
+        )
+        if version is None:
+            clarification = await db.get(ExtractionReview, version_id)
+            if clarification and _is_versionless_clarification(clarification):
+                raise StaleReviewDecisionError(
+                    "A versionless clarification cannot be edited or verified."
+                )
+            raise ReviewNotFoundError(f"Unknown scholarship version '{version_id}'.")
+        await db.scalar(
+            with_row_lock(
+                select(Scholarship.id).where(Scholarship.id == version.scholarship_id), db
+            )
+        )
+        if version.status in _TERMINAL_STATUSES or (
+            expected_status and version.status != expected_status.value
+        ):
+            raise StaleReviewDecisionError(f"Version is currently '{version.status}'.")
+        if await db.scalar(
+            select(ScholarshipVersion.id)
+            .where(
+                ScholarshipVersion.scholarship_id == version.scholarship_id,
+                ScholarshipVersion.application_cycle == version.application_cycle,
+                ScholarshipVersion.version_number > version.version_number,
+                ScholarshipVersion.status == VersionStatus.APPROVED.value,
+            )
+            .limit(1)
+        ):
+            raise StaleReviewDecisionError("A newer approved version supersedes this draft.")
+        return version
+
+    async def _sync_children(self, db, version_id, model, items):
+        existing = {
+            row.id: row
+            for row in await db.scalars(
+                select(model).where(model.scholarship_version_id == version_id)
+            )
+        }
+        stale = set()
+        for item in items:
+            values = item.model_dump(mode="json", exclude={"id"})
+            row = existing.pop(item.id, None)
+            if row is None:
+                prefix = "req" if model is Requirement else "doc"
+                db.add(
+                    model(
+                        id=f"{prefix}_{uuid.uuid4().hex[:12]}",
+                        scholarship_version_id=version_id,
+                        **values,
+                    )
+                )
+                continue
+            if model is Requirement and any(
+                getattr(row, k) != values[k]
+                or (k == "value" and type(row.value) is not type(values[k]))
+                for k in ("type", "operator", "value", "is_subjective", "source_excerpt")
+            ):
+                stale.add(row.id)
+            for key, value in values.items():
+                setattr(row, key, value)
+        if model is Requirement and (stale or existing):
+            await db.execute(
+                delete(EvidenceCheck).where(
+                    EvidenceCheck.scholarship_version_id == version_id,
+                    EvidenceCheck.requirement_id.in_(stale.union(existing)),
+                )
+            )
+        for row in existing.values():
+            await db.delete(row)
+
+    async def update_draft(
+        self,
+        db: AsyncSession,
+        *,
+        version_id: str,
+        admin_id: str,
+        payload: AdminReviewDraftUpdateRequest,
+    ) -> AdminReviewDetail:
+        try:
+            version = await self._editable_version(db, version_id, payload.expected_status)
+            if payload.application_cycle and payload.application_cycle != version.application_cycle:
+                if await db.scalar(
+                    select(ScholarshipVersion.id).where(
+                        ScholarshipVersion.scholarship_id == version.scholarship_id,
+                        ScholarshipVersion.application_cycle == payload.application_cycle,
+                        ScholarshipVersion.version_number == version.version_number,
+                        ScholarshipVersion.id != version_id,
+                    )
+                ):
+                    raise StaleReviewDecisionError("This cycle already has that version number.")
+            updates = payload.model_dump(
+                exclude_none=True,
+                exclude={
+                    "clear_deadline",
+                    "notes",
+                    "expected_status",
+                    "requirements",
+                    "required_documents",
+                },
+            )
+            if payload.clear_deadline:
+                updates["deadline"] = None
+            sections = set(updates) | {
+                k for k in ("requirements", "required_documents") if getattr(payload, k) is not None
+            }
+            before = (await self.get_review_detail(db, version_id)).model_dump(
+                mode="json", include=sections
+            )
+            for key, value in updates.items():
+                setattr(version, key, value)
+            for model, items in (
+                (Requirement, payload.requirements),
+                (RequiredDocument, payload.required_documents),
+            ):
+                if items is not None:
+                    await self._sync_children(db, version_id, model, items)
+            await db.flush()
+            after = (await self.get_review_detail(db, version_id)).model_dump(
+                mode="json", include=sections
+            )
+            await audit_log_repository.record_event(
+                db,
+                actor_id=admin_id,
+                action="version_corrected",
+                entity_type="scholarship_version",
+                entity_id=version_id,
+                changes={"before": before, "after": after, "notes": payload.notes},
+                commit=False,
+            )
+            await db.commit()
+        except Exception:
+            await db.rollback()
+            raise
+        return await self.get_review_detail(db, version_id)
+
+    async def reverify_version(
+        self, db: AsyncSession, *, version_id: str, admin_id: str
+    ) -> AdminReviewDetail:
+        from app.services.evidence_verification import evidence_verification_service
+
+        try:
+            await self._editable_version(db, version_id)
+            checks = await evidence_verification_service.verify_version(db, version_id)
+            await audit_log_repository.record_event(
+                db,
+                actor_id=admin_id,
+                action="evidence_reverified",
+                entity_type="scholarship_version",
+                entity_id=version_id,
+                changes={"checked_count": len(checks)},
+                commit=True,
+            )
+        except Exception:
+            await db.rollback()
+            raise
+        return await self.get_review_detail(db, version_id)
 
     async def apply_decision(
         self,
