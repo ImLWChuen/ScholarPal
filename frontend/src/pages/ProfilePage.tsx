@@ -1801,7 +1801,7 @@ export const ProfilePage: React.FC = () => {
           </div>
 
           <div className="lg-about-fields-grid">
-            <div className="lg-about-field">
+            <div className="lg-about-field is-full">
               <div className="lg-field-label-row">
                 <label className="lg-about-label" htmlFor="sp-primary-email">
                   Primary Email
@@ -1824,7 +1824,7 @@ export const ProfilePage: React.FC = () => {
               )}
             </div>
 
-            <div className="lg-about-field">
+            <div className="lg-about-field is-full">
               <div className="lg-field-label-row">
                 <label className="lg-about-label" htmlFor="sp-sec-email">
                   Secondary Email
