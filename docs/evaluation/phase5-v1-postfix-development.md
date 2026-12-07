@@ -170,6 +170,8 @@ or satisfy the sealed-set gate.
 - Workload: three synthetic, non-mutating help questions. Each was checked to bypass `parse_fast`
   and the deterministic refusal guards, so the measured requests exercised the model path. No
   proposal or profile-change operation was sent.
+- Model comparison: only `qwen2.5:3b-instruct` was installed locally, so no same-size alternate
+  model was available for comparison.
 
 | Concurrent users | Requests | Successful | p50 | p95 | Maximum | Throughput |
 |---:|---:|---:|---:|---:|---:|---:|
