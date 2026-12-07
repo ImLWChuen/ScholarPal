@@ -12,14 +12,17 @@
     "test": "npm run test:workspace && vitest run src",
     "preview": "vite preview",
     "generate:types": "python ../scripts/openapi_to_typescript.py",
-    "test:workspace": "node --test tests/workspaceIntegration.test.mjs"
+    "test:workspace": "node --test tests/workspaceIntegration.test.mjs tests/resumeParser.test.mjs"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.108.0",
     "lucide-react": "^1.76.0",
+    "mammoth": "^1.13.1",
+    "pdfjs-dist": "^6.5.438",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "react-router-dom": "^7.18.6"
+    "react-router-dom": "^7.18.6",
+    "tesseract.js": "^7.0.0"
   },
   "devDependencies": {
     "@testing-library/react": "^16.3.3",

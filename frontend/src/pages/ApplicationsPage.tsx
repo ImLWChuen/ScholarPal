@@ -22,8 +22,14 @@ import {
   useDeleteApplication,
   useUpdateApplication,
 } from "../features/applications/hooks";
+import { useAuth } from "../features/auth/AuthContext";
+import { useMyProfile } from "../features/profile/hooks";
 import { ApplicationStage } from "../types";
 import type { ApplicationRead } from "../types/api";
+import {
+  loadSupplementaryProfile,
+  subscribeProfileMediaChanges,
+} from "../utils/profileMedia";
 
 const STAGES: ApplicationStage[] = [
   ApplicationStage.SAVED,
@@ -53,6 +59,8 @@ function formatDate(iso: string | null | undefined): string | null {
 
 export const ApplicationsPage: React.FC = () => {
   const { hash } = useLocation();
+  const { user, isAuthenticated } = useAuth();
+  const { data: studentProfile } = useMyProfile(isAuthenticated);
   const {
     data: applications = [],
     isLoading,
@@ -60,6 +68,17 @@ export const ApplicationsPage: React.FC = () => {
     error,
     refetch,
   } = useApplications();
+
+  const [qualifications, setQualifications] = useState(
+    () => loadSupplementaryProfile(user?.id).academicQualifications
+  );
+
+  useEffect(() => {
+    const sync = () =>
+      setQualifications(loadSupplementaryProfile(user?.id).academicQualifications);
+    sync();
+    return subscribeProfileMediaChanges(sync);
+  }, [user?.id]);
 
   const updateApplicationMutation = useUpdateApplication();
   const deleteApplicationMutation = useDeleteApplication();
@@ -438,6 +457,41 @@ export const ApplicationsPage: React.FC = () => {
                             <div className="card-readiness-wrapper">
                               <ReadinessBar readiness={app.readiness ?? null} compact={true} />
                             </div>
+
+                            {/* Applicant Academic Qualifications Summary */}
+                            {(qualifications.length > 0 || studentProfile?.study_level) && (
+                              <div className="lg-app-qual-strip">
+                                <span className="lg-app-qual-heading">
+                                  Applicant Qualifications
+                                </span>
+                                <div className="lg-app-qual-chips">
+                                  {qualifications.length > 0 ? (
+                                    qualifications.map((q) => (
+                                      <span
+                                        key={q.id}
+                                        className={`lg-app-qual-chip ${
+                                          q.status === "Ongoing" ? "is-ongoing" : ""
+                                        }`}
+                                      >
+                                        <span>
+                                          {q.status === "Ongoing"
+                                            ? `Ongoing: ${q.level}`
+                                            : `${q.level} (${q.status})`}
+                                        </span>
+                                        {q.program && <span>· {q.program}</span>}
+                                      </span>
+                                    ))
+                                  ) : (
+                                    <span className="lg-app-qual-chip is-ongoing">
+                                      Ongoing: {studentProfile?.study_level}
+                                      {studentProfile?.field_of_study
+                                        ? ` · ${studentProfile.field_of_study}`
+                                        : ""}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            )}
 
                             {/* Portal Submission Reference Tag */}
                             {app.submission_reference && (
