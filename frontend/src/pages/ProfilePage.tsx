@@ -37,6 +37,7 @@ import type {
 } from "../types/api";
 import {
   AcademicQualificationItem,
+  EXAM_TYPE_OPTIONS_BY_LEVEL,
   LeadershipHighlightItem,
   loadSupplementaryProfile,
   QUALIFICATION_LEVELS,
@@ -786,6 +787,8 @@ export const ProfilePage: React.FC = () => {
     const item: AcademicQualificationItem = {
       id: `qual-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       level,
+      examType: "",
+      examTypeCustom: "",
       status: level === "Degree" ? "Ongoing" : "Completed",
       institution: "",
       program: "",
@@ -2372,6 +2375,43 @@ export const ProfilePage: React.FC = () => {
 
                     <div className="lg-qual-fields-grid">
                       <div className="lg-about-field">
+                        <label className="lg-about-label">Exam / Test</label>
+                        <select
+                          className="lg-about-select"
+                          value={qual.examType}
+                          onChange={(e) =>
+                            handleUpdateQualification(qual.id, "examType", e.target.value)
+                          }
+                        >
+                          {(EXAM_TYPE_OPTIONS_BY_LEVEL[qual.level] ?? ["", "Other"]).map(
+                            (opt) => (
+                              <option key={opt || "empty"} value={opt}>
+                                {opt || "Select exam / test..."}
+                              </option>
+                            )
+                          )}
+                        </select>
+                      </div>
+
+                      {qual.examType === "Other" && (
+                        <div className="lg-about-field">
+                          <label className="lg-about-label">Other: Please State</label>
+                          <input
+                            className="lg-about-input"
+                            value={qual.examTypeCustom}
+                            onChange={(e) =>
+                              handleUpdateQualification(
+                                qual.id,
+                                "examTypeCustom",
+                                e.target.value
+                              )
+                            }
+                            placeholder="e.g. IB MYP / Australian Year 12"
+                          />
+                        </div>
+                      )}
+
+                      <div className="lg-about-field">
                         <label className="lg-about-label">Status</label>
                         <select
                           className="lg-about-select"
@@ -2439,7 +2479,16 @@ export const ProfilePage: React.FC = () => {
                   <>
                     <div className="lg-qual-section-head">
                       <div className="lg-qual-level-title">
-                        <span>{qual.level}</span>
+                        <span>
+                          {qual.level}
+                          {qual.examType
+                            ? ` · ${
+                                qual.examType === "Other"
+                                  ? qual.examTypeCustom.trim() || "Other"
+                                  : qual.examType
+                              }`
+                            : ""}
+                        </span>
                       </div>
                       {qual.status === "Ongoing" && (
                         <span className="lg-qual-status-pill is-ongoing">

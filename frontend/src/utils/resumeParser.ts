@@ -753,6 +753,19 @@ export function parseResumeText(rawText: string, options: ParseOptions = {}): Pa
       const block = e.lines.join("\n");
       const ongoing = e.ongoingMarker || (e.endYear !== null && e.endYear > thisYear) || (e.endYear === thisYear && /expected/i.test(block));
       const level = e.level as QualificationLevel;
+      let examType = "";
+      if (level === "High School") {
+        if (/\bspm\b/i.test(block)) examType = "SPM";
+        else if (/\b(o-?\s?level|igcse)\b/i.test(block)) examType = "O-Level / IGCSE";
+        else if (/\buec\b/i.test(block)) examType = "UEC";
+      } else if (level === "Foundation") {
+        if (/\b(pspm|matriculation|matrikulasi)\b/i.test(block)) examType = "PSPM (Matriculation)";
+        else if (/\bstpm\b/i.test(block)) examType = "STPM";
+        else if (/\ba-?\s?level\b/i.test(block)) examType = "A-Level";
+        else if (/\bstam\b/i.test(block)) examType = "STAM";
+        else if (/\b(ib diploma)\b/i.test(block)) examType = "IB Diploma";
+        else if (/\b(foundation|asasi)\b/i.test(block)) examType = "Asasi / Foundation";
+      }
       const grade =
         level === "High School" || level === "Foundation"
           ? extractSpmSummary(block) ?? extractGradeLine(block) ?? ""
@@ -760,6 +773,8 @@ export function parseResumeText(rawText: string, options: ParseOptions = {}): Pa
       return {
         id: `qual-doc-${Date.now()}-${i}`,
         level,
+        examType,
+        examTypeCustom: "",
         status: ongoing ? "Ongoing" : "Completed",
         institution: e.institution,
         program: e.program,
@@ -777,6 +792,8 @@ export function parseResumeText(rawText: string, options: ParseOptions = {}): Pa
       target = {
         id: `qual-doc-${Date.now()}-subj`,
         level: "High School",
+        examType: /\bspm\b/i.test(text) ? "SPM" : "",
+        examTypeCustom: "",
         status: "Completed",
         institution: "",
         program: "",

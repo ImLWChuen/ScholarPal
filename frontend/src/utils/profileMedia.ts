@@ -30,6 +30,8 @@ export interface AcademicSubjectGrade {
 export interface AcademicQualificationItem {
   id: string;
   level: QualificationLevel;
+  examType: string;
+  examTypeCustom: string;
   status: QualificationStatus;
   institution: string;
   program: string;
@@ -37,6 +39,31 @@ export interface AcademicQualificationItem {
   period: string;
   subjects: AcademicSubjectGrade[];
 }
+
+export const EXAM_TYPE_OPTIONS_BY_LEVEL: Record<QualificationLevel, string[]> = {
+  "High School": ["", "SPM", "O-Level / IGCSE", "UEC", "PT3 / PMR", "Other"],
+  Foundation: [
+    "",
+    "PSPM (Matriculation)",
+    "STPM",
+    "A-Level",
+    "STAM",
+    "Asasi / Foundation",
+    "IB Diploma",
+    "SAM / AUSMAT",
+    "Other",
+  ],
+  Diploma: [
+    "",
+    "Diploma",
+    "Higher National Diploma (HND)",
+    "Advanced Diploma",
+    "Other",
+  ],
+  Degree: ["", "Bachelor's Degree (Hons)", "Bachelor's Degree", "Dual Degree", "Other"],
+  Master: ["", "Master's (Coursework)", "Master's (Research)", "MBA", "Other"],
+  PhD: ["", "PhD / Doctor of Philosophy", "Professional Doctorate", "Other"],
+};
 
 export interface LeadershipHighlightItem {
   id: string;
@@ -162,6 +189,8 @@ export function loadSupplementaryProfile(userId?: string | null): SupplementaryP
       return {
         id: String(rec.id || `qual-${Date.now()}`),
         level: (rec.level as QualificationLevel) || "Degree",
+        examType: String(rec.examType ?? ""),
+        examTypeCustom: String(rec.examTypeCustom ?? ""),
         status: (rec.status as QualificationStatus) || "Ongoing",
         institution: String(rec.institution ?? ""),
         program: String(rec.program ?? ""),
