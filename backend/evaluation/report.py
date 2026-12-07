@@ -60,6 +60,13 @@ def build_report(
     slot_precision = _pct(tp / (tp + fp) if tp + fp else None)
     slot_recall = _pct(tp / (tp + fn) if tp + fn else None)
     metadata = run.get("metadata", {})
+    validity_note = (
+        "> Gold-label fake runs test plumbing only; they are not model quality results and "
+        "cannot pass the go-gate."
+        if metadata.get("provider") == "fake"
+        else "> Real-provider scores describe this model and dataset configuration only; "
+        "independent validation requires a pre-registered sealed set with intact custody."
+    )
     lines = [
         "# ScholarPal assistant evaluation",
         "",
@@ -70,10 +77,7 @@ def build_report(
         f"- Git commit: {metadata.get('git_commit', 'unknown')}",
         f"- Run date UTC: {metadata.get('date_utc', 'unknown')}",
         "",
-        (
-            "> Gold-label fake runs test plumbing only; they are not model quality results "
-            "and cannot pass the go-gate."
-        ),
+        validity_note,
         "",
         "## Accuracy with 95% Wilson intervals",
         "",

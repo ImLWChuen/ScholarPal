@@ -214,6 +214,7 @@ def test_wilson_interval_and_report_include_uncertainty(cases: list[dict]) -> No
     }
     report, metrics = build_report(run, cases, split="test")
     assert "95% Wilson intervals" in report
+    assert "Gold-label fake runs test plumbing only" in report
     assert "fake replay is plumbing-only" in " ".join(metrics["threshold_failures"])
     assert any("missing concurrency levels" in item for item in metrics["threshold_failures"])
 
@@ -237,4 +238,6 @@ def test_model_report_requires_1_3_5_concurrency_measurements(cases: list[dict])
     }
     report, metrics = build_report(run, cases, split="test", latency_benchmark=benchmark)
     assert "| 5 | 2/2 |" in report
+    assert "Real-provider scores describe this model" in report
+    assert "Gold-label fake runs test plumbing only" not in report
     assert not any("missing concurrency levels" in item for item in metrics["threshold_failures"])
