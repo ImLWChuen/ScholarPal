@@ -1,10 +1,16 @@
 import { apiClient } from "./client";
 import type {
+  EligibilityEvaluationBatch,
   EligibilityEvaluationRequest,
   EligibilityEvaluationResult,
   EligibilityWhatIfRequest,
   EligibilityWhatIfResponse,
+  ScholarshipRead,
 } from "../types/api";
+
+export async function listPublishedScholarships(): Promise<ScholarshipRead[]> {
+  return apiClient<ScholarshipRead[]>("/api/v1/scholarships?limit=200");
+}
 
 export async function evaluateScholarshipEligibility(
   scholarshipId: string
@@ -23,4 +29,8 @@ export async function evaluateWhatIfEligibility(
     method: "POST",
     body: JSON.stringify(payload),
   });
+}
+
+export async function getSavedEligibility(): Promise<EligibilityEvaluationBatch> {
+  return apiClient<EligibilityEvaluationBatch>("/api/v1/eligibility/saved");
 }

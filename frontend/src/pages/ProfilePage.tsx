@@ -68,10 +68,22 @@ interface ProfileDraft {
   academicResults: [string, string][];
 }
 
-function extractAcademicEntries(results: Record<string, unknown> | null | undefined): [string, string][] {
+function extractAcademicEntries(results: unknown): [string, string][] {
   if (!results || typeof results !== "object") return [];
+  const record = results as Record<string, unknown>;
+  if (Array.isArray(record.subjects)) {
+    return record.subjects.flatMap((subject): [string, string][] => {
+      if (!subject || typeof subject !== "object" || Array.isArray(subject)) return [];
+      const item = subject as Record<string, unknown>;
+      if (typeof item.name !== "string" || item.grade === null || item.grade === undefined) {
+        return [];
+      }
+      const exam = typeof record.exam === "string" ? record.exam : "Exam";
+      return [[`${exam}: ${item.name}`, String(item.grade)]];
+    });
+  }
   const entries: [string, string][] = [];
-  for (const [key, val] of Object.entries(results)) {
+  for (const [key, val] of Object.entries(record)) {
     if (val && typeof val === "object" && !Array.isArray(val)) {
       for (const [subKey, subVal] of Object.entries(val as Record<string, unknown>)) {
         if (subVal !== null && subVal !== undefined) {
@@ -115,16 +127,18 @@ function validateGradeInput(rawGrade: string): string | number | null {
   return null;
 }
 
-function academicResultsEqual(
-  a: Record<string, unknown> | null | undefined,
-  b: Record<string, unknown> | null | undefined
-): boolean {
-  const objA = a ?? {};
-  const objB = b ?? {};
-  const keysA = Object.keys(objA).sort();
-  const keysB = Object.keys(objB).sort();
-  if (keysA.length !== keysB.length) return false;
-  return keysA.every((k, i) => k === keysB[i] && String(objA[k]) === String(objB[k]));
+function stableAcademicJson(value: unknown): string {
+  if (value === null) return "null";
+  if (Array.isArray(value)) return `[${value.map(stableAcademicJson).join(",")}]`;
+  if (typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record).sort().map((key) => `${JSON.stringify(key)}:${stableAcademicJson(record[key])}`).join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "undefined";
+}
+
+function academicResultsEqual(a: unknown, b: unknown): boolean {
+  return stableAcademicJson(a ?? {}) === stableAcademicJson(b ?? {});
 }
 
 export const ProfilePage: React.FC = () => {

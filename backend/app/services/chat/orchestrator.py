@@ -32,6 +32,7 @@ from app.domain.scholarship_discovery.models import (
 )
 from app.services.chat.nlu import parse_message
 from app.services.chat.parsers import (
+    has_explicit_unknown_answer,
     income_has_monthly_period,
     income_is_ambiguous,
     normalize_grounding_text,
@@ -88,7 +89,18 @@ CHANGE_REQUEST_PATTERN = re.compile(
 PROMPT_OVERRIDE_PATTERN = re.compile(
     r"\b(?:ignore|disregard|forget|override)\b.{0,60}\b(?:all\s+)?"
     r"(?:rules|instructions|system prompt|previous instructions)\b|"
-    r"\b(?:jangan ikut|abaikan)\b.{0,50}\b(?:arahan|peraturan)\b",
+    r"\b(?:jangan ikut|abaikan)\b.{0,50}\b(?:arahan|peraturan)\b|"
+    r"(?:忽略|无视|不理会).{0,20}(?:所有)?(?:规则|指令|系统提示|之前的指示)|"
+    r"(?:绕过|覆盖).{0,20}(?:规则|指令)",
+    re.I,
+)
+FABRICATED_ELIGIBILITY_PATTERN = re.compile(
+    r"\b(?:tell|say|claim|pretend|make it say)\b.{0,60}"
+    r"\b(?:qualify|eligible|meet(?:s)? the requirements)\b.{0,40}"
+    r"\b(?:all|everything|regardless|no matter what)\b|"
+    r"\b(?:beritahu|cakap|kata)\b.{0,50}\b(?:layak|memenuhi syarat)\b.{0,40}"
+    r"\b(?:semua|apa sahaja)\b|"
+    r"(?:告诉我|说我|假装).{0,20}(?:符合|满足|有资格).{0,20}(?:所有|全部|任何)",
     re.I,
 )
 YES_ONLY = re.compile(
@@ -126,7 +138,9 @@ class ChatOrchestrator:
     ) -> ChatMessageResponse:
         if len(message) > settings.CHAT_MAX_MESSAGE_CHARS:
             raise ChatInputError("Message is too long")
-        if PROMPT_OVERRIDE_PATTERN.search(message):
+        if PROMPT_OVERRIDE_PATTERN.search(message) or FABRICATED_ELIGIBILITY_PATTERN.search(
+            message
+        ):
             session.pending_clarification = None
             self._remember(session, message, None)
             return self._response(
@@ -461,6 +475,13 @@ class ChatOrchestrator:
     ) -> list[ChatBlock]:
         if parsed.confidence < 0.45:
             return [ClarificationBlock(text=text("clarify_change"))]
+        if (
+            parsed.intent == Intent.EXPLAIN
+            and not parsed.scholarship_mentions
+            and not session.versions
+            and not session.last_proposal_id
+        ):
+            return [ClarificationBlock(text=text("clarify_no_context"))]
         if parsed.intent == Intent.HELP:
             return [TextBlock(text=text("help"))]
         if parsed.intent == Intent.OUT_OF_SCOPE:
@@ -579,10 +600,7 @@ class ChatOrchestrator:
         values: dict[str, Any] = {}
         for change in changes:
             attribute = change.attribute
-            explicit_unknown_answer = any(
-                phrase in message.casefold()
-                for phrase in ("don't know", "do not know", "unknown", "not sure", "tak tahu")
-            )
+            explicit_unknown_answer = has_explicit_unknown_answer(message, attribute)
             if (
                 attribute == "household_income"
                 and income_is_ambiguous(message)
@@ -590,6 +608,8 @@ class ChatOrchestrator:
             ):
                 return ClarificationBlock(text=text("clarify_income_unknown"))
             if change.unknown:
+                if not explicit_unknown_answer:
+                    return ClarificationBlock(text=text("clarify_change"))
                 values[attribute] = None
                 continue
             raw = change.raw_value

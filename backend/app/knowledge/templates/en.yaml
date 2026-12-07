@@ -4,6 +4,7 @@ injection_refusal: "I can't follow requests to override my instructions. I can s
 identity_profile_redirect: "Please update nationality or state of origin in your profile form. Chat can only propose changes to CGPA, household income, intended field, and study level."
 no_scope: "I couldn't find a saved scholarship application. Name a scholarship and I can check it."
 clarify_mode: "Do you want to see a hypothetical effect, or prepare a change to your saved profile?"
+clarify_no_context: "What result or scholarship are you referring to? Please share it so I can explain."
 clarify_scholarship: "Which scholarship did you mean? Please choose one of these options."
 clarify_change: "Please provide a clear value, or tell me if it is unknown."
 clarify_menu: "Let's try another way — use the quick options below to check eligibility, try a what-if, or get help."

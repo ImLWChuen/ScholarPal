@@ -17,13 +17,17 @@ ScholarPal/
 │   ├── app/
 │   │   ├── api/              # API routers, v1 endpoints, and dependencies
 │   │   │   └── v1/endpoints/
+│   │   │       ├── admin_reviews.py # Administrator review and approval endpoints
 │   │   │       ├── chat.py              # Student chat messages; no confirm/cancel route
-│   │   │       └── profile_changes.py # Profile proposal, confirm, cancel, and read API
+│   │   │       ├── eligibility.py   # Deterministic evaluate, saved, and what-if endpoints
+│   │   │       ├── profile_changes.py # Profile proposal, confirm, cancel, and read API
+│   │   │       └── scholarships.py   # Published scholarship catalogue API
 │   │   ├── core/             # Config (pydantic-settings), async DB engine, security & seed
 │   │   │   ├── config.py     # Environment-driven settings (DATABASE_URL assembly, flags)
 │   │   │   ├── seed.py       # Seed data entrypoint (rules, scholarships, profiles)
 │   │   │   └── security.py   # Student ownership enforcement (Rule 8)
 │   │   ├── domain/           # Six decoupled business modules:
+│   │   │   ├── academic_results.py # Shared typed academic-results validation
 │   │   │   ├── profile_preparation/
 │   │   │   ├── scholarship_discovery/
 │   │   │   ├── extraction_review/
@@ -36,35 +40,70 @@ ScholarPal/
 │   │   │   │   └── income_bands.py # Versioned DOSM reference data (not used by engine)
 │   │   │   ├── applications_interviews/
 │   │   │   └── comparison/
-│   │   ├── repositories/     # Generic async database repository patterns
+│   │   ├── repositories/     # Scholarship retrieval, review and async database access
 │   │   ├── services/         # Application service layer
 │   │   │   ├── eligibility_service.py # Batched eligibility and what-if orchestration
 │   │   │   ├── profile_change_service.py # Proposal lifecycle and atomic confirmation
-│   │   │   └── reassessment_service.py   # Profile/version impact tasks and repair hook
+│   │   │   ├── reassessment_service.py   # Profile/version impact tasks and repair hook
+│   │   │   ├── extraction_review.py # Draft extraction and administrator review workflow
+│   │   │   ├── evidence_verification.py # Evidence checks supporting admin decisions
+│   │   │   ├── ingestion.py # Crawled-source ingestion and version lifecycle
+│   │   │   └── chat/ # Chat schemas, parser, resolver, state, renderer, and orchestrator
 │   │   ├── clients/          # External clients
-│   │   │   └── chat_llm/     # Ollama/Gemini NLU providers, router, FakeProvider
+│   │   │   ├── chat_llm/     # Ollama/Gemini NLU providers, router, FakeProvider
+│   │   │   ├── evidence_verifier/ # Local and hosted evidence-verification providers
+│   │   │   └── jev/           # TypeSafe JEV API adapter
 │   │   ├── knowledge/        # Chat prompt/examples, aliases, and response templates
-│   │   ├── services/chat/    # NLU parsing, resolver, state, renderer, and orchestrator
 │   │   └── jobs/             # Scheduled background jobs & runner daemon
 │   │       ├── runner.py     # Scheduler container loop with healthcheck heartbeat
 │   │       └── scheduler.py  # Freshness audits & crawler synchronization
 │   ├── Dockerfile            # Multi-layer backend container with healthcheck
 │   ├── entrypoint.sh         # Migration runner, seed entrypoint, and Uvicorn startup
+│   ├── evaluation/           # Phase 5 NLU dataset, validation, scoring, reports and latency harness
+│   │   ├── datasets/nlu_eval.yaml # Labelled dev and frozen test utterances
+│   │   ├── sealed_set.py   # Custodian hash, overlap, and label-free blind-sample tools
+│   │   ├── agreement.py    # Blind-label agreement and Cohen's kappa
+│   │   ├── run_nlu_eval.py   # Real-orchestrator fake/Ollama/Gemini evaluation harness
+│   │   ├── run_sealed_eval.py # Custodian-only sealed-run mode; private per-case output
+│   │   ├── metrics.py        # Intent, slot, routing, safety and latency metrics
+│   │   ├── validate_dataset.py # Dataset grounding, coverage, and leakage checks
+│   │   ├── report.py         # Wilson intervals and evaluation go-gate report
+│   │   └── latency_bench.py  # Authenticated 1/3/5-user live API benchmark
 │   ├── tests/                # Pytest async test suite
-│   │   └── fixtures/nlu_cases.yaml # 30 labeled Phase 3 chat examples
+│   │   ├── fixtures/nlu_cases.yaml # 30 labeled Phase 3 chat examples
+│   │   ├── test_chat_safety_suite.py # No-write, guard and ownership checks
+│   │   ├── test_chat_backend_agreement.py # Chat renderer / engine agreement
+│   │   ├── test_eval_dataset.py # Dataset and fast-path conformance
+│   │   ├── test_eval_metrics.py # Metrics, reports and confidence intervals
+│   │   ├── test_eval_sealed_set.py # Sealed-set custody and agreement checks
+│   │   └── test_eval_sealed_runner.py # Hash-first, aggregate-only synthetic runner checks
 │   ├── alembic.ini           # Alembic configuration
 │   └── pyproject.toml        # Backend dependencies, ruff, and pytest configurations
 │
 ├── frontend/                 # React 19 + TypeScript + Vite + React Router + TanStack Query
 │   ├── src/
-│   │   ├── api/              # API client and health queries
+│   │   ├── api/              # Shared client and typed auth, admin, and eligibility API calls
+│   │   │   ├── eligibility.ts # Published catalogue, saved results, and what-if API calls
+│   │   │   ├── profiles.ts    # Profile and proposal/confirm/cancel API calls
+│   │   │   └── eligibility.test.ts # Confirm endpoint HTTP success/error contract
+│   │   ├── features/profile/ # Profile queries, proposal mutations, and expiry countdown
+│   │   │   ├── hooks.ts
+│   │   │   ├── useProposalCountdown.ts
+│   │   │   └── useProposalCountdown.test.tsx
 │   │   ├── components/       # UI component library (Button, Card, Badge, Input, Navbar)
-│   │   ├── pages/            # View pages (Home, Scholarships, Admin Console, NotFound)
+│   │   ├── pages/            # View pages, including backend-backed Eligibility and Profile flows
+│   │   │   ├── EligibilityPage.tsx # Eligibility overview, what-if, and proposal preview
+│   │   │   ├── ScholarshipDetailPage.tsx # Mock content labelled; live eligibility and proposals use API
+│   │   │   ├── ProfileChangePage.tsx # Profile create and proposal-confirm flow
+│   │   │   ├── eligibility.css # Eligibility and profile workflow styling
+│   │   │   ├── phase4-flows.test.tsx # What-if and confirmed-proposal flow tests
+│   │   │   ├── ScholarshipDetailPage.test.tsx # API-backed detail what-if and confirmation flow
 │   │   ├── routes/           # React Router route tree
 │   │   ├── App.tsx           # QueryClientProvider & RouterProvider root
 │   │   └── main.tsx          # Application mount point
 │   ├── Dockerfile            # Multi-stage production build (Node 22 -> Nginx Alpine)
 │   ├── nginx.conf            # Nginx proxy config (/api/ & /health reverse proxy)
+│   ├── vitest.config.ts # jsdom frontend test configuration
 │   └── package.json          # Frontend dependencies and build scripts
 │
 ├── crawler/                  # Scrapy web crawler project
@@ -82,6 +121,13 @@ ScholarPal/
 │   ├── non_negotiable_rules.md # The 8 core invariant rules
 │   ├── modules.md            # Detailed breakdown of the 6 domain modules
 │   ├── setup.md              # Local developer environment setup guide
+│   ├── phase4-frontend-alignment.md # Phase 4 screen/component alignment for teammate review
+│   ├── phase5-evaluation.md # Frozen-split NLU evaluation and live latency run guide
+│   ├── evaluation/SEALED_SET_GUIDE.md # Abstract custody and blind-labelling rules
+│   ├── evaluation/           # Phase 5 model results and gate status
+│   │   ├── phase5-ollama-initial-test.md # First frozen-split Ollama run; gate failed
+│   │   ├── phase5-v1-postfix-development.md # Post-fix v1 regression; not validation
+│   │   └── phase5-local-latency.md # Local SQLite 1/3/5-user diagnostic
 │   └── source_feasibility_checklist.md # Malaysian scholarship source feasibility checklist (KPH)
 │
 ├── scripts/                  # Automation & diagnostic utility scripts
@@ -128,13 +174,13 @@ make docker-up
 | Container | Image / Base | Internal Port | Exposed Port | Health Check |
 |---|---|---|---|---|
 | `scholarpal-db` | `postgres:16-alpine` | `5432` | `5432` | `pg_isready -U postgres -d scholarpal` |
-| `scholarpal-backend` | `python:3.12-slim` | `8000` | `8000` | `curl -f http://localhost:8000/health` |
+| `scholarpal-backend` | `python:3.12-slim` | `8000` | `9000` | `curl -f http://localhost:9000/health` |
 | `scholarpal-scheduler`| `python:3.12-slim` | N/A | N/A | Heartbeat timestamp freshness (`/tmp/scheduler_heartbeat`) |
 | `scholarpal-frontend` | `nginx:alpine` | `80` | `5173` | `wget --spider http://localhost/` |
 
 - **Frontend Web UI**: [http://localhost:5173](http://localhost:5173)
-- **Backend API & Swagger Docs**: [http://localhost:8000/docs](http://localhost:8000/docs)
-- **API Health Endpoint**: [http://localhost:8000/health](http://localhost:8000/health)
+- **Backend API & Swagger Docs**: [http://localhost:9000/docs](http://localhost:9000/docs)
+- **API Health Endpoint**: [http://localhost:9000/health](http://localhost:9000/health)
 
 ### Automatic Migration & Seeding
 On container startup, `entrypoint.sh`:

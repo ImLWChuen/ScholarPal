@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   AlertTriangle,
@@ -40,55 +40,28 @@ import {
 import {
   useCancelProfileChange,
   useConfirmProfileChange,
-  useCreateProfile,
   useCreateProfileChangeProposal,
   useMyProfile,
+  usePublishedScholarships,
   useScholarshipEligibility,
+  useWhatIfEligibility,
 } from "../features/profile/hooks";
-import {
-  evaluateEligibility,
-  getStoredScholarship,
-  MockScholarship,
-  MockStudentProfile,
-} from "../mock/mockData";
+import { getStoredScholarship, MockScholarship } from "../mock/mockData";
 import {
   ApplicationStage,
   StudyLevel,
 } from "../types";
 import type {
   DocumentChecklistItemRead,
+  EligibilityWhatIfResponse,
   ProfileChangeProposalResponse,
   SimulationOverrides,
-  StudentProfileRead,
 } from "../types/api";
-
-function toEvaluatorProfile(
-  profile: StudentProfileRead | null | undefined,
-  fullName?: string | null,
-  email?: string | null
-): MockStudentProfile {
-  return {
-    id: profile?.id ?? "guest-profile",
-    user_id: profile?.user_id ?? "guest",
-    full_name: fullName ?? "Student",
-    email: email ?? "",
-    study_level: profile?.study_level ?? StudyLevel.UNDERGRADUATE,
-    nationality: profile?.nationality ?? profile?.citizenship ?? "",
-    citizenship: profile?.citizenship ?? profile?.nationality ?? "",
-    state_of_origin: profile?.state_of_origin ?? "",
-    field_of_study: profile?.field_of_study ?? "",
-    intended_field: profile?.intended_field ?? "",
-    // Use NaN when CGPA is unknown so deterministic preview marks CGPA unresolved rather than 0.00
-    cgpa: profile?.cgpa != null ? profile.cgpa : Number.NaN,
-    household_income: profile?.household_income ?? null,
-    academic_results: (profile?.academic_results as Record<string, string>) ?? {},
-  };
-}
 
 export const ScholarshipDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const { user, isAuthenticated } = useAuth();
+  const { isAuthenticated } = useAuth();
 
   const [scholarship, setScholarship] = useState<MockScholarship | undefined>(() =>
     id ? getStoredScholarship(id) : undefined
@@ -99,10 +72,12 @@ export const ScholarshipDetailPage: React.FC = () => {
 
   // Persisted student profile from live API
   const { data: savedProfile } = useMyProfile(isAuthenticated);
-  const createProfileMutation = useCreateProfile();
+  const { data: publishedScholarships = [] } = usePublishedScholarships();
+  const publishedScholarship = publishedScholarships.find((item) => item.id === id);
   const createProposalMutation = useCreateProfileChangeProposal();
   const confirmProposalMutation = useConfirmProfileChange();
   const cancelProposalMutation = useCancelProfileChange();
+  const whatIfMutation = useWhatIfEligibility();
 
   // What-If Simulator Temporary State (Figure 12 Workflow)
   const [simulatedCgpaDraft, setSimulatedCgpaDraft] = useState<string>("");
@@ -110,6 +85,7 @@ export const ScholarshipDetailPage: React.FC = () => {
   const [simulatedStudyLevel, setSimulatedStudyLevel] = useState<string>(StudyLevel.UNDERGRADUATE);
   const [simulatedField, setSimulatedField] = useState<string>("");
   const [hasSimulated, setHasSimulated] = useState<boolean>(false);
+  const [whatIfResult, setWhatIfResult] = useState<EligibilityWhatIfResponse | null>(null);
   const [whatIfProposal, setWhatIfProposal] = useState<ProfileChangeProposalResponse | null>(null);
   const [whatIfError, setWhatIfError] = useState<string | null>(null);
   const [applySuccessNotice, setApplySuccessNotice] = useState<string | null>(null);
@@ -124,9 +100,14 @@ export const ScholarshipDetailPage: React.FC = () => {
   const updateApplicationMutation = useUpdateApplication();
 
   // Live deterministic eligibility from backend when an approved scholarship version exists
-  const { data: liveEligibility } = useScholarshipEligibility(
+  const {
+    data: liveEligibility,
+    isLoading: isEligibilityLoading,
+    isError: isEligibilityError,
+    error: eligibilityError,
+  } = useScholarshipEligibility(
     id,
-    isAuthenticated && Boolean(savedProfile)
+    isAuthenticated && Boolean(savedProfile) && Boolean(publishedScholarship)
   );
 
   useEffect(() => {
@@ -146,11 +127,6 @@ export const ScholarshipDetailPage: React.FC = () => {
     }
   }, [savedProfile, hasSimulated]);
 
-  const basePreviewProfile = useMemo(
-    () => toEvaluatorProfile(savedProfile, user?.full_name, user?.email),
-    [savedProfile, user?.full_name, user?.email]
-  );
-
   if (!scholarship) {
     return (
       <div className="not-found-container">
@@ -165,23 +141,11 @@ export const ScholarshipDetailPage: React.FC = () => {
     );
   }
 
-  // Baseline evaluation (prefer live backend evaluation when available)
-  const fallbackBaselineEval = evaluateEligibility(scholarship, basePreviewProfile);
-
-  const parsedSimCgpa =
-    simulatedCgpaDraft.trim() === "" ? Number.NaN : Number(simulatedCgpaDraft);
-  const parsedSimIncome =
-    simulatedIncomeDraft.trim() === "" ? null : Number(simulatedIncomeDraft);
-
-  const simulatedPreviewProfile: MockStudentProfile = {
-    ...basePreviewProfile,
-    cgpa: Number.isFinite(parsedSimCgpa) ? parsedSimCgpa : Number.NaN,
-    household_income:
-      parsedSimIncome !== null && Number.isFinite(parsedSimIncome) ? parsedSimIncome : null,
-    study_level: simulatedStudyLevel,
-    field_of_study: simulatedField,
-  };
-  const simulatedEval = evaluateEligibility(scholarship, simulatedPreviewProfile);
+  const whatIfImpact = whatIfResult?.items.find((item) => item.scholarship_id === scholarship.id);
+  const whatIfUnchanged = whatIfResult?.unchanged?.find(
+    (item) => item.scholarship_id === scholarship.id
+  );
+  const whatIfOverall = whatIfImpact?.after.overall_result ?? whatIfUnchanged?.overall_result;
 
   // Existing active application check (Rule: Withdrawn applications can be re-tracked)
   const existingApp = applications.find(
@@ -295,22 +259,17 @@ export const ScholarshipDetailPage: React.FC = () => {
     }
   };
 
-  // Preview & Propose What-If values via the persistent proposal/confirmation workflow
-  const handleApplyWhatIfToPersistentProfile = async () => {
-    if (!isAuthenticated) {
-      navigate("/login");
-      return;
+  const getChangedOverrides = (): SimulationOverrides | null => {
+    if (!savedProfile) {
+      setWhatIfError("Create your profile before running an eligibility check.");
+      return null;
     }
-
-    setWhatIfError(null);
-    setApplySuccessNotice(null);
-
     let validatedCgpa: number | null = null;
     if (simulatedCgpaDraft.trim() !== "") {
       const num = Number(simulatedCgpaDraft);
       if (!Number.isFinite(num) || num < 0 || num > 4.0) {
         setWhatIfError("CGPA must be a valid number between 0.00 and 4.00.");
-        return;
+        return null;
       }
       validatedCgpa = Math.round(num * 100) / 100;
     }
@@ -321,32 +280,13 @@ export const ScholarshipDetailPage: React.FC = () => {
       const num = Number(simulatedIncomeDraft);
       if (!Number.isFinite(num) || num < 0) {
         setWhatIfError("Household income cannot be negative.");
-        return;
+        return null;
       }
       validatedIncome = Math.round(num * 100) / 100;
     }
 
     const trimmedField = simulatedField.trim() || null;
     const trimmedLevel = simulatedStudyLevel || null;
-
-    // If no profile row exists yet, create initial profile directly
-    if (savedProfile === null) {
-      try {
-        await createProfileMutation.mutateAsync({
-          cgpa: validatedCgpa,
-          household_income: validatedIncome,
-          study_level: trimmedLevel,
-          field_of_study: trimmedField,
-        });
-        setHasSimulated(false);
-        setApplySuccessNotice(
-          "Your student profile has been created with these simulated values."
-        );
-      } catch (err) {
-        setWhatIfError(parseProfileApiError(err).message);
-      }
-      return;
-    }
 
     const overrides: SimulationOverrides = {};
     if (validatedCgpa !== (savedProfile?.cgpa ?? null)) {
@@ -363,9 +303,57 @@ export const ScholarshipDetailPage: React.FC = () => {
     }
 
     if (Object.keys(overrides).length === 0) {
-      setWhatIfError("No changes detected compared to your saved student profile.");
+      setWhatIfError("Change at least one value to run a hypothetical check.");
+      return null;
+    }
+    return overrides;
+  };
+
+  const handleRunWhatIf = async () => {
+    if (!isAuthenticated) {
+      navigate("/login");
       return;
     }
+    if (!publishedScholarship) {
+      setWhatIfError("This prototype scholarship is not in the published backend catalogue.");
+      return;
+    }
+    const overrides = getChangedOverrides();
+    if (!overrides) return;
+    setWhatIfError(null);
+    setWhatIfProposal(null);
+    setWhatIfResult(null);
+    setApplySuccessNotice(null);
+    try {
+      const result = await whatIfMutation.mutateAsync({
+        scope: "named",
+        scholarship_ids: [publishedScholarship.id],
+        overrides,
+      });
+      setWhatIfResult(result);
+    } catch (err) {
+      setWhatIfError(parseProfileApiError(err).message);
+    }
+  };
+
+  // Profile updates remain proposals until the student confirms them.
+  const handleApplyWhatIfToPersistentProfile = async () => {
+    if (!isAuthenticated) {
+      navigate("/login");
+      return;
+    }
+    if (!savedProfile) {
+      navigate("/profile");
+      return;
+    }
+    if (!whatIfResult) {
+      setWhatIfError("Run the hypothetical check before creating a profile change proposal.");
+      return;
+    }
+    const overrides = getChangedOverrides();
+    if (!overrides) return;
+    setWhatIfError(null);
+    setApplySuccessNotice(null);
 
     try {
       const proposal = await createProposalMutation.mutateAsync(overrides);
@@ -381,6 +369,7 @@ export const ScholarshipDetailPage: React.FC = () => {
     try {
       const confirmed = await confirmProposalMutation.mutateAsync(whatIfProposal.proposal_id);
       setWhatIfProposal(null);
+      setWhatIfResult(null);
       setHasSimulated(false);
       setApplySuccessNotice(
         `Applied ${confirmed.applied_changes.length} profile update(s) and reassessed ${confirmed.impact.evaluated_count} scholarship(s).`
@@ -411,14 +400,13 @@ export const ScholarshipDetailPage: React.FC = () => {
     setHasSimulated(false);
     setWhatIfError(null);
     setWhatIfProposal(null);
+    setWhatIfResult(null);
   };
 
   // Document Readiness comes strictly from backend calculation
   const backendReadiness = checklistData?.readiness ?? existingApp?.readiness ?? null;
 
-  const effectiveOverallStatus = liveEligibility
-    ? liveEligibility.overall_result
-    : fallbackBaselineEval.overall;
+  const effectiveOverallStatus = liveEligibility?.overall_result;
 
   return (
     <div className="page-scholarship-detail">
@@ -428,6 +416,17 @@ export const ScholarshipDetailPage: React.FC = () => {
           <ArrowLeft size={16} /> Back to Scholarship Directory
         </Link>
       </div>
+
+      {!publishedScholarship && (
+        <div className="alert-banner warning-banner" role="note">
+          <Info size={18} />
+          <span>
+            Prototype data: scholarship descriptions, benefits, checklist samples and dates are
+            illustrative. Eligibility checks are available only for scholarships in the published
+            backend catalogue.
+          </span>
+        </div>
+      )}
 
       {/* Main Header Card with Rule 7 disclaimer and Crawl Timestamps */}
       <div className="detail-header-card">
@@ -578,7 +577,11 @@ export const ScholarshipDetailPage: React.FC = () => {
           <div className="overall-verdict-banner">
             <div className="verdict-banner-left">
               <span className="verdict-label">Deterministic Evaluation Result:</span>
-              <OverallEligibilityBadge status={effectiveOverallStatus} />
+              {effectiveOverallStatus ? (
+                <OverallEligibilityBadge status={effectiveOverallStatus} />
+              ) : (
+                <span>Not evaluated</span>
+              )}
             </div>
             <div className="verdict-banner-right">
               <span className="rule-compliance-tag">
@@ -605,7 +608,20 @@ export const ScholarshipDetailPage: React.FC = () => {
           )}
 
           <Card title="How you meet the requirements">
-            {liveEligibility ? (
+            {!isAuthenticated ? (
+              <p>Sign in and complete your profile to check recorded requirements.</p>
+            ) : !publishedScholarship ? (
+              <p>This prototype scholarship is not in the published backend catalogue.</p>
+            ) : !savedProfile ? (
+              <p>
+                Create your student profile on the <Link to="/profile">profile page</Link> before
+                checking eligibility.
+              </p>
+            ) : isEligibilityLoading ? (
+              <p>Loading the deterministic eligibility result...</p>
+            ) : isEligibilityError ? (
+              <p role="alert">{parseProfileApiError(eligibilityError).message}</p>
+            ) : liveEligibility ? (
               liveEligibility.evaluations.map((item) => (
                 <article key={item.requirement_id} className="evidence-row">
                   <header>
@@ -617,38 +633,14 @@ export const ScholarshipDetailPage: React.FC = () => {
                   <details>
                     <summary>View evidence</summary>
                     <blockquote>{item.source_excerpt || "Source excerpt unavailable."}</blockquote>
-                    <a
-                      href={scholarship.official_portal_url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      Official provider portal ↗
+                    <a href={scholarship.official_portal_url} target="_blank" rel="noopener noreferrer">
+                      Official provider portal
                     </a>
                   </details>
                 </article>
               ))
             ) : (
-              fallbackBaselineEval.evaluations.map((item) => (
-                <article key={item.requirement_id} className="evidence-row">
-                  <header>
-                    <strong>{item.description}</strong>
-                    <RequirementOutcomeBadge outcome={item.outcome} />
-                  </header>
-                  <small>{item.is_mandatory ? "Mandatory" : "Priority / optional"}</small>
-                  <p>{item.reason}</p>
-                  <details>
-                    <summary>View evidence</summary>
-                    <blockquote>{item.source_excerpt || "Source excerpt unavailable."}</blockquote>
-                    <a
-                      href={scholarship.official_portal_url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      Official provider portal ↗
-                    </a>
-                  </details>
-                </article>
-              ))
+              <p>No eligibility result is available for this published scholarship.</p>
             )}
           </Card>
         </div>
@@ -682,6 +674,12 @@ export const ScholarshipDetailPage: React.FC = () => {
               title="Hypothetical Proposed Values"
               subtitle="Adjust inputs to simulate revised eligibility"
             >
+              {!savedProfile && (
+                <p>
+                  Create your student profile on the <Link to="/profile">profile page</Link> before
+                  running a hypothetical check.
+                </p>
+              )}
               <div className="form-group">
                 <label htmlFor="whatif-cgpa" className="form-label">
                   Hypothetical CGPA
@@ -697,6 +695,7 @@ export const ScholarshipDetailPage: React.FC = () => {
                   onChange={(e) => {
                     setSimulatedCgpaDraft(e.target.value);
                     setHasSimulated(true);
+                    setWhatIfResult(null);
                   }}
                 />
                 <span className="form-help">
@@ -719,6 +718,7 @@ export const ScholarshipDetailPage: React.FC = () => {
                   onChange={(e) => {
                     setSimulatedIncomeDraft(e.target.value);
                     setHasSimulated(true);
+                    setWhatIfResult(null);
                   }}
                 />
                 <span className="form-help">
@@ -740,6 +740,7 @@ export const ScholarshipDetailPage: React.FC = () => {
                   onChange={(e) => {
                     setSimulatedStudyLevel(e.target.value);
                     setHasSimulated(true);
+                    setWhatIfResult(null);
                   }}
                 >
                   <option value={StudyLevel.UNDERGRADUATE}>Undergraduate</option>
@@ -765,6 +766,7 @@ export const ScholarshipDetailPage: React.FC = () => {
                   onChange={(e) => {
                     setSimulatedField(e.target.value);
                     setHasSimulated(true);
+                    setWhatIfResult(null);
                   }}
                 />
                 <span className="form-help">
@@ -790,19 +792,30 @@ export const ScholarshipDetailPage: React.FC = () => {
                 <Button
                   type="button"
                   variant="primary"
-                  onClick={handleApplyWhatIfToPersistentProfile}
+                  onClick={handleRunWhatIf}
                   size="sm"
-                  disabled={
-                    !hasSimulated ||
-                    createProposalMutation.isPending ||
-                    createProfileMutation.isPending
-                  }
+                  disabled={!hasSimulated || whatIfMutation.isPending || !publishedScholarship || !savedProfile}
                 >
-                  {createProposalMutation.isPending || createProfileMutation.isPending
-                    ? "Generating Proposal..."
-                    : "Preview & Apply to Saved Profile"}
+                  {whatIfMutation.isPending ? "Checking..." : "Run hypothetical check"}
                 </Button>
               </div>
+
+              {whatIfResult && !whatIfProposal && (
+                <div className="simulation-actions">
+                  <Button
+                    type="button"
+                    variant="primary"
+                    onClick={handleApplyWhatIfToPersistentProfile}
+                    size="sm"
+                    disabled={createProposalMutation.isPending}
+                  >
+                    {createProposalMutation.isPending
+                      ? "Generating proposal..."
+                      : "Create profile change proposal"}
+                  </Button>
+                  <span>Hypothetical: nothing was saved.</span>
+                </div>
+              )}
 
               {whatIfProposal && (
                 <div style={{ marginTop: "1rem" }}>
@@ -819,56 +832,59 @@ export const ScholarshipDetailPage: React.FC = () => {
               )}
             </Card>
 
-            {/* Live Eligibility Diff */}
+            {/* Backend Eligibility Diff */}
             <Card
               title="Simulated Reassessment Diff"
-              subtitle="Comparison between baseline saved profile and proposed what-if values"
+              subtitle="Comparison produced by the deterministic eligibility API"
             >
-              <div className="diff-header-box">
-                <div className="diff-box">
-                  <span className="diff-title">Current Baseline:</span>
-                  <OverallEligibilityBadge status={effectiveOverallStatus} />
-                </div>
-                <div className="diff-arrow" aria-hidden="true">
-                  ➔
-                </div>
-                <div className="diff-box">
-                  <span className="diff-title">Simulated What-If:</span>
-                  <OverallEligibilityBadge status={simulatedEval.overall} />
-                </div>
-              </div>
-
-              <div className="criteria-diff-list">
-                {simulatedEval.evaluations.map((simReq) => {
-                  const baseReq = fallbackBaselineEval.evaluations.find(
-                    (b) => b.requirement_id === simReq.requirement_id
-                  );
-                  const changed = baseReq?.outcome !== simReq.outcome;
-
-                  return (
-                    <div
-                      key={simReq.requirement_id}
-                      className={`diff-item-row ${changed ? "diff-highlight" : ""}`}
-                    >
-                      <div className="diff-item-left">
-                        <strong>{simReq.description}</strong>
-                        <p className="diff-item-reason">{simReq.reason}</p>
-                      </div>
-                      <div className="diff-item-right">
-                        {changed && baseReq ? (
-                          <div className="diff-badge-transition">
-                            <span className="old-state">{baseReq.outcome}</span>
-                            <span aria-hidden="true">➔</span>
-                            <RequirementOutcomeBadge outcome={simReq.outcome} />
-                          </div>
-                        ) : (
-                          <RequirementOutcomeBadge outcome={simReq.outcome} />
-                        )}
-                      </div>
+              {!whatIfResult ? (
+                <p>Run a hypothetical check to see the backend result. No profile changes are saved.</p>
+              ) : (
+                <>
+                  <div className="diff-header-box">
+                    <div className="diff-box">
+                      <span className="diff-title">Current Baseline:</span>
+                      {effectiveOverallStatus ? (
+                        <OverallEligibilityBadge status={effectiveOverallStatus} />
+                      ) : (
+                        <span>Unavailable</span>
+                      )}
                     </div>
-                  );
-                })}
-              </div>
+                    <div className="diff-arrow" aria-hidden="true">→</div>
+                    <div className="diff-box">
+                      <span className="diff-title">Simulated What-If:</span>
+                      {whatIfOverall ? (
+                        <OverallEligibilityBadge status={whatIfOverall} />
+                      ) : (
+                        <span>No result returned</span>
+                      )}
+                    </div>
+                  </div>
+                  {whatIfImpact?.changed_requirements?.length ? (
+                    <div className="criteria-diff-list">
+                      {whatIfImpact.changed_requirements.map((change) => (
+                        <div key={change.requirement_id} className="diff-item-row diff-highlight">
+                          <div className="diff-item-left">
+                            <strong>Requirement outcome changed</strong>
+                            <p className="diff-item-reason">{change.requirement_id}</p>
+                          </div>
+                          <div className="diff-item-right">
+                            <span>{change.state_before ?? "Unknown"}</span>
+                            <span aria-hidden="true"> → </span>
+                            <span>{change.state_after ?? "Unknown"}</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p>
+                      {whatIfUnchanged
+                        ? "The scholarship outcome is unchanged by these hypothetical values."
+                        : "No requirement state changes were reported."}
+                    </p>
+                  )}
+                </>
+              )}
             </Card>
           </div>
         </div>

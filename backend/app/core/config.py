@@ -70,12 +70,12 @@ class Settings(BaseSettings):
     OAUTH_STATE_COOKIE_NAME: str = "scholarpal_oauth_state"
     GOOGLE_CLIENT_ID: str | None = None
     GOOGLE_CLIENT_SECRET: str | None = None
-    GOOGLE_REDIRECT_URI: str = "http://localhost:8000/api/v1/auth/oauth/google/callback"
+    GOOGLE_REDIRECT_URI: str = "http://localhost:9000/api/v1/auth/oauth/google/callback"
     APPLE_CLIENT_ID: str | None = None
     APPLE_TEAM_ID: str | None = None
     APPLE_KEY_ID: str | None = None
     APPLE_PRIVATE_KEY: str | None = None
-    APPLE_REDIRECT_URI: str = "http://localhost:8000/api/v1/auth/oauth/apple/callback"
+    APPLE_REDIRECT_URI: str = "http://localhost:9000/api/v1/auth/oauth/apple/callback"
 
     # Password Reset & SMTP Email
     PASSWORD_RESET_EXPIRE_MINUTES: int = 30

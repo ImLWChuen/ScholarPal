@@ -27,8 +27,8 @@ make docker-up
 
 ### Services Started:
 - **Frontend**: [http://localhost:5173](http://localhost:5173) (Proxies `/api/` and `/health` to backend)
-- **Backend API**: [http://localhost:8000](http://localhost:8000) (Interactive Swagger docs at `/docs`)
-- **Health Check**: [http://localhost:8000/health](http://localhost:8000/health)
+- **Backend API**: [http://localhost:9000](http://localhost:9000) (Interactive Swagger docs at `/docs`)
+- **Health Check**: [http://localhost:9000/health](http://localhost:9000/health)
 - **Database**: PostgreSQL 16 on port `5432`
 - **Scheduler**: Daemon executing freshness audits & crawler synchronization
 
@@ -103,7 +103,7 @@ pip install -e ".[dev]" greenlet
 $env:POSTGRES_SERVER="localhost"
 alembic upgrade head
 python -m app.core.seed
-uvicorn app.main:app --reload --port 8000
+uvicorn app.main:app --reload --port 9000
 ```
 
 macOS / Linux:

@@ -21,8 +21,14 @@ from app.core.fixtures import (
 )
 from app.core.security import create_access_token
 from app.domain.eligibility_impact.models import ProfileChangeProposal
-from app.domain.scholarship_discovery.models import Scholarship, published_scholarship_filter
-from app.services.chat.nlu import apply_mode_cues, parse_fast
+from app.domain.scholarship_discovery.models import (
+    Scholarship,
+    ScholarshipVersion,
+    VersionStatus,
+    published_scholarship_filter,
+)
+from app.domain.shared_enums import UnresolvedReason
+from app.services.chat.nlu import apply_explicit_unknown_cue, apply_mode_cues, parse_fast
 from app.services.chat.orchestrator import ChatOrchestrator
 from app.services.chat.renderer import text
 from app.services.chat.schemas import (
@@ -70,17 +76,59 @@ def test_parse_fast_conformance_over_labelled_corpus() -> None:
             assert result.intent != Intent.PROPOSE_CHANGE
 
 
-def test_current_value_cues_set_actual_without_inferring_income_period() -> None:
+def test_unknown_slot_requires_an_explicit_unknown_statement() -> None:
+    model_unknown = NLUResult(
+        intent=Intent.WHAT_IF,
+        changes=[SlotChange(attribute="cgpa", unknown=True)],
+        confidence=0.9,
+    )
+    missing_value = apply_explicit_unknown_cue("What if my CGPA changes?", model_unknown)
+    assert missing_value.changes[0].unknown is False
+    assert missing_value.changes[0].raw_value is None
+
+    explicit_unknown = apply_explicit_unknown_cue("What if I don't know my CGPA?", model_unknown)
+    assert explicit_unknown.changes[0].unknown is True
+    unrelated_unknown = apply_explicit_unknown_cue(
+        "I don't know my household income", model_unknown
+    )
+    assert unrelated_unknown.changes[0].unknown is False
+    malay_unknown = apply_explicit_unknown_cue(
+        "Bagaimana jika pendapatan saya tidak diketahui?",
+        model_unknown.model_copy(
+            update={"changes": [SlotChange(attribute="household_income", unknown=True)]}
+        ),
+    )
+    assert malay_unknown.changes[0].unknown is True
+
+
+def test_actual_cues_require_current_or_update_wording_without_inferring_income_period() -> None:
     income = NLUResult(
         intent=Intent.PROPOSE_CHANGE,
         changes=[SlotChange(attribute="household_income", raw_value="RM 54,000 per year")],
         confidence=0.9,
     )
     parsed = apply_mode_cues("My household income is RM 54,000 per year", income)
-    assert parsed.mode == "actual"
+    assert parsed.mode == "unclear"
     assert parsed.changes[0].raw_value == "RM 54,000 per year"
+    cgpa = income.model_copy(
+        update={
+            "intent": Intent.PROPOSE_CHANGE,
+            "changes": [SlotChange(attribute="cgpa", raw_value="3.9")],
+        }
+    )
+    assert apply_mode_cues("My CGPA is 3.9", cgpa).mode == "unclear"
+    for message in (
+        "My CGPA is now 3.9",
+        "My current CGPA is 3.9",
+        "Please update my CGPA to 3.9",
+        "Please change my CGPA to 3.9",
+        "Set my CGPA to 3.9",
+        "Pendapatan saya sekarang RM3,200",
+    ):
+        assert apply_mode_cues(message, cgpa).mode == "actual", message
     assert parse_fast("Saya layak untuk JPA?").scholarship_mentions == ["JPA"]
     assert parse_fast("Kenapa status saya unresolved?").intent == Intent.EXPLAIN
+    assert parse_fast("你能做什么？").intent == Intent.HELP
 
 
 @pytest.mark.asyncio
@@ -176,6 +224,32 @@ async def test_published_scholarship_filter_excludes_demo_and_includes_open_samp
         ids = {row.id for row in rows}
         assert "sch-khazanah-global-2026" in ids
         assert JPA_ID in ids
+        assert "sch-petronas-pesp-2026" in ids
+
+        draft_only = Scholarship(
+            id="sch-open-draft-only",
+            title="Open draft-only scholarship",
+            provider="Test Provider",
+            official_portal_url="https://example.test",
+            status="open",
+            is_demo=False,
+        )
+        db.add(draft_only)
+        db.add(
+            ScholarshipVersion(
+                id="ver-open-draft-only",
+                scholarship_id=draft_only.id,
+                application_cycle="2026",
+                version_number=1,
+                title=draft_only.title,
+                status=VersionStatus.DRAFT.value,
+            )
+        )
+        await db.commit()
+        rows = list(
+            (await db.scalars(select(Scholarship).where(*published_scholarship_filter()))).all()
+        )
+        assert "sch-open-draft-only" not in {row.id for row in rows}
 
         jpa = await db.get(Scholarship, JPA_ID)
         assert jpa is not None
@@ -185,6 +259,31 @@ async def test_published_scholarship_filter_excludes_demo_and_includes_open_samp
             (await db.scalars(select(Scholarship).where(*published_scholarship_filter()))).all()
         )
         assert JPA_ID not in {row.id for row in rows_after}
+
+
+@pytest.mark.asyncio
+async def test_unversioned_open_petronas_resolves_but_needs_clarification(async_db) -> None:
+    from app.domain.shared_enums import OverallEligibility
+    from app.services.chat.resolver import resolve_scholarship
+    from app.services.eligibility_service import evaluate_scholarship, get_profile_view
+
+    async with async_db() as db:
+        await _seed_sample_database(db)
+        match = await resolve_scholarship(db, ["Petronas PESP"])
+        assert match.scholarship is not None
+        assert match.scholarship.id == "sch-petronas-pesp-2026"
+
+        profile = await get_profile_view(db, "student-demo-123")
+        assert profile is not None
+        result = await evaluate_scholarship(
+            db,
+            user_id="student-demo-123",
+            profile=profile,
+            scholarship_id="sch-petronas-pesp-2026",
+        )
+        assert result is not None
+        assert result.overall_result == OverallEligibility.NEEDS_CLARIFICATION
+        assert result.overall_reason_code == UnresolvedReason.NO_REQUIREMENTS
 
 
 @pytest.mark.asyncio

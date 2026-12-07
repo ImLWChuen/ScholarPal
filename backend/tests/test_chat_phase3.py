@@ -24,7 +24,7 @@ from app.domain.eligibility_impact.schemas import SimulationOverrides
 from app.domain.profile_preparation.models import StudentProfile
 from app.domain.scholarship_discovery.models import Scholarship
 from app.domain.shared_enums import OverallEligibility, RequirementOutcome, UnresolvedReason
-from app.services.chat.nlu import build_nlu_messages, parse_fast
+from app.services.chat.nlu import apply_mode_cues, build_nlu_messages, parse_fast
 from app.services.chat.orchestrator import ChatOrchestrator
 from app.services.chat.parsers import (
     income_has_monthly_period,
@@ -72,6 +72,12 @@ def test_parsers_and_grounding_cover_income_and_cgpa_formats() -> None:
     assert parse_cgpa("3.8/4.0") == Decimal("3.8")
     assert numbers_are_grounded("My CGPA is 3.8/4.0", ["3.8"])
     assert not numbers_are_grounded("My CGPA is 3.8", ["3.9"])
+    assert not numbers_are_grounded("Save that CGPA to my profile", ["3.78"])
+    assert numbers_are_grounded("My income is RM4,500 per month", ["RM4,500"])
+    assert numbers_are_grounded("Pendapatan saya RM4,500 sebulan", ["RM4,500"])
+    assert numbers_are_grounded("My income is RM4.5k monthly", ["RM4.5k"])
+    assert numbers_are_grounded("如果我的CGPA是3.9会怎么样？", ["3.9"])
+    assert numbers_are_grounded("家庭收入RM4,500每月", ["RM4,500"])
     assert income_has_monthly_period("RM 4500 per month")
     assert not income_is_ambiguous("RM 54000 per year")
     assert not income_has_monthly_period("RM 4500")
@@ -119,6 +125,171 @@ def test_fast_parser_handles_clear_what_if_without_provider() -> None:
     assert parsed is not None
     assert parsed.intent == Intent.WHAT_IF
     assert parsed.changes[0].raw_value == "3.9"
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "What changed after I updated my profile?",
+        "Apa yang berubah selepas saya kemas kini profil?",
+        "I eligible tak for Petronas?",
+        "Layak tak saya untuk JPA PPN?",
+        "Why is that?",
+        "如果我的CGPA是3.9会怎么样？",
+    ],
+)
+def test_fast_parser_recognizes_safe_multilingual_routes(message: str) -> None:
+    parsed = parse_fast(message)
+    assert parsed is not None
+    assert parsed.intent != Intent.PROPOSE_CHANGE
+    if "eligible tak" in message.casefold():
+        assert parsed.intent == Intent.CHECK_ELIGIBILITY
+        assert parsed.language == "mixed"
+        assert parsed.scholarship_mentions == ["petronas"]
+    elif message.startswith("Layak tak"):
+        assert parsed.intent == Intent.CHECK_ELIGIBILITY
+        assert parsed.language == "ms"
+        assert parsed.scholarship_mentions == ["jpa ppn"]
+    elif message.startswith("What changed"):
+        assert parsed.intent == Intent.SHOW_IMPACT
+    elif message.startswith("Apa yang berubah"):
+        assert parsed.intent == Intent.SHOW_IMPACT
+    elif message == "Why is that?":
+        assert parsed.intent == Intent.EXPLAIN
+    else:
+        assert parsed.intent == Intent.WHAT_IF
+        assert parsed.mode == "hypothetical"
+        assert parsed.language == "other"
+        assert parsed.changes[0].raw_value == "3.9"
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "My CGPA is now 3.9",
+        "My current CGPA is 3.9",
+        "Please update my CGPA to 3.9",
+        "Change my household income to RM3,200 per month",
+        "Clear my household income, I don't know it",
+        "Save that CGPA to my profile",
+        "Tukar PNGK saya kepada 3.9",
+    ],
+)
+def test_explicit_actual_cues_override_model_what_if(message: str) -> None:
+    model_result = NLUResult(
+        intent=Intent.WHAT_IF,
+        mode="unclear",
+        changes=[SlotChange(attribute="cgpa", raw_value="3.9")],
+        confidence=0.9,
+    )
+
+    parsed = apply_mode_cues(message, model_result)
+
+    assert parsed.intent == Intent.PROPOSE_CHANGE
+    assert parsed.mode == "actual"
+
+
+def test_current_value_question_does_not_become_a_profile_change() -> None:
+    model_result = NLUResult(intent=Intent.WHAT_IF, confidence=0.9)
+
+    parsed = apply_mode_cues("What is my current CGPA?", model_result)
+
+    assert parsed.intent == Intent.WHAT_IF
+    assert parsed.mode == "unclear"
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "If my CGPA is 3.9, update it",
+        "What if my CGPA is 3.9?",
+        "Suppose my CGPA is 3.9",
+        "Kalau PNGK saya 3.9, tukar",
+        "Jika PNGK saya 3.9, kemas kini",
+        "如果我的CGPA是3.9会怎么样？",
+    ],
+)
+def test_hypothetical_cues_override_model_actual(message: str) -> None:
+    model_result = NLUResult(
+        intent=Intent.PROPOSE_CHANGE,
+        mode="actual",
+        changes=[SlotChange(attribute="cgpa", raw_value="3.9")],
+        confidence=0.9,
+    )
+
+    parsed = apply_mode_cues(message, model_result)
+
+    assert parsed.intent == Intent.WHAT_IF
+    assert parsed.mode == "hypothetical"
+
+
+@pytest.mark.parametrize(
+    "amount",
+    ["RM4,500", "RM4500", "RM4.5k", "RM 4,500"],
+)
+@pytest.mark.parametrize(
+    "period",
+    [
+        "per month",
+        "monthly",
+        "each month",
+        "every month",
+        "/month",
+        "sebulan",
+        "setiap bulan",
+        "bulanan",
+        "per bulan",
+        "每月",
+        "每个月",
+        "一个月",
+    ],
+)
+def test_income_amount_formats_require_explicit_monthly_period(amount: str, period: str) -> None:
+    assert parse_amount(amount) == Decimal("4500")
+    assert income_has_monthly_period(f"Household income {amount} {period}")
+
+
+@pytest.mark.parametrize(
+    "period",
+    [
+        "per year",
+        "yearly",
+        "annually",
+        "a year",
+        "setahun",
+        "setiap tahun",
+        "tahunan",
+        "每年",
+        "每一年",
+        "年收入",
+    ],
+)
+def test_yearly_or_unspecified_income_is_not_assumed_monthly(period: str) -> None:
+    assert not income_has_monthly_period(f"RM60,000 {period}")
+
+
+def test_monthly_negation_does_not_satisfy_income_period() -> None:
+    assert not income_has_monthly_period("RM60,000 yearly, not monthly")
+
+
+@pytest.mark.asyncio
+async def test_contextless_follow_up_asks_what_to_explain() -> None:
+    provider = FakeProvider([])
+    store = ChatStateStore()
+    session = await store.get_or_create("u1", None)
+    orchestrator = ChatOrchestrator(ProviderRouter([provider]), store)
+
+    response = await orchestrator.handle(
+        None,
+        user_id="u1",
+        session=session,
+        message="Why is that?",
+        action=None,
+    )
+
+    assert isinstance(response.blocks[0], ClarificationBlock)
+    assert response.blocks[0].text == text("clarify_no_context")
+    assert provider.calls == 0
 
 
 @pytest.mark.asyncio
@@ -397,6 +568,18 @@ def test_explicitly_ambiguous_income_unknown_asks_before_turning_it_into_null() 
     )
     assert isinstance(annual, ClarificationBlock)
     assert annual.text == text("clarify_income_period")
+    missing_cgpa = orchestrator._parse_changes(
+        "What if my CGPA changes?",
+        [SlotChange(attribute="cgpa", unknown=True)],
+    )
+    assert isinstance(missing_cgpa, ClarificationBlock)
+    assert missing_cgpa.text == text("clarify_change")
+    explicit_unknown = orchestrator._parse_changes(
+        "What if I don't know my CGPA?",
+        [SlotChange(attribute="cgpa", unknown=True)],
+    )
+    assert isinstance(explicit_unknown, SimulationOverrides)
+    assert explicit_unknown.cgpa is None
 
 
 def test_pending_clarifications_resume_mode_and_income_unknown_safely() -> None:

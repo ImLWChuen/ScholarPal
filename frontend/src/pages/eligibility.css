@@ -1,0 +1,38 @@
+.eligibility-page { max-width: 1180px; margin: 0 auto; padding: 28px 24px 56px; color: var(--sp-ink); }
+.eligibility-page-header { margin-bottom: 24px; }
+.eligibility-page-header h1 { margin: 4px 0 8px; font-size: clamp(1.8rem, 3vw, 2.5rem); font-weight: 700; }
+.eligibility-page-header > p:last-child { max-width: 680px; color: #5c574e; }
+.eligibility-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+.eligibility-column { display: grid; gap: 20px; min-width: 0; }
+.eligibility-column > .card, .eligibility-result-card, .proposal-preview { background: var(--sp-shell-bg); border: 1px solid var(--sp-outline); border-radius: 16px; }
+.eligibility-column h2, .eligibility-result-card h3, .proposal-preview h3 { margin: 0 0 14px; font-weight: 600; }
+.eligibility-eyebrow { margin: 0 0 5px; color: #805719; font-size: .75rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+.eligibility-card-heading { display: flex; gap: 14px; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+.eligibility-label { display: block; margin: 12px 0 6px; font-weight: 600; }
+.eligibility-select { width: 100%; min-height: 44px; margin: 0 0 12px; padding: 9px 12px; border: 1px solid var(--sp-outline); border-radius: 11px; background: var(--sp-soft-grey); color: var(--sp-ink); font: inherit; }
+.whatif-form { display: grid; gap: 10px; }
+.whatif-form .input-group { margin: 0; }
+.eligibility-checkbox { display: flex; gap: 8px; align-items: center; margin: 0 0 8px; }
+.eligibility-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+.eligibility-result-card { margin-top: 16px; padding: 16px; }
+.requirement-list { display: grid; gap: 12px; margin: 14px 0; padding: 0; list-style: none; }
+.requirement-list li { padding: 12px; border: 1px solid var(--sp-outline); border-radius: 12px; background: #fffdf8; }
+.requirement-state { display: flex; gap: 8px; align-items: center; }
+.requirement-state svg { width: 17px; height: 17px; color: #805719; flex: none; }
+.requirement-state span { margin-left: auto; color: #5c574e; font-size: .82rem; }
+.requirement-list p { margin: 6px 0 0; color: #4e493f; }
+.requirement-list blockquote { margin: 10px 0 0; padding-left: 12px; border-left: 3px solid var(--sp-gold); color: #5c574e; }
+.eligibility-meta { display: flex; flex-wrap: wrap; gap: 8px 16px; color: #5c574e; font-size: .84rem; }
+.eligibility-disclaimer, .eligibility-muted { color: #5c574e; font-size: .88rem; }
+.eligibility-note, .eligibility-deadline { display: flex; gap: 8px; align-items: center; color: #805719; }
+.simulation-banner { padding: 10px 12px; border-radius: 10px; background: #fff1c9; font-weight: 600; }
+.eligibility-change-title { font-weight: 600; }
+.eligibility-unchanged { padding: 9px 12px; border-left: 3px solid var(--sp-gold); background: #fffdf8; }
+.saved-result-row { display: flex; justify-content: space-between; gap: 12px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--sp-outline); }
+.proposal-preview { margin-top: 16px; padding: 16px; }
+.eligibility-countdown { display: flex; gap: 6px; align-items: center; color: #5c574e; white-space: nowrap; }
+.eligibility-success { padding: 12px 14px; border-radius: 12px; background: #edf4e9; }
+.eligibility-spinner { animation: eligibility-spin 1s linear infinite; }
+@keyframes eligibility-spin { to { transform: rotate(360deg); } }
+@media (max-width: 850px) { .eligibility-grid { grid-template-columns: 1fr; } }
+@media (max-width: 540px) { .eligibility-page { padding: 18px 14px 36px; } .eligibility-card-heading { align-items: flex-start; flex-direction: column; } .saved-result-row { align-items: flex-start; flex-direction: column; } }

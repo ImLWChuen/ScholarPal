@@ -5,6 +5,7 @@ Enforces non-negative income, CGPA ranges, recognized academic grades, and valid
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from typing import Any
@@ -158,24 +159,58 @@ def validate_grade_value(grade: Any) -> str | float:
     )
 
 
+MAX_ACADEMIC_RESULTS_BYTES = 8192
+MAX_ACADEMIC_RESULTS_DEPTH = 4
+MAX_LEGACY_ACADEMIC_RESULT_ENTRIES = 100
+
+
 def validate_academic_results_dict(results: Any) -> dict[str, Any] | None:
     """
-    Validates academic results structure.
-    Accepts flat subject->grade mapping or nested curriculum->subject->grade mapping.
+    Validates size and depth, and supports typed exam records plus legacy grade mappings.
     """
     if results is None:
         return None
     if not isinstance(results, dict):
         raise ValueError("academic_results must be a JSON object / dictionary.")
 
-    for _k, v in results.items():
-        if isinstance(v, dict):
-            # Nested e.g. {"spm": {"BM": "A+", "Math": "A"}}
-            for _subj, grade in v.items():
-                validate_grade_value(grade)
-        elif v is not None:
-            # Flat e.g. {"BM": "A+", "Math": "A"}
-            validate_grade_value(v)
+    try:
+        encoded = json.dumps(results, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("academic_results must contain only JSON values.") from exc
+    if len(encoded.encode("utf-8")) > MAX_ACADEMIC_RESULTS_BYTES:
+        raise ValueError("Academic results are too large; the limit is 8 KB.")
+
+    if "exam" in results or "subjects" in results:
+        from app.domain.academic_results import AcademicResults
+
+        return AcademicResults.model_validate(results).model_dump(mode="json")
+
+    entry_count = 0
+
+    def validate_legacy(value: Any, depth: int) -> None:
+        nonlocal entry_count
+        if depth > MAX_ACADEMIC_RESULTS_DEPTH:
+            raise ValueError("Academic results are nested too deeply; use at most 4 levels.")
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if not isinstance(key, str) or not key.strip() or len(key) > 100:
+                    raise ValueError(
+                        "Academic result names must be non-empty strings up to 100 characters."
+                    )
+                entry_count += 1
+                if entry_count > MAX_LEGACY_ACADEMIC_RESULT_ENTRIES:
+                    raise ValueError("Academic results contain too many entries; the limit is 100.")
+                validate_legacy(item, depth + 1)
+        elif isinstance(value, list):
+            for item in value:
+                entry_count += 1
+                if entry_count > MAX_LEGACY_ACADEMIC_RESULT_ENTRIES:
+                    raise ValueError("Academic results contain too many entries; the limit is 100.")
+                validate_legacy(item, depth + 1)
+        elif value is not None:
+            validate_grade_value(value)
+
+    validate_legacy(results, 1)
 
     return results
 

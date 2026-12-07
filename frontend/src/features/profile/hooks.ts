@@ -1,6 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError } from "../../api/client";
-import { evaluateScholarshipEligibility, evaluateWhatIfEligibility } from "../../api/eligibility";
+import {
+  evaluateScholarshipEligibility,
+  evaluateWhatIfEligibility,
+  listPublishedScholarships,
+} from "../../api/eligibility";
 import {
   cancelProfileChangeProposal,
   confirmProfileChangeProposal,
@@ -41,6 +45,14 @@ export function useScholarshipEligibility(scholarshipId: string | undefined, ena
     queryKey: eligibilityKeys.scholarship(scholarshipId ?? ""),
     queryFn: () => evaluateScholarshipEligibility(scholarshipId!),
     enabled: Boolean(scholarshipId) && enabled,
+    retry: false,
+  });
+}
+
+export function usePublishedScholarships() {
+  return useQuery({
+    queryKey: [...eligibilityKeys.all, "published-scholarships"],
+    queryFn: listPublishedScholarships,
     retry: false,
   });
 }

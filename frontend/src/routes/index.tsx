@@ -2,7 +2,7 @@ import { createBrowserRouter } from "react-router-dom";
 import { Layout } from "../components/Layout";
 import { ProtectedRoute } from "../components/ProtectedRoute";
 import { DashboardPage } from "../pages/DashboardPage";
-import { ProfilePage } from "../pages/ProfilePage";
+import { ProfileChangePage } from "../pages/ProfileChangePage";
 import { ScholarshipsPage } from "../pages/ScholarshipsPage";
 import { ScholarshipDetailPage } from "../pages/ScholarshipDetailPage";
 import { ApplicationsPage } from "../pages/ApplicationsPage";
@@ -17,6 +17,7 @@ import { ResetPasswordPage } from "../pages/ResetPasswordPage";
 import { TermsOfServicePage } from "../pages/TermsOfServicePage";
 import { PrivacyNoticePage } from "../pages/PrivacyNoticePage";
 import { NotFoundPage } from "../pages/NotFoundPage";
+import { EligibilityPage } from "../pages/EligibilityPage";
 
 import { LandingPage } from "../pages/LandingPage";
 
@@ -65,7 +66,15 @@ export const router = createBrowserRouter([
         path: "profile",
         element: (
           <ProtectedRoute requiredRole="student">
-            <ProfilePage />
+            <ProfileChangePage />
+          </ProtectedRoute>
+        ),
+      },
+      {
+        path: "eligibility",
+        element: (
+          <ProtectedRoute requiredRole="student">
+            <EligibilityPage />
           </ProtectedRoute>
         ),
       },
