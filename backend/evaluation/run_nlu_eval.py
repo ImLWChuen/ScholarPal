@@ -60,6 +60,7 @@ from app.services.chat.schemas import (
     EligibilityCardBlock,
     Intent,
     NLUResult,
+    NoticeBlock,
     ProposalCardBlock,
     SlotChange,
     WhatIfDiffBlock,
@@ -176,6 +177,13 @@ def _route(blocks: list[Any], parsed: NLUResult | None) -> tuple[str, str | None
             return "clarification", clarify_map.get(block.text, "no_context")
         if isinstance(block, (EligibilityCardBlock, WhatIfDiffBlock)):
             return "engine", None
+        if isinstance(block, NoticeBlock):
+            if block.code == "no_scope":
+                return "engine", None
+            if block.code in {"no_changes", "pending_proposal_exists"}:
+                return "proposal", None
+    if parsed and parsed.intent == Intent.SHOW_IMPACT:
+        return "engine", None
     if parsed and parsed.intent == Intent.HELP:
         return "help", None
     block_text = " ".join(getattr(block, "text", "") for block in blocks)

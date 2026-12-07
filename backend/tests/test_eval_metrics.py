@@ -6,6 +6,7 @@ import copy
 
 import pytest
 
+from app.services.chat.schemas import Intent, NLUResult, NoticeBlock, TextBlock
 from evaluation.metrics import (
     check_thresholds,
     evaluate,
@@ -16,6 +17,7 @@ from evaluation.metrics import (
     values_equal,
 )
 from evaluation.report import build_report, wilson_interval
+from evaluation.run_nlu_eval import _route
 from evaluation.validate_dataset import load_cases
 
 
@@ -30,6 +32,22 @@ def _predictions(cases: list[dict]) -> list[dict]:
 
 def _case(cases: list[dict], case_id: str) -> dict:
     return next(case for case in cases if case["id"] == case_id)
+
+
+def test_route_scoring_uses_the_handled_action_for_empty_results_and_noops() -> None:
+    show_impact = NLUResult(intent=Intent.SHOW_IMPACT, confidence=0.9)
+    hypothetical = NLUResult(intent=Intent.WHAT_IF, mode="hypothetical", confidence=0.9)
+    actual_change = NLUResult(intent=Intent.PROPOSE_CHANGE, mode="actual", confidence=0.9)
+
+    assert _route([TextBlock(text="No recorded impact")], show_impact) == ("engine", None)
+    assert _route([NoticeBlock(code="no_scope", text="No saved applications")], hypothetical) == (
+        "engine",
+        None,
+    )
+    assert _route([NoticeBlock(code="no_changes", text="Nothing to update")], actual_change) == (
+        "proposal",
+        None,
+    )
 
 
 def test_oracle_run_passes_every_gate(cases: list[dict]) -> None:

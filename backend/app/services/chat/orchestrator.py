@@ -475,6 +475,13 @@ class ChatOrchestrator:
     ) -> list[ChatBlock]:
         if parsed.confidence < 0.45:
             return [ClarificationBlock(text=text("clarify_change"))]
+        if (
+            parsed.intent == Intent.EXPLAIN
+            and not parsed.scholarship_mentions
+            and not session.versions
+            and not session.last_proposal_id
+        ):
+            return [ClarificationBlock(text=text("clarify_no_context"))]
         if parsed.intent == Intent.HELP:
             return [TextBlock(text=text("help"))]
         if parsed.intent == Intent.OUT_OF_SCOPE:

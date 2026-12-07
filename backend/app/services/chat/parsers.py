@@ -5,10 +5,15 @@ from decimal import Decimal, InvalidOperation
 
 from app.domain.common_validators import normalize_and_validate_study_level
 
-_NUMBER = re.compile(r"(?<![\w.])(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?![\w.])")
+_CJK_CHARACTERS = r"\u3400-\u9fff\uf900-\ufaff"
+_NUMBER = re.compile(
+    rf"(?:(?<![\w.])|(?<=[{_CJK_CHARACTERS}]))"
+    rf"(?:\d{{1,3}}(?:,\d{{3}})+|\d+)(?:\.\d+)?"
+    rf"(?:(?![\w.])|(?=[{_CJK_CHARACTERS}]))"
+)
 _CURRENCY_NUMBER = re.compile(
-    r"\bRM\s*(?P<number>\d{1,3}(?:,\d{3})+|\d+)"
-    r"(?:\.(?P<fraction>\d+))?(?P<thousands>\s*k)?\b",
+    r"(?<![A-Za-z0-9_])RM\s*(?P<number>\d{1,3}(?:,\d{3})+|\d+)"
+    r"(?:\.(?P<fraction>\d+))?(?P<thousands>\s*k)?(?![A-Za-z0-9_])",
     re.I,
 )
 _EXPLICIT_UNKNOWN = re.compile(
@@ -30,6 +35,15 @@ _UNKNOWN_ATTRIBUTE_TERMS = {
     ),
 }
 _AMOUNT = re.compile(r"(?i)(?:rm\s*)?(\d[\d,]*(?:\.\d+)?)\s*(k)?")
+_MONTHLY_PERIOD = re.compile(
+    r"\b(?:per[ -]month|monthly|a month|each month|every month)\b|/month\b|"
+    r"\b(?:sebulan|setiap bulan|bulanan|per bulan)\b|每月|每个月|一个月"
+)
+_MONTHLY_NEGATION = re.compile(
+    r"\b(?:not|isn't|is not|bukan|tidak)\s+"
+    r"(?:(?:per|a|each|every)\s+)?(?:monthly|month|sebulan|setiap bulan|bulanan|per bulan)\b|"
+    r"(?:不是|并非|不|非)\s*(?:每月|每个月|一个月|月收入)"
+)
 
 
 def parse_amount(raw: str) -> Decimal | None:
@@ -106,7 +120,9 @@ def numbers_are_grounded(message: str, slots: list[str]) -> bool:
 
 def income_has_monthly_period(message: str) -> bool:
     text = message.casefold()
-    return any(token in text for token in ("per month", "monthly", "/month", "a month", "sebulan"))
+    if _MONTHLY_NEGATION.search(text):
+        return False
+    return _MONTHLY_PERIOD.search(text) is not None
 
 
 def income_is_ambiguous(message: str) -> bool:

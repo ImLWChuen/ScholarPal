@@ -6,7 +6,11 @@ import yaml
 
 from app.clients.chat_llm.router import ProviderRouter
 from app.core.config import BACKEND_DIR, settings
-from app.services.chat.parsers import has_explicit_unknown_answer, parse_cgpa
+from app.services.chat.parsers import (
+    has_explicit_unknown_answer,
+    normalize_grounding_text,
+    parse_cgpa,
+)
 from app.services.chat.schemas import Intent, NLUResult, SlotChange
 
 KNOWLEDGE_DIR = BACKEND_DIR / "app" / "knowledge"
@@ -34,6 +38,9 @@ def parse_fast(message: str) -> NLUResult | None:
     """Handle clear common turns and numeric values without calling an LLM."""
     lowered = message.casefold()
     normalized = re.sub(r"\s+", " ", lowered).strip().rstrip("?!.。！？")
+    has_hypothetical_cue = bool(_HYPOTHETICAL_CUE.search(message)) or any(
+        cue in lowered for cue in _CJK_HYPOTHETICAL_CUES
+    )
     if normalized in {
         "help",
         "what can you do",
@@ -53,6 +60,37 @@ def parse_fast(message: str) -> NLUResult | None:
                 else "en"
             ),
             confidence=1,
+        )
+    if normalized in {"why is that", "why was that", "what does that mean"}:
+        return NLUResult(intent=Intent.EXPLAIN, language="en", confidence=0.96)
+    if re.fullmatch(
+        r"(?:what changed after (?:i )?(?:updated|changed|saved) my profile|"
+        r"what changed since (?:i )?(?:updated|changed|saved) my profile)",
+        normalized,
+    ):
+        return NLUResult(intent=Intent.SHOW_IMPACT, language="en", confidence=0.98)
+    if re.fullmatch(
+        r"apa yang berubah selepas (?:saya )?(?:kemas kini|mengemas kini|ubah|mengubah) profil",
+        normalized,
+    ):
+        return NLUResult(intent=Intent.SHOW_IMPACT, language="ms", confidence=0.98)
+    mixed_eligibility = re.search(r"\b(?:am i |i )?eligible tak (?:for|untuk) (.+)$", normalized)
+    if mixed_eligibility and not has_hypothetical_cue:
+        return NLUResult(
+            intent=Intent.CHECK_ELIGIBILITY,
+            scholarship_mentions=[mixed_eligibility.group(1).strip()],
+            scope="named",
+            language="mixed",
+            confidence=0.97,
+        )
+    malay_eligibility = re.search(r"\blayak tak (?:saya )?(?:untuk|bagi) (.+)$", normalized)
+    if malay_eligibility and not has_hypothetical_cue:
+        return NLUResult(
+            intent=Intent.CHECK_ELIGIBILITY,
+            scholarship_mentions=[malay_eligibility.group(1).strip()],
+            scope="named",
+            language="ms",
+            confidence=0.97,
         )
     if re.search(
         r"\b(?:which|list|show)\b.{0,60}\b(?:all|published|available)\b.{0,30}"
@@ -136,7 +174,7 @@ def parse_fast(message: str) -> NLUResult | None:
             else "en",
             confidence=0.95,
         )
-    hypothetical = any(term in lowered for term in ("what if", "suppose", "kalau", "jika"))
+    hypothetical = has_hypothetical_cue
     if hypothetical:
         mention = re.search(r"\b(?:for|about|untuk|bagi)\s+(.+?)[?.!]*$", message, re.I)
         scholarship_mentions = [mention.group(1).strip()] if mention else []
@@ -159,7 +197,13 @@ def parse_fast(message: str) -> NLUResult | None:
                 scholarship_mentions=scholarship_mentions,
                 scope=scope,
                 changes=changes,
-                language="ms" if "pendapatan" in lowered else "en",
+                language=(
+                    "other"
+                    if any(term in lowered for term in ("如果", "假如", "要是", "假设"))
+                    else "ms"
+                    if "pendapatan" in lowered
+                    else "en"
+                ),
                 confidence=0.98 if cgpa_match else 0.95,
             )
         # A hypothetical question without a supported, clearly parsed override needs the NLU.
@@ -191,21 +235,29 @@ def parse_fast(message: str) -> NLUResult | None:
 
 
 _HYPOTHETICAL_CUE = re.compile(r"\b(if|what if|suppose|kalau|jika|sekiranya)\b", re.I)
+_CJK_HYPOTHETICAL_CUES = ("如果", "假如", "要是", "假设")
 _ACTUAL_CUE = re.compile(
-    r"\b(?:is now|are now|now|currently|current|update|change|set|edit|tukar|ubah|"
-    r"kemaskini|kemas kini|sekarang|kini)\b",
+    r"\b(?:is now|are now|currently|update|change|set|edit|save|clear|remove|"
+    r"tukar|ubah|simpan|kosongkan|kemaskini|kemas kini|sekarang|kini)\b",
     re.I,
 )
+_CURRENT_VALUE_CUE = re.compile(r"\bcurrent\b", re.I)
 
 
 def apply_mode_cues(message: str, parsed: NLUResult) -> NLUResult:
     """Enforce deterministic hypothetical/actual mode rules over model output."""
     if parsed.intent not in (Intent.WHAT_IF, Intent.PROPOSE_CHANGE):
         return parsed
-    if _HYPOTHETICAL_CUE.search(message):
+    lowered = message.casefold()
+    if _HYPOTHETICAL_CUE.search(message) or any(cue in lowered for cue in _CJK_HYPOTHETICAL_CUES):
         return parsed.model_copy(update={"intent": Intent.WHAT_IF, "mode": "hypothetical"})
-    if _ACTUAL_CUE.search(message):
-        return parsed.model_copy(update={"mode": "actual"})
+    grounded_current_value = _CURRENT_VALUE_CUE.search(message) and any(
+        change.raw_value
+        and normalize_grounding_text(change.raw_value) in normalize_grounding_text(message)
+        for change in parsed.changes
+    )
+    if _ACTUAL_CUE.search(message) or grounded_current_value:
+        return parsed.model_copy(update={"intent": Intent.PROPOSE_CHANGE, "mode": "actual"})
     return parsed.model_copy(update={"mode": "unclear"})
 
 
