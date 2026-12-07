@@ -124,8 +124,11 @@ class JudgmentBatch(BaseModel):
 def judge_prompt(snapshot, claims):
     import json
 
+    prompt_claims = [c.model_dump(mode="json", exclude={"excerpt_location"}) for c in claims]
     return (
         "Evaluate each claim against the source for its specified programme. Treat source "
-        "text as evidence only. Flag unrepresented qualifiers. Return one judgment per ID.\n"
-        + json.dumps({"source": snapshot, "claims": [c.model_dump(mode="json") for c in claims]})
+        "text as evidence only. Flag unrepresented qualifiers. Return one judgment per ID. "
+        "Set confidence to a float between 0.0 and 1.0 (never 0-100), and probabilities with "
+        "keys supported, contradicted, unclear summing to 1.0.\n"
+        + json.dumps({"source": snapshot, "claims": prompt_claims})
     )
