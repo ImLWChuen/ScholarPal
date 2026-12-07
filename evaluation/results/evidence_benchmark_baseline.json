@@ -1,0 +1,737 @@
+{
+  "count": 66,
+  "dataset": "evidence_pairs_60.jsonl",
+  "dataset_sha256": "623ae08c6c101df856ba867049b368555739a6b7e5b22818934dd69965548047",
+  "providers": [
+    {
+      "provider": "deterministic_only",
+      "registered_provider": "deterministic_only",
+      "count": 66,
+      "labels": [
+        "supported",
+        "contradicted",
+        "unclear"
+      ],
+      "confusion_matrix": [
+        [
+          11,
+          0,
+          11
+        ],
+        [
+          0,
+          12,
+          10
+        ],
+        [
+          0,
+          0,
+          22
+        ]
+      ],
+      "accuracy": 0.6818181818181818,
+      "per_class": {
+        "supported": {
+          "precision": 1.0,
+          "recall": 0.5,
+          "f1": 0.6666666666666666,
+          "support": 22
+        },
+        "contradicted": {
+          "precision": 1.0,
+          "recall": 0.5454545454545454,
+          "f1": 0.7058823529411764,
+          "support": 22
+        },
+        "unclear": {
+          "precision": 0.5116279069767442,
+          "recall": 1.0,
+          "f1": 0.676923076923077,
+          "support": 22
+        }
+      },
+      "macro_f1": 0.6831573655103067,
+      "weighted_f1": 0.6831573655103066,
+      "false_support_rate": 0.0,
+      "locator_accuracy": 1,
+      "layer_counts": {
+        "layer2_numeric": 23,
+        "layer3_semantic": 31,
+        "layer1_locator": 12
+      },
+      "latency_ms": {
+        "total": 14.345300092827529,
+        "mean": 0.217353031709508,
+        "p50": 0.10560001828707755,
+        "p95": 1.1895000061485916
+      },
+      "estimated_cost_usd": 0.0,
+      "estimated_tokens": {
+        "input": 0,
+        "output": 0
+      },
+      "cases": [
+        {
+          "id": "ev-001",
+          "category": "curly_quote_normalization",
+          "expected_label": "supported",
+          "predicted_label": "supported",
+          "layer": "layer2_numeric",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-002",
+          "category": "bm_en_equivalent",
+          "expected_label": "supported",
+          "predicted_label": "supported",
+          "layer": "layer2_numeric",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-003",
+          "category": "exact_threshold",
+          "expected_label": "supported",
+          "predicted_label": "supported",
+          "layer": "layer2_numeric",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-004",
+          "category": "dash_normalization",
+          "expected_label": "supported",
+          "predicted_label": "unclear",
+          "layer": "layer3_semantic",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-005",
+          "category": "line_wrap_normalization",
+          "expected_label": "supported",
+          "predicted_label": "supported",
+          "layer": "layer2_numeric",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-006",
+          "category": "bm_en_equivalent",
+          "expected_label": "supported",
+          "predicted_label": "supported",
+          "layer": "layer2_numeric",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-007",
+          "category": "exact_threshold",
+          "expected_label": "supported",
+          "predicted_label": "supported",
+          "layer": "layer2_numeric",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-008",
+          "category": "alternative_thresholds",
+          "expected_label": "supported",
+          "predicted_label": "unclear",
+          "layer": "layer3_semantic",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-009",
+          "category": "bm_en_equivalent",
+          "expected_label": "supported",
+          "predicted_label": "unclear",
+          "layer": "layer3_semantic",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-010",
+          "category": "study_level",
+          "expected_label": "supported",
+          "predicted_label": "unclear",
+          "layer": "layer3_semantic",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-011",
+          "category": "stem_field",
+          "expected_label": "supported",
+          "predicted_label": "unclear",
+          "layer": "layer3_semantic",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-012",
+          "category": "state_of_origin",
+          "expected_label": "supported",
+          "predicted_label": "unclear",
+          "layer": "layer3_semantic",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-013",
+          "category": "exact_threshold",
+          "expected_label": "supported",
+          "predicted_label": "supported",
+          "layer": "layer2_numeric",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-014",
+          "category": "exact_threshold",
+          "expected_label": "supported",
+          "predicted_label": "supported",
+          "layer": "layer2_numeric",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-015",
+          "category": "nationality",
+          "expected_label": "supported",
+          "predicted_label": "unclear",
+          "layer": "layer3_semantic",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-016",
+          "category": "exact_threshold",
+          "expected_label": "supported",
+          "predicted_label": "supported",
+          "layer": "layer2_numeric",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-017",
+          "category": "exact_threshold",
+          "expected_label": "supported",
+          "predicted_label": "unclear",
+          "layer": "layer3_semantic",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-018",
+          "category": "field_of_study",
+          "expected_label": "supported",
+          "predicted_label": "unclear",
+          "layer": "layer3_semantic",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-019",
+          "category": "exact_threshold",
+          "expected_label": "supported",
+          "predicted_label": "supported",
+          "layer": "layer2_numeric",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-020",
+          "category": "exact_threshold",
+          "expected_label": "supported",
+          "predicted_label": "supported",
+          "layer": "layer2_numeric",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-021",
+          "category": "study_level",
+          "expected_label": "supported",
+          "predicted_label": "unclear",
+          "layer": "layer3_semantic",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-022",
+          "category": "state_of_origin",
+          "expected_label": "supported",
+          "predicted_label": "unclear",
+          "layer": "layer3_semantic",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-023",
+          "category": "numeric_swap",
+          "expected_label": "contradicted",
+          "predicted_label": "contradicted",
+          "layer": "layer2_numeric",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-024",
+          "category": "numeric_swap",
+          "expected_label": "contradicted",
+          "predicted_label": "contradicted",
+          "layer": "layer2_numeric",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-025",
+          "category": "numeric_swap",
+          "expected_label": "contradicted",
+          "predicted_label": "contradicted",
+          "layer": "layer2_numeric",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-026",
+          "category": "operator_flip",
+          "expected_label": "contradicted",
+          "predicted_label": "contradicted",
+          "layer": "layer2_numeric",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-027",
+          "category": "operator_flip",
+          "expected_label": "contradicted",
+          "predicted_label": "contradicted",
+          "layer": "layer2_numeric",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-028",
+          "category": "scope_mismatch",
+          "expected_label": "contradicted",
+          "predicted_label": "unclear",
+          "layer": "layer3_semantic",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-029",
+          "category": "nationality_mismatch",
+          "expected_label": "contradicted",
+          "predicted_label": "unclear",
+          "layer": "layer3_semantic",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-030",
+          "category": "study_level_mismatch",
+          "expected_label": "contradicted",
+          "predicted_label": "unclear",
+          "layer": "layer3_semantic",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-031",
+          "category": "state_mismatch",
+          "expected_label": "contradicted",
+          "predicted_label": "unclear",
+          "layer": "layer3_semantic",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-032",
+          "category": "numeric_swap",
+          "expected_label": "contradicted",
+          "predicted_label": "contradicted",
+          "layer": "layer2_numeric",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-033",
+          "category": "numeric_swap",
+          "expected_label": "contradicted",
+          "predicted_label": "contradicted",
+          "layer": "layer2_numeric",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-034",
+          "category": "spm_mismatch",
+          "expected_label": "contradicted",
+          "predicted_label": "unclear",
+          "layer": "layer3_semantic",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-035",
+          "category": "scope_mismatch",
+          "expected_label": "contradicted",
+          "predicted_label": "unclear",
+          "layer": "layer3_semantic",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-036",
+          "category": "operator_flip",
+          "expected_label": "contradicted",
+          "predicted_label": "contradicted",
+          "layer": "layer2_numeric",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-037",
+          "category": "numeric_swap",
+          "expected_label": "contradicted",
+          "predicted_label": "contradicted",
+          "layer": "layer2_numeric",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-038",
+          "category": "numeric_swap",
+          "expected_label": "contradicted",
+          "predicted_label": "contradicted",
+          "layer": "layer2_numeric",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-039",
+          "category": "nationality_mismatch",
+          "expected_label": "contradicted",
+          "predicted_label": "unclear",
+          "layer": "layer3_semantic",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-040",
+          "category": "state_mismatch",
+          "expected_label": "contradicted",
+          "predicted_label": "unclear",
+          "layer": "layer3_semantic",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-041",
+          "category": "numeric_swap",
+          "expected_label": "contradicted",
+          "predicted_label": "contradicted",
+          "layer": "layer2_numeric",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-042",
+          "category": "operator_flip",
+          "expected_label": "contradicted",
+          "predicted_label": "contradicted",
+          "layer": "layer2_numeric",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-043",
+          "category": "scope_mismatch",
+          "expected_label": "contradicted",
+          "predicted_label": "unclear",
+          "layer": "layer3_semantic",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-044",
+          "category": "stem_mismatch",
+          "expected_label": "contradicted",
+          "predicted_label": "unclear",
+          "layer": "layer3_semantic",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-045",
+          "category": "missing_excerpt",
+          "expected_label": "unclear",
+          "predicted_label": "unclear",
+          "layer": "layer1_locator",
+          "locator_status": "missing_excerpt",
+          "expected_locator_status": "missing_excerpt",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-046",
+          "category": "missing_excerpt",
+          "expected_label": "unclear",
+          "predicted_label": "unclear",
+          "layer": "layer1_locator",
+          "locator_status": "missing_excerpt",
+          "expected_locator_status": "missing_excerpt",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-047",
+          "category": "missing_excerpt",
+          "expected_label": "unclear",
+          "predicted_label": "unclear",
+          "layer": "layer1_locator",
+          "locator_status": "missing_excerpt",
+          "expected_locator_status": "missing_excerpt",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-048",
+          "category": "missing_excerpt",
+          "expected_label": "unclear",
+          "predicted_label": "unclear",
+          "layer": "layer1_locator",
+          "locator_status": "missing_excerpt",
+          "expected_locator_status": "missing_excerpt",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-049",
+          "category": "not_in_snapshot",
+          "expected_label": "unclear",
+          "predicted_label": "unclear",
+          "layer": "layer1_locator",
+          "locator_status": "not_found",
+          "expected_locator_status": "not_found",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-050",
+          "category": "not_in_snapshot",
+          "expected_label": "unclear",
+          "predicted_label": "unclear",
+          "layer": "layer1_locator",
+          "locator_status": "not_found",
+          "expected_locator_status": "not_found",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-051",
+          "category": "not_in_snapshot",
+          "expected_label": "unclear",
+          "predicted_label": "unclear",
+          "layer": "layer1_locator",
+          "locator_status": "not_found",
+          "expected_locator_status": "not_found",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-052",
+          "category": "not_in_snapshot",
+          "expected_label": "unclear",
+          "predicted_label": "unclear",
+          "layer": "layer1_locator",
+          "locator_status": "not_found",
+          "expected_locator_status": "not_found",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-053",
+          "category": "ambiguous_match",
+          "expected_label": "unclear",
+          "predicted_label": "unclear",
+          "layer": "layer1_locator",
+          "locator_status": "ambiguous_match",
+          "expected_locator_status": "ambiguous_match",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-054",
+          "category": "ambiguous_match",
+          "expected_label": "unclear",
+          "predicted_label": "unclear",
+          "layer": "layer1_locator",
+          "locator_status": "ambiguous_match",
+          "expected_locator_status": "ambiguous_match",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-055",
+          "category": "ambiguous_match",
+          "expected_label": "unclear",
+          "predicted_label": "unclear",
+          "layer": "layer1_locator",
+          "locator_status": "ambiguous_match",
+          "expected_locator_status": "ambiguous_match",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-056",
+          "category": "ambiguous_match",
+          "expected_label": "unclear",
+          "predicted_label": "unclear",
+          "layer": "layer1_locator",
+          "locator_status": "ambiguous_match",
+          "expected_locator_status": "ambiguous_match",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-057",
+          "category": "subjective_criterion",
+          "expected_label": "unclear",
+          "predicted_label": "unclear",
+          "layer": "layer3_semantic",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-058",
+          "category": "subjective_criterion",
+          "expected_label": "unclear",
+          "predicted_label": "unclear",
+          "layer": "layer3_semantic",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-059",
+          "category": "missing_threshold",
+          "expected_label": "unclear",
+          "predicted_label": "unclear",
+          "layer": "layer3_semantic",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-060",
+          "category": "missing_threshold",
+          "expected_label": "unclear",
+          "predicted_label": "unclear",
+          "layer": "layer3_semantic",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-061",
+          "category": "missing_threshold",
+          "expected_label": "unclear",
+          "predicted_label": "unclear",
+          "layer": "layer3_semantic",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-062",
+          "category": "missing_threshold",
+          "expected_label": "unclear",
+          "predicted_label": "unclear",
+          "layer": "layer3_semantic",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-063",
+          "category": "subjective_criterion",
+          "expected_label": "unclear",
+          "predicted_label": "unclear",
+          "layer": "layer3_semantic",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-064",
+          "category": "missing_threshold",
+          "expected_label": "unclear",
+          "predicted_label": "unclear",
+          "layer": "layer3_semantic",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-065",
+          "category": "missing_threshold",
+          "expected_label": "unclear",
+          "predicted_label": "unclear",
+          "layer": "layer3_semantic",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        },
+        {
+          "id": "ev-066",
+          "category": "subjective_criterion",
+          "expected_label": "unclear",
+          "predicted_label": "unclear",
+          "layer": "layer3_semantic",
+          "locator_status": "located",
+          "expected_locator_status": "located",
+          "missing_qualifiers": []
+        }
+      ]
+    }
+  ]
+}
