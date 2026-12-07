@@ -43,6 +43,9 @@ any v1 score as a gate result.
 
 ## Sealed v2 custody and agreement
 
+For the complete operator sequence, including private database setup, result locations, and custody
+stops, use the [Phase 5 sealed run guide](evaluation/phase5-sealed-run-guide.md).
+
 Three roles are required: an independent custodian/author, a different blind labeller, and the
 implementer. The implementer must not see v2 utterances, labels, IDs or per-case results before the
 official run is recorded. If no eligible custodian and blind labeller are available, stop here and
@@ -150,9 +153,12 @@ concurrency level. Report the LLM-bound and fast/guard stages separately. The ru
 does not represent rate limiting and that users have separate accounts. Keep local credentials and
 raw model outputs out of Git unless the team has reviewed them for personal data.
 
-A temporary SQLite API benchmark has been recorded in
-[the local latency report](evaluation/phase5-local-latency.md). Repeat against PostgreSQL and the
-deployment-like environment when Docker is available; do not substitute the SQLite result for it.
+A temporary SQLite API benchmark is recorded in
+[the local latency report](evaluation/phase5-local-latency.md), and the current local Compose
+PostgreSQL API benchmark is recorded in
+[the v1 development report](evaluation/phase5-v1-postfix-development.md). These are development
+measurements; rerun latency if the approved deployment-like target or frozen model configuration
+differs. Do not substitute the SQLite result for PostgreSQL results.
 
 ## Go-gate
 
@@ -166,12 +172,10 @@ Chat remains disabled outside local development until the sealed v2 run demonstr
 
 With 60 frozen cases, report the 95% Wilson intervals and limitations; a point estimate is not a
 precise population guarantee. A fake-provider report is explicitly marked plumbing-only and the
-report tool will not let it pass the model go-gate. The latest exposed-v1 regression is development
-evidence only: it passes safety and slot F1, meets the base intent and route targets, but misses the
-five-point readiness margin for intent and route and the clarification-action limits. The detailed
-results are in [the v1 post-fix regression report](evaluation/phase5-v1-postfix-development.md).
-The SQLite concurrency report is diagnostic only; PostgreSQL deployment-like latency and
-independent labels are still outstanding. A sealed v2 set and independent labels are not available
-yet. The official-run mode has only been tested with synthetic data and must not be run until
-custody roles, overlap, agreement, pre-registration and the PostgreSQL environment are ready. The
-gate is not passed.
+report tool will not let it pass the model go-gate. The latest exposed-v1 regression meets the
+numerical readiness margins, but it is development evidence only and cannot pass the independent
+gate. The detailed results are in
+[the v1 post-fix regression report](evaluation/phase5-v1-postfix-development.md). A sealed v2 set
+and independent labels are not available yet. Do not run official mode until custody roles,
+overlap, agreement, pre-registration, and the dedicated PostgreSQL environment are ready. The gate
+is not passed.

@@ -125,8 +125,9 @@ ScholarPal/
 │   ├── phase5-evaluation.md # Frozen-split NLU evaluation and live latency run guide
 │   ├── evaluation/SEALED_SET_GUIDE.md # Abstract custody and blind-labelling rules
 │   ├── evaluation/           # Phase 5 model results and gate status
+│   │   ├── phase5-sealed-run-guide.md # Step-by-step custodian runbook; sealed data stays private
 │   │   ├── phase5-ollama-initial-test.md # First frozen-split Ollama run; gate failed
-│   │   ├── phase5-v1-postfix-development.md # Post-fix v1 regression; not validation
+│   │   ├── phase5-v1-postfix-development.md # Post-fix v1 regression and PostgreSQL API latency; not validation
 │   │   └── phase5-local-latency.md # Local SQLite 1/3/5-user diagnostic
 │   └── source_feasibility_checklist.md # Malaysian scholarship source feasibility checklist (KPH)
 │
