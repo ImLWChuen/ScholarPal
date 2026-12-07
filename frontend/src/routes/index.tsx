@@ -3,6 +3,7 @@ import { Layout } from "../components/Layout";
 import { ProtectedRoute } from "../components/ProtectedRoute";
 import { DashboardPage } from "../pages/DashboardPage";
 import { ProfileChangePage } from "../pages/ProfileChangePage";
+import { ProfilePage } from "../pages/ProfilePage";
 import { ScholarshipsPage } from "../pages/ScholarshipsPage";
 import { ScholarshipDetailPage } from "../pages/ScholarshipDetailPage";
 import { ApplicationsPage } from "../pages/ApplicationsPage";
@@ -18,6 +19,7 @@ import { TermsOfServicePage } from "../pages/TermsOfServicePage";
 import { PrivacyNoticePage } from "../pages/PrivacyNoticePage";
 import { NotFoundPage } from "../pages/NotFoundPage";
 import { EligibilityPage } from "../pages/EligibilityPage";
+import { ReportPage } from "../pages/ReportPage";
 
 import { LandingPage } from "../pages/LandingPage";
 
@@ -66,6 +68,14 @@ export const router = createBrowserRouter([
         path: "profile",
         element: (
           <ProtectedRoute requiredRole="student">
+            <ProfilePage />
+          </ProtectedRoute>
+        ),
+      },
+      {
+        path: "profile/changes",
+        element: (
+          <ProtectedRoute requiredRole="student">
             <ProfileChangePage />
           </ProtectedRoute>
         ),
@@ -107,6 +117,14 @@ export const router = createBrowserRouter([
         element: (
           <ProtectedRoute>
             <ComparisonPage />
+          </ProtectedRoute>
+        ),
+      },
+      {
+        path: "report",
+        element: (
+          <ProtectedRoute>
+            <ReportPage />
           </ProtectedRoute>
         ),
       },

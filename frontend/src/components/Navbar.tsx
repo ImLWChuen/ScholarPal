@@ -2,45 +2,58 @@ import React, { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
   Bell,
-  Calendar,
+  BookmarkCheck,
   CheckCircle2,
-  ChevronDown,
-  KanbanSquare,
-  LayoutDashboard,
-  LogOut,
+  ChevronUp,
+  FileText,
+  Flag,
+  FolderKanban,
+  GraduationCap,
+  LayoutGrid,
   List,
-  Scale,
+  LogOut,
+  PanelLeftClose,
+  PanelLeftOpen,
   Search,
   ShieldCheck,
   User,
+  Video,
   X,
 } from "lucide-react";
 import { useAuth } from "../features/auth/AuthContext";
+import { useNotifications } from "../features/notifications/hooks";
 import {
   getStoredApplications,
   getStoredInterviews,
   getStoredScholarships,
 } from "../mock/mockData";
+import {
+  loadSupplementaryProfile,
+  subscribeProfileMediaChanges,
+} from "../utils/profileMedia";
 
 interface NavItem {
+  id: string;
   to: string;
   label: string;
   icon: React.ComponentType<{ size?: number; className?: string; "aria-hidden"?: boolean }>;
 }
 
 const STUDENT_NAV_ITEMS: NavItem[] = [
-  { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
-  { to: "/profile", label: "Profile", icon: User },
-  { to: "/eligibility", label: "Eligibility", icon: CheckCircle2 },
-  { to: "/scholarships", label: "Scholarships", icon: Search },
-  { to: "/applications", label: "Applications", icon: KanbanSquare },
-  { to: "/interviews", label: "Interviews", icon: Calendar },
-  { to: "/comparison", label: "Comparison", icon: Scale },
+  { id: "home", to: "/dashboard", label: "Home", icon: LayoutGrid },
+  { id: "documents", to: "/applications#checklists", label: "Documents", icon: FileText },
+  { id: "shortlist", to: "/comparison", label: "Shortlist", icon: BookmarkCheck },
+  { id: "applications", to: "/applications", label: "Applications", icon: FolderKanban },
+  { id: "meet", to: "/interviews", label: "Meet", icon: Video },
+  { id: "scholarships", to: "/scholarships", label: "Scholarships", icon: GraduationCap },
+  { id: "eligibility", to: "/eligibility", label: "Eligibility", icon: CheckCircle2 },
+  { id: "report", to: "/report", label: "Report", icon: Flag },
 ];
 
 const ADMIN_NAV_ITEMS: NavItem[] = [
-  { to: "/admin", label: "Review queue", icon: ShieldCheck },
-  { to: "/scholarships", label: "Scholarships", icon: Search },
+  { id: "admin", to: "/admin", label: "Review Queue", icon: ShieldCheck },
+  { id: "scholarships", to: "/scholarships", label: "Scholarships", icon: GraduationCap },
+  { id: "report", to: "/report", label: "Report", icon: Flag },
 ];
 
 export function getUserInitials(name?: string | null, email?: string | null): string {
@@ -55,64 +68,218 @@ export function getUserInitials(name?: string | null, email?: string | null): st
   return (email || "S").charAt(0).toUpperCase();
 }
 
+function checkNavActive(item: NavItem, pathname: string, hash: string): boolean {
+  if (item.id === "home") {
+    return pathname === "/" || pathname === "/dashboard";
+  }
+  if (item.id === "documents") {
+    return pathname === "/applications" && hash === "#checklists";
+  }
+  if (item.id === "applications") {
+    return pathname.startsWith("/applications") && hash !== "#checklists";
+  }
+  const basePath = item.to.split("#")[0];
+  return pathname.startsWith(basePath);
+}
+
+const SIDEBAR_STORAGE_KEY = "sp_liquid_sidebar_collapsed";
+
 export const SidebarNav: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const { user, logout } = useAuth();
+
+  const [collapsed, setCollapsed] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    try {
+      return window.localStorage.getItem(SIDEBAR_STORAGE_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [profileExtras, setProfileExtras] = useState(() =>
+    loadSupplementaryProfile(user?.id)
+  );
+  const accountMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const sync = () => setProfileExtras(loadSupplementaryProfile(user?.id));
+    sync();
+    return subscribeProfileMediaChanges(sync);
+  }, [user?.id]);
+
+  useEffect(() => {
+    setAccountMenuOpen(false);
+  }, [location.pathname, location.hash]);
+
+  useEffect(() => {
+    if (!accountMenuOpen) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (accountMenuRef.current && !accountMenuRef.current.contains(e.target as Node)) {
+        setAccountMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setAccountMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handleClickOutside);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [accountMenuOpen]);
 
   if (!user) return null;
 
   const isAdmin = user.role === "administrator";
   const navItems = isAdmin ? ADMIN_NAV_ITEMS : STUDENT_NAV_ITEMS;
   const homePath = isAdmin ? "/admin" : "/dashboard";
+  const effectiveName = profileExtras.displayNameOverride.trim() || user.full_name;
+  const effectiveEmail = profileExtras.emailOverride.trim() || user.email;
+  const avatarUrl = profileExtras.avatarDataUrl;
+  const initials = getUserInitials(effectiveName, effectiveEmail);
 
-  const isRouteActive = (to: string) => {
-    if (to === "/dashboard") {
-      return location.pathname === "/" || location.pathname === "/dashboard";
-    }
-    return location.pathname.startsWith(to);
+  const toggleCollapsed = () => {
+    setCollapsed((prev) => {
+      const next = !prev;
+      if (typeof window !== "undefined") {
+        try {
+          window.localStorage.setItem(SIDEBAR_STORAGE_KEY, next ? "1" : "0");
+        } catch {
+          // Ignore storage write errors
+        }
+      }
+      return next;
+    });
   };
 
   const handleLogout = async () => {
+    setAccountMenuOpen(false);
     await logout();
     navigate("/login", { replace: true });
   };
 
   return (
-    <aside className="sp-sidebar" aria-label="Workspace navigation">
-      <div className="sp-sidebar-top">
-        <Link to={homePath} className="sp-sidebar-brand" aria-label="ScholarPal home">
-          <img
-            src="/logo-long.svg"
-            alt="ScholarPal"
-            className="sp-brand-logo"
-          />
-          {isAdmin && <span className="sp-drawer-console-label">Admin console</span>}
-        </Link>
+    <aside
+      className={`lg-sidebar ${collapsed ? "is-collapsed" : ""}`}
+      aria-label="Workspace navigation"
+    >
+      <div className="lg-sidebar-top">
+        <div className="lg-sidebar-brand-row">
+          <Link to={homePath} className="lg-sidebar-brand-link" aria-label="ScholarPal home">
+            {collapsed ? (
+              <img
+                src="/logo-square.svg"
+                alt="ScholarPal"
+                className="lg-sidebar-logo-square"
+              />
+            ) : (
+              <img
+                src="/logo-long.svg"
+                alt="ScholarPal"
+                className="lg-sidebar-logo-long"
+              />
+            )}
+          </Link>
 
-        <nav className="sp-sidebar-nav" aria-label="Primary destinations">
-          {navItems.map(({ to, label, icon: Icon }) => {
-            const active = isRouteActive(to);
+          <button
+            type="button"
+            className="lg-collapse-btn"
+            onClick={toggleCollapsed}
+            aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+            title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+          >
+            {collapsed ? (
+              <PanelLeftOpen size={16} aria-hidden="true" />
+            ) : (
+              <PanelLeftClose size={16} aria-hidden="true" />
+            )}
+          </button>
+        </div>
+
+        <nav className="lg-sidebar-nav" aria-label="Primary destinations">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = checkNavActive(item, location.pathname, location.hash);
             return (
               <Link
-                key={to}
-                to={to}
-                className={`sp-sidebar-row ${active ? "is-current" : ""}`}
+                key={item.id}
+                to={item.to}
+                className={`lg-nav-item ${active ? "is-active" : ""}`}
                 aria-current={active ? "page" : undefined}
+                title={collapsed ? item.label : undefined}
               >
-                <Icon size={17} className="sp-sidebar-icon" aria-hidden={true} />
-                <span>{label}</span>
+                <Icon size={18} className="lg-nav-icon" aria-hidden={true} />
+                {!collapsed && <span>{item.label}</span>}
               </Link>
             );
           })}
         </nav>
       </div>
 
-      <div className="sp-sidebar-bottom">
-        <button type="button" className="sp-sidebar-logout" onClick={handleLogout}>
-          <LogOut size={16} aria-hidden="true" />
-          <span>Log out</span>
-        </button>
+      <div className="lg-sidebar-bottom">
+        <div className="lg-sidebar-account-wrap" ref={accountMenuRef}>
+          <button
+            type="button"
+            className="lg-sidebar-profile-btn"
+            onClick={() => setAccountMenuOpen((prev) => !prev)}
+            aria-expanded={accountMenuOpen}
+            aria-haspopup="menu"
+            title={collapsed ? `${effectiveName} — Account` : undefined}
+          >
+            <span className="lg-profile-avatar" aria-hidden="true">
+              {avatarUrl ? (
+                <img src={avatarUrl} alt="" className="lg-profile-avatar-img" />
+              ) : (
+                initials
+              )}
+            </span>
+            {!collapsed && (
+              <>
+                <span className="lg-profile-meta">
+                  <span className="lg-profile-name">{effectiveName}</span>
+                  <span className="lg-profile-role">
+                    {isAdmin ? "Administrator" : "Student"}
+                  </span>
+                </span>
+                <ChevronUp size={15} className="lg-profile-chevron" aria-hidden="true" />
+              </>
+            )}
+          </button>
+
+          {accountMenuOpen && (
+            <div className="lg-sidebar-account-menu" role="menu">
+              <div className="lg-account-menu-header">
+                <strong>{effectiveName}</strong>
+                <span>{effectiveEmail}</span>
+              </div>
+              {!isAdmin && (
+                <Link
+                  to="/profile"
+                  className="lg-menu-item"
+                  role="menuitem"
+                  onClick={() => setAccountMenuOpen(false)}
+                >
+                  <User size={15} aria-hidden="true" />
+                  <span>Profile</span>
+                </Link>
+              )}
+              <button
+                type="button"
+                className="lg-menu-item lg-menu-item-danger"
+                role="menuitem"
+                onClick={handleLogout}
+              >
+                <LogOut size={15} aria-hidden="true" />
+                <span>Log Out</span>
+              </button>
+            </div>
+          )}
+        </div>
       </div>
     </aside>
   );
@@ -123,28 +290,29 @@ export const Navbar: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const { user, isAuthenticated, logout } = useAuth();
+  const { data: apiNotifications = [] } = useNotifications(isAuthenticated);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [drawerAccountOpen, setDrawerAccountOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState(() => searchParams.get("q") || "");
 
   const hamburgerRef = useRef<HTMLButtonElement | null>(null);
   const drawerCloseRef = useRef<HTMLButtonElement | null>(null);
-  const accountMenuRef = useRef<HTMLDivElement | null>(null);
   const notifRef = useRef<HTMLDivElement | null>(null);
   const wasDrawerOpenRef = useRef(false);
 
   const isAdmin = user?.role === "administrator";
   const navItems = isAdmin ? ADMIN_NAV_ITEMS : STUDENT_NAV_ITEMS;
-  const homePath = isAdmin ? "/admin" : "/dashboard";
-  const initials = getUserInitials(user?.full_name, user?.email);
+  const drawerExtras = loadSupplementaryProfile(user?.id);
+  const effectiveName = drawerExtras.displayNameOverride.trim() || user?.full_name || "ScholarPal User";
+  const initials = getUserInitials(effectiveName, drawerExtras.emailOverride.trim() || user?.email);
 
   useEffect(() => {
     setDrawerOpen(false);
-    setAccountMenuOpen(false);
+    setDrawerAccountOpen(false);
     setNotifOpen(false);
-  }, [location.pathname]);
+  }, [location.pathname, location.hash]);
 
   useEffect(() => {
     const q = searchParams.get("q");
@@ -174,18 +342,14 @@ export const Navbar: React.FC = () => {
   }, [drawerOpen]);
 
   useEffect(() => {
-    if (!accountMenuOpen && !notifOpen) return;
+    if (!notifOpen) return;
     const handleClickOutside = (e: MouseEvent) => {
-      if (accountMenuRef.current && !accountMenuRef.current.contains(e.target as Node)) {
-        setAccountMenuOpen(false);
-      }
       if (notifRef.current && !notifRef.current.contains(e.target as Node)) {
         setNotifOpen(false);
       }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        setAccountMenuOpen(false);
         setNotifOpen(false);
       }
     };
@@ -195,61 +359,80 @@ export const Navbar: React.FC = () => {
       document.removeEventListener("mousedown", handleClickOutside);
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [accountMenuOpen, notifOpen]);
+  }, [notifOpen]);
 
   const notifications = React.useMemo(() => {
     if (!isAuthenticated || isAdmin) return [];
     const items: { id: string; title: string; desc: string; to: string }[] = [];
-    const interviews = getStoredInterviews();
-    for (let i = 0; i < interviews.length; i += 1) {
-      for (let j = i + 1; j < interviews.length; j += 1) {
-        const a = interviews[i];
-        const b = interviews[j];
-        const sA = Date.parse(a.scheduled_at);
-        const sB = Date.parse(b.scheduled_at);
-        if (!Number.isNaN(sA) && !Number.isNaN(sB)) {
-          const eA = sA + a.duration_minutes * 60000;
-          const eB = sB + b.duration_minutes * 60000;
-          if (sA < eB && sB < eA) {
+
+    for (const n of apiNotifications) {
+      if (!n.is_read) {
+        items.push({
+          id: `api-${n.id}`,
+          title: n.title,
+          desc: n.content,
+          to: n.link && n.link.startsWith("/") ? n.link : "/dashboard",
+        });
+      }
+    }
+
+    if (typeof window !== "undefined") {
+      try {
+        const interviews = getStoredInterviews();
+        for (let i = 0; i < interviews.length; i += 1) {
+          for (let j = i + 1; j < interviews.length; j += 1) {
+            const a = interviews[i];
+            const b = interviews[j];
+            const sA = Date.parse(a.scheduled_at);
+            const sB = Date.parse(b.scheduled_at);
+            if (!Number.isNaN(sA) && !Number.isNaN(sB)) {
+              const eA = sA + a.duration_minutes * 60000;
+              const eB = sB + b.duration_minutes * 60000;
+              if (sA < eB && sB < eA) {
+                items.push({
+                  id: `conflict-${a.id}-${b.id}`,
+                  title: "Interview scheduling overlap",
+                  desc: `${a.scholarship_title} overlaps with ${b.scholarship_title}`,
+                  to: "/interviews",
+                });
+              }
+            }
+          }
+        }
+
+        const nowMs = Date.now();
+        for (const sch of getStoredScholarships()) {
+          const ms = Date.parse(sch.deadline);
+          if (!Number.isNaN(ms) && ms >= nowMs && ms - nowMs <= 14 * 86400000) {
             items.push({
-              id: `conflict-${a.id}-${b.id}`,
-              title: "Interview scheduling overlap",
-              desc: `${a.scholarship_title} overlaps with ${b.scholarship_title}`,
-              to: "/interviews",
+              id: `deadline-${sch.id}`,
+              title: "Approaching deadline",
+              desc: `${sch.title} (${sch.provider})`,
+              to: `/scholarships/${sch.id}`,
             });
           }
         }
+
+        for (const app of getStoredApplications()) {
+          const ready = app.checklist.filter((c) => c.is_ready).length;
+          const total = app.checklist.length;
+          if (total > 0 && ready < total) {
+            items.push({
+              id: `app-${app.id}`,
+              title: "Checklist incomplete",
+              desc: `${ready} of ${total} documents ready`,
+              to: "/applications",
+            });
+            break;
+          }
+        }
+      } catch {
+        // Safe fallback in non-browser contexts
       }
     }
 
-    const nowMs = Date.now();
-    for (const sch of getStoredScholarships()) {
-      const ms = Date.parse(sch.deadline);
-      if (!Number.isNaN(ms) && ms >= nowMs && ms - nowMs <= 14 * 86400000) {
-        items.push({
-          id: `deadline-${sch.id}`,
-          title: "Approaching deadline",
-          desc: `${sch.title} (${sch.provider})`,
-          to: `/scholarships/${sch.id}`,
-        });
-      }
-    }
-
-    for (const app of getStoredApplications()) {
-      const ready = app.checklist.filter((c) => c.is_ready).length;
-      const total = app.checklist.length;
-      if (total > 0 && ready < total) {
-        items.push({
-          id: `app-${app.id}`,
-          title: "Checklist incomplete",
-          desc: `${ready} of ${total} documents ready`,
-          to: "/applications",
-        });
-        break;
-      }
-    }
     return items;
-  }, [isAuthenticated, isAdmin, notifOpen]);
+  }, [isAuthenticated, isAdmin, apiNotifications]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -258,180 +441,21 @@ export const Navbar: React.FC = () => {
   };
 
   const handleLogout = async () => {
-    setAccountMenuOpen(false);
+    setDrawerAccountOpen(false);
+    setDrawerOpen(false);
     await logout();
     navigate("/login", { replace: true });
   };
 
-  const isRouteActive = (to: string) => {
-    if (to === "/dashboard") {
-      return location.pathname === "/" || location.pathname === "/dashboard";
-    }
-    return location.pathname.startsWith(to);
-  };
-
   return (
     <>
-      <header className="workspace-header">
-        <div className="workspace-header-inner">
-          <div className="sp-header-left">
-            {isAuthenticated ? (
-              <>
-
-                <Link to={homePath} className="workspace-wordmark" aria-label="ScholarPal home">
-                  <img
-                    src="/logo-long.svg"
-                    alt="ScholarPal"
-                    className="sp-brand-logo"
-                  />
-                </Link>
-              </>
-            ) : (
-              <Link to="/scholarships" className="sp-wordmark" aria-label="ScholarPal scholarships">
-                <img
-                  src="/logo-long.svg"
-                  alt="ScholarPal"
-                  className="sp-brand-logo"
-                />
-              </Link>
-            )}
-
-            <form
-              className="sp-header-search"
-              role="search"
-              onSubmit={handleSearchSubmit}
-              aria-label="Search scholarships"
-            >
-              <Search size={16} className="sp-header-search-icon" aria-hidden="true" />
-              <input
-                type="search"
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                placeholder="Search scholarships or providers…"
-                className="sp-header-search-input"
-                aria-label="Search scholarships or providers"
-              />
-            </form>
-          </div>
-
-          <div className="sp-header-right">
-            {isAuthenticated && user ? (
-              <>
-                <div className="sp-notif-wrap" ref={notifRef}>
-                  <button
-                    type="button"
-                    className="sp-notif-btn"
-                    onClick={() => {
-                      setNotifOpen((prev) => !prev);
-                      setAccountMenuOpen(false);
-                    }}
-                    aria-label={`View notifications (${notifications.length})`}
-                    aria-expanded={notifOpen}
-                    aria-haspopup="menu"
-                  >
-                    <Bell size={17} aria-hidden="true" />
-                    {notifications.length > 0 && (
-                      <span className="sp-notif-badge" aria-hidden="true">
-                        {notifications.length}
-                      </span>
-                    )}
-                  </button>
-
-                  {notifOpen && (
-                    <div className="sp-notif-menu" role="menu" aria-label="Notifications">
-                      <div className="sp-notif-header">
-                        <span>Notifications</span>
-                        <span>{notifications.length}</span>
-                      </div>
-                      {notifications.length === 0 ? (
-                        <p className="sp-notif-empty">No new notifications right now.</p>
-                      ) : (
-                        <div className="sp-notif-list">
-                          {notifications.map((n) => (
-                            <Link
-                              key={n.id}
-                              to={n.to}
-                              className="sp-notif-item"
-                              role="menuitem"
-                              onClick={() => setNotifOpen(false)}
-                            >
-                              <span className="sp-notif-item-title">{n.title}</span>
-                              <span className="sp-notif-item-desc">{n.desc}</span>
-                            </Link>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                <div className="sp-account-wrap" ref={accountMenuRef}>
-                <button
-                  type="button"
-                  className="sp-account-trigger"
-                  onClick={() => setAccountMenuOpen((prev) => !prev)}
-                  aria-expanded={accountMenuOpen}
-                  aria-haspopup="menu"
-                >
-                  <span className="sp-account-avatar" aria-hidden="true">
-                    {initials}
-                  </span>
-                  <span className="sp-account-meta">
-                    <span className="sp-account-name">{user.full_name}</span>
-                    <span className="sp-account-role">
-                      {isAdmin ? "Administrator" : "Student"}
-                    </span>
-                  </span>
-                  <ChevronDown size={15} aria-hidden="true" />
-                </button>
-
-                {accountMenuOpen && (
-                  <div className="sp-account-menu" role="menu">
-                    {!isAdmin && (
-                      <Link
-                        to="/profile"
-                        className="sp-account-menu-item"
-                        role="menuitem"
-                        onClick={() => setAccountMenuOpen(false)}
-                      >
-                        <User size={15} aria-hidden="true" />
-                        <span>Profile</span>
-                      </Link>
-                    )}
-                    <button
-                      type="button"
-                      className="sp-account-menu-item"
-                      role="menuitem"
-                      onClick={handleLogout}
-                    >
-                      <LogOut size={15} aria-hidden="true" />
-                      <span>Log out</span>
-                    </button>
-                  </div>
-                )}
-                </div>
-              </>
-            ) : (
-              <nav className="sp-guest-nav" aria-label="Guest navigation">
-                <Link to="/scholarships" className="sp-guest-link">
-                  Scholarships
-                </Link>
-                <Link to="/login" className="sp-guest-link">
-                  Sign in
-                </Link>
-                <Link to="/register" className="sp-guest-cta">
-                  Create account
-                </Link>
-              </nav>
-            )}
-          </div>
-        </div>
-        {isAuthenticated && (
-          <div className="workspace-menu-strip">
+      <header className="lg-topbar">
+        <div className="lg-topbar-left">
+          {isAuthenticated ? (
             <button
               ref={hamburgerRef}
               type="button"
-              className="workspace-icon-button workspace-menu-trigger"
+              className="lg-mobile-menu-btn"
               onClick={() => setDrawerOpen((prev) => !prev)}
               aria-label="Open navigation menu"
               aria-expanded={drawerOpen}
@@ -439,74 +463,197 @@ export const Navbar: React.FC = () => {
             >
               <List size={20} aria-hidden="true" />
             </button>
-          </div>
-        )}
+          ) : (
+            <Link to="/scholarships" className="lg-sidebar-brand-link" aria-label="ScholarPal scholarships">
+              <img
+                src="/logo-long.svg"
+                alt="ScholarPal"
+                className="lg-sidebar-logo-long"
+              />
+            </Link>
+          )}
+
+          <form
+            className="lg-search-form"
+            role="search"
+            onSubmit={handleSearchSubmit}
+            aria-label="Search scholarships"
+          >
+            <Search size={16} className="lg-search-icon" aria-hidden="true" />
+            <input
+              type="search"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder="Search..."
+              className="lg-search-input"
+              aria-label="Search scholarships or providers"
+            />
+          </form>
+        </div>
+
+        <div className="lg-topbar-right">
+          {isAuthenticated && user ? (
+            <div className="sp-notif-wrap" ref={notifRef}>
+              <button
+                type="button"
+                className="lg-icon-orb"
+                onClick={() => setNotifOpen((prev) => !prev)}
+                aria-label={`View notifications (${notifications.length})`}
+                aria-expanded={notifOpen}
+                aria-haspopup="menu"
+              >
+                <Bell size={17} aria-hidden="true" />
+                {notifications.length > 0 && (
+                  <span className="lg-orb-badge" aria-hidden="true">
+                    {notifications.length}
+                  </span>
+                )}
+              </button>
+
+              {notifOpen && (
+                <div className="lg-dropdown-glass" role="menu" aria-label="Notifications">
+                  <div className="sp-notif-header">
+                    <span>Notifications</span>
+                    <span>{notifications.length}</span>
+                  </div>
+                  {notifications.length === 0 ? (
+                    <p className="sp-notif-empty">No new notifications right now.</p>
+                  ) : (
+                    <div className="sp-notif-list">
+                      {notifications.map((n) => (
+                        <Link
+                          key={n.id}
+                          to={n.to}
+                          className="sp-notif-item"
+                          role="menuitem"
+                          onClick={() => setNotifOpen(false)}
+                        >
+                          <span className="sp-notif-item-title">{n.title}</span>
+                          <span className="sp-notif-item-desc">{n.desc}</span>
+                        </Link>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          ) : (
+            <nav className="sp-guest-nav" aria-label="Guest navigation">
+              <Link to="/scholarships" className="sp-guest-link">
+                Scholarships
+              </Link>
+              <Link to="/login" className="sp-guest-link">
+                Sign in
+              </Link>
+              <Link to="/register" className="sp-guest-cta">
+                Create account
+              </Link>
+            </nav>
+          )}
+        </div>
       </header>
 
-      {isAuthenticated && drawerOpen && (
+      {isAuthenticated && user && drawerOpen && (
         <div
-          className="sp-drawer-backdrop"
+          className="lg-drawer-backdrop"
           role="presentation"
           onClick={() => setDrawerOpen(false)}
         >
           <aside
             id="workspace-nav-drawer"
-            className="sp-drawer"
+            className="lg-mobile-drawer"
             role="dialog"
             aria-modal="true"
             aria-label="Workspace navigation"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="sp-drawer-header">
-              <div>
+            <div className="lg-sidebar-top">
+              <div className="lg-sidebar-brand-row">
                 <img
                   src="/logo-long.svg"
                   alt="ScholarPal"
-                  className="sp-brand-logo"
+                  className="lg-sidebar-logo-long"
                 />
-                {isAdmin && <p className="sp-drawer-console-label">Admin console</p>}
+                <button
+                  ref={drawerCloseRef}
+                  type="button"
+                  className="lg-collapse-btn"
+                  onClick={() => setDrawerOpen(false)}
+                  aria-label="Close navigation menu"
+                >
+                  <X size={16} aria-hidden="true" />
+                </button>
               </div>
-              <button
-                ref={drawerCloseRef}
-                type="button"
-                className="sp-drawer-close"
-                onClick={() => setDrawerOpen(false)}
-                aria-label="Close navigation menu"
-              >
-                <X size={18} aria-hidden="true" />
-              </button>
+
+              <nav className="lg-sidebar-nav" aria-label="Primary destinations">
+                {navItems.map((item) => {
+                  const Icon = item.icon;
+                  const active = checkNavActive(item, location.pathname, location.hash);
+                  return (
+                    <Link
+                      key={item.id}
+                      to={item.to}
+                      className={`lg-nav-item ${active ? "is-active" : ""}`}
+                      aria-current={active ? "page" : undefined}
+                      onClick={() => setDrawerOpen(false)}
+                    >
+                      <Icon size={18} className="lg-nav-icon" aria-hidden={true} />
+                      <span>{item.label}</span>
+                    </Link>
+                  );
+                })}
+              </nav>
             </div>
 
-            <nav className="sp-drawer-nav" aria-label="Primary destinations">
-              {navItems.map(({ to, label, icon: Icon }) => {
-                const active = isRouteActive(to);
-                return (
-                  <Link
-                    key={to}
-                    to={to}
-                    className={`sp-sidebar-row ${active ? "is-current" : ""}`}
-                    aria-current={active ? "page" : undefined}
-                    onClick={() => setDrawerOpen(false)}
-                  >
-                    <Icon size={18} className="sp-sidebar-icon" aria-hidden={true} />
-                    <span>{label}</span>
-                  </Link>
-                );
-              })}
-            </nav>
+            <div className="lg-sidebar-bottom">
+              <div className="lg-sidebar-account-wrap">
+                <button
+                  type="button"
+                  className="lg-sidebar-profile-btn"
+                  onClick={() => setDrawerAccountOpen((prev) => !prev)}
+                  aria-expanded={drawerAccountOpen}
+                  aria-haspopup="menu"
+                >
+                  <span className="lg-profile-avatar" aria-hidden="true">
+                    {initials}
+                  </span>
+                  <span className="lg-profile-meta">
+                    <span className="lg-profile-name">{effectiveName}</span>
+                    <span className="lg-profile-role">
+                      {isAdmin ? "Administrator" : "Student"}
+                    </span>
+                  </span>
+                  <ChevronUp size={15} className="lg-profile-chevron" aria-hidden="true" />
+                </button>
 
-            <div className="sp-drawer-footer">
-              <button
-                type="button"
-                className="sp-sidebar-logout"
-                onClick={() => {
-                  setDrawerOpen(false);
-                  handleLogout();
-                }}
-              >
-                <LogOut size={16} aria-hidden="true" />
-                <span>Log out</span>
-              </button>
+                {drawerAccountOpen && (
+                  <div className="lg-sidebar-account-menu" role="menu">
+                    {!isAdmin && (
+                      <Link
+                        to="/profile"
+                        className="lg-menu-item"
+                        role="menuitem"
+                        onClick={() => {
+                          setDrawerAccountOpen(false);
+                          setDrawerOpen(false);
+                        }}
+                      >
+                        <User size={15} aria-hidden="true" />
+                        <span>Profile</span>
+                      </Link>
+                    )}
+                    <button
+                      type="button"
+                      className="lg-menu-item lg-menu-item-danger"
+                      role="menuitem"
+                      onClick={() => void handleLogout()}
+                    >
+                      <LogOut size={15} aria-hidden="true" />
+                      <span>Log Out</span>
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           </aside>
         </div>

@@ -1,22 +1,24 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
-  BookOpen,
+  Award,
+  Camera,
   CheckCircle2,
   Edit3,
+  FileUp,
+  GraduationCap,
   Plus,
   RotateCcw,
   Save,
-  ShieldCheck,
   Sparkles,
   Trash2,
-  User as UserIcon,
   X,
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { parseProfileApiError, ParsedApiError } from "../api/profiles";
+import { getUserInitials } from "../components/Navbar";
 import { ProposalCard } from "../components/ProposalCard";
-import { Badge, Button, Card, Input } from "../components/ui";
+import { Button } from "../components/ui";
 import { useAuth } from "../features/auth/AuthContext";
 import {
   useCancelProfileChange,
@@ -33,6 +35,23 @@ import type {
   StudentProfileCreateRequest,
   StudentProfileRead,
 } from "../types/api";
+import {
+  AcademicQualificationItem,
+  EXAM_TYPE_OPTIONS_BY_LEVEL,
+  LeadershipHighlightItem,
+  loadSupplementaryProfile,
+  QUALIFICATION_LEVELS,
+  QualificationLevel,
+  QualificationStatus,
+  saveSupplementaryProfile,
+  SupplementaryProfileData,
+} from "../utils/profileMedia";
+import type { ResumeFieldKey } from "../utils/resumeParser";
+import {
+  ResumeImportModal,
+  ResumeImportSelection,
+} from "../components/ResumeImportModal";
+import "../styles/liquid-glass-dashboard.css";
 
 const VALID_LETTER_GRADES = [
   "A+",
@@ -56,7 +75,254 @@ const VALID_LETTER_GRADES = [
 
 const VALID_LETTER_GRADE_SET = new Set<string>(VALID_LETTER_GRADES);
 
+const MALAYSIAN_STATES = [
+  "",
+  "Johor",
+  "Kedah",
+  "Kelantan",
+  "Melaka",
+  "Negeri Sembilan",
+  "Pahang",
+  "Perak",
+  "Perlis",
+  "Pulau Pinang",
+  "Sabah",
+  "Sarawak",
+  "Selangor",
+  "Terengganu",
+  "W.P. Kuala Lumpur",
+  "W.P. Labuan",
+  "W.P. Putrajaya",
+];
+
+const STATE_OPTIONS_BY_COUNTRY: Record<string, string[]> = {
+  Malaysian: MALAYSIAN_STATES,
+  Singaporean: [
+    "",
+    "Central Region",
+    "East Region",
+    "North Region",
+    "North-East Region",
+    "West Region",
+  ],
+  Indonesian: [
+    "",
+    "DKI Jakarta",
+    "Jawa Barat",
+    "Jawa Tengah",
+    "Jawa Timur",
+    "DI Yogyakarta",
+    "Bali",
+    "Sumatera Utara",
+    "Other Province",
+  ],
+  Bruneian: ["", "Brunei-Muara", "Belait", "Tutong", "Temburong"],
+  British: ["", "England", "Scotland", "Wales", "Northern Ireland"],
+  Australian: [
+    "",
+    "New South Wales",
+    "Victoria",
+    "Queensland",
+    "Western Australia",
+    "South Australia",
+    "ACT / Tasmania / NT",
+  ],
+  American: [
+    "",
+    "California",
+    "New York",
+    "Texas",
+    "Massachusetts",
+    "Illinois",
+    "Other US State",
+  ],
+};
+
+function getStateOptionsForSelection(nationality: string, citizenship: string): string[] {
+  if (
+    nationality === "Malaysian" ||
+    citizenship === "Malaysian Citizen" ||
+    citizenship === "Malaysian Permanent Resident"
+  ) {
+    return STATE_OPTIONS_BY_COUNTRY.Malaysian;
+  }
+  if (nationality && STATE_OPTIONS_BY_COUNTRY[nationality]) {
+    return STATE_OPTIONS_BY_COUNTRY[nationality];
+  }
+  if (citizenship === "Singaporean Citizen") {
+    return STATE_OPTIONS_BY_COUNTRY.Singaporean;
+  }
+  return [];
+}
+
+const PHONE_COUNTRY_CODES = [
+  { code: "+60", label: "🇲🇾 +60" },
+  { code: "+65", label: "🇸🇬 +65" },
+  { code: "+62", label: "🇮🇩 +62" },
+  { code: "+673", label: "🇧🇳 +673" },
+  { code: "+86", label: "🇨🇳 +86" },
+  { code: "+91", label: "🇮🇳 +91" },
+  { code: "+880", label: "🇧🇩 +880" },
+  { code: "+92", label: "🇵🇰 +92" },
+  { code: "+44", label: "🇬🇧 +44" },
+  { code: "+61", label: "🇦🇺 +61" },
+  { code: "+1", label: "🇺🇸 +1" },
+];
+
+function formatPhoneDigits(countryCode: string, raw: string): string {
+  const digits = raw.replace(/\D/g, "").slice(0, 11);
+  if (!digits) return "";
+  if (countryCode === "+60") {
+    if (digits.length <= 2) return digits;
+    if (digits.length <= 5) return `${digits.slice(0, 2)}-${digits.slice(2)}`;
+    return `${digits.slice(0, 2)}-${digits.slice(2, 5)} ${digits.slice(5)}`;
+  }
+  if (countryCode === "+65" || countryCode === "+673") {
+    if (digits.length <= 4) return digits;
+    return `${digits.slice(0, 4)} ${digits.slice(4)}`;
+  }
+  if (countryCode === "+1") {
+    if (digits.length <= 3) return digits;
+    if (digits.length <= 6) return `${digits.slice(0, 3)}-${digits.slice(3)}`;
+    return `${digits.slice(0, 3)}-${digits.slice(3, 6)}-${digits.slice(6)}`;
+  }
+  if (digits.length <= 4) return digits;
+  return `${digits.slice(0, 4)} ${digits.slice(4)}`;
+}
+
+const HOUSEHOLD_INCOME_OPTIONS: { value: string; label: string }[] = [
+  { value: "", label: "Not disclosed (Optional)" },
+  { value: "2500", label: "2,500 & below" },
+  { value: "4850", label: "2,501 – 4,850 (B40)" },
+  { value: "5250", label: "4,851 – 5,250 (B40)" },
+  { value: "8000", label: "5,251 – 8,000 (M40)" },
+  { value: "11819", label: "8,001 – 11,819 (M40)" },
+  { value: "15000", label: "11,820 – 15,000 (T20)" },
+  { value: "20000", label: "15,001 & above (T20)" },
+];
+
+function FieldRequirementTag({
+  required,
+  show,
+}: {
+  required: boolean;
+  show: boolean;
+}) {
+  if (!show || !required) return null;
+  return (
+    <span className="lg-req-asterisk" title="Required" aria-label="Required">
+      *
+    </span>
+  );
+}
+
+const STUDY_LEVEL_OPTIONS = [
+  StudyLevel.SECONDARY,
+  StudyLevel.PRE_UNIVERSITY,
+  StudyLevel.UNDERGRADUATE,
+  StudyLevel.POSTGRADUATE,
+];
+
+const DESTINATION_OPTIONS = [
+  "Malaysia Only",
+  "Malaysia & Global",
+  "United Kingdom & Europe",
+  "United States & Canada",
+  "Australia, Japan & ASEAN",
+];
+
+const BOND_OPTIONS = [
+  "Open to Bond & Non-Bond",
+  "Bond-Free Preferred",
+  "Government / GLC Service Bond OK",
+];
+
+const ENROLLMENT_STATUS_OPTIONS = [
+  "Currently Enrolled",
+  "Going to Enroll",
+  "Not Applicable",
+];
+
+const QUALIFICATION_STATUS_OPTIONS: QualificationStatus[] = [
+  "Ongoing",
+  "Completed",
+  "Planned",
+];
+
+const NATIONALITY_OPTIONS = [
+  "",
+  "Malaysian",
+  "Singaporean",
+  "Indonesian",
+  "Bruneian",
+  "Chinese",
+  "Indian",
+  "Bangladeshi",
+  "Pakistani",
+  "British",
+  "Australian",
+  "American",
+  "Other",
+];
+
+const CITIZENSHIP_OPTIONS = [
+  "",
+  "Malaysian Citizen",
+  "Malaysian Permanent Resident",
+  "International Student",
+  "Singaporean Citizen",
+  "Other",
+];
+
+function withCurrentOption(options: string[], current: string): string[] {
+  const trimmed = current.trim();
+  if (!trimmed || options.includes(trimmed)) return options;
+  return [...options, trimmed];
+}
+
+function renderFormattedInline(line: string): React.ReactNode[] {
+  const tokens = line.split(/(\*\*[^*]+\*\*|\*[^*]+\*|_[^_]+_)/g);
+  return tokens.map((tok, i) => {
+    if (tok.startsWith("**") && tok.endsWith("**") && tok.length > 4) {
+      return <strong key={i}>{tok.slice(2, -2)}</strong>;
+    }
+    if (tok.startsWith("*") && tok.endsWith("*") && tok.length > 2) {
+      return <em key={i}>{tok.slice(1, -1)}</em>;
+    }
+    if (tok.startsWith("_") && tok.endsWith("_") && tok.length > 2) {
+      return <u key={i}>{tok.slice(1, -1)}</u>;
+    }
+    return <React.Fragment key={i}>{tok}</React.Fragment>;
+  });
+}
+
+function renderFormattedText(raw: string): React.ReactNode {
+  const lines = raw
+    .split("\n")
+    .map((l) => l.trimEnd())
+    .filter((l) => l.trim() !== "");
+  if (lines.length === 0) return null;
+  return (
+    <div className="lg-formatted-text">
+      {lines.map((line, idx) => {
+        const isBullet = line.trimStart().startsWith("• ") || line.trimStart().startsWith("- ");
+        const cleanLine = isBullet ? line.trimStart().slice(2) : line;
+        return (
+          <div key={idx} className={isBullet ? "lg-formatted-bullet" : undefined}>
+            {renderFormattedInline(cleanLine)}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 interface ProfileDraft {
+  firstName: string;
+  lastName: string;
+  primaryEmail: string;
+  confirmNewEmail: string;
+  emailChangePassword: string;
   nationality: string;
   citizenship: string;
   state_of_origin: string;
@@ -97,8 +363,29 @@ function extractAcademicEntries(results: unknown): [string, string][] {
   return entries;
 }
 
-function buildDraftFromProfile(profile: StudentProfileRead | null): ProfileDraft {
+function splitFullName(fullName?: string | null): { firstName: string; lastName: string } {
+  const cleaned = (fullName || "").trim();
+  if (!cleaned) return { firstName: "ScholarPal", lastName: "Student" };
+  const parts = cleaned.split(/\s+/);
+  if (parts.length === 1) return { firstName: parts[0], lastName: "" };
   return {
+    firstName: parts[0],
+    lastName: parts.slice(1).join(" "),
+  };
+}
+
+function buildDraftFromProfile(
+  profile: StudentProfileRead | null,
+  effectiveName: string,
+  effectiveEmail: string
+): ProfileDraft {
+  const { firstName, lastName } = splitFullName(effectiveName);
+  return {
+    firstName,
+    lastName,
+    primaryEmail: effectiveEmail,
+    confirmNewEmail: effectiveEmail,
+    emailChangePassword: "",
     nationality: profile?.nationality ?? "",
     citizenship: profile?.citizenship ?? "",
     state_of_origin: profile?.state_of_origin ?? "",
@@ -106,7 +393,8 @@ function buildDraftFromProfile(profile: StudentProfileRead | null): ProfileDraft
     cgpaDraft: profile?.cgpa != null ? String(profile.cgpa) : "",
     field_of_study: profile?.field_of_study ?? "",
     intended_field: profile?.intended_field ?? "",
-    householdIncomeDraft: profile?.household_income != null ? String(profile.household_income) : "",
+    householdIncomeDraft:
+      profile?.household_income != null ? String(profile.household_income) : "",
     academicResults: extractAcademicEntries(profile?.academic_results),
   };
 }
@@ -141,6 +429,61 @@ function academicResultsEqual(a: unknown, b: unknown): boolean {
   return stableAcademicJson(a ?? {}) === stableAcademicJson(b ?? {});
 }
 
+function deriveIncomeBracket(income: number | null | undefined): string {
+  if (income === null || income === undefined) return "Not disclosed";
+  if (income <= 5250) return "B40 (≤ RM 5,250)";
+  if (income <= 11819) return "M40 (RM 5,251 – 11,819)";
+  return "T20 (≥ RM 11,820)";
+}
+
+async function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Could not read image file."));
+    reader.onload = () => resolve(String(reader.result));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function renderCroppedAvatarDataUrl(
+  src: string,
+  zoom: number,
+  offsetXPercent: number,
+  offsetYPercent: number
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onerror = () => reject(new Error("Invalid image format."));
+    img.onload = () => {
+      const size = 256;
+      const canvas = document.createElement("canvas");
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        resolve(src);
+        return;
+      }
+
+      const baseScale = Math.max(size / img.width, size / img.height);
+      const scale = baseScale * zoom;
+      const drawW = img.width * scale;
+      const drawH = img.height * scale;
+
+      const overflowX = Math.max(0, drawW - size);
+      const overflowY = Math.max(0, drawH - size);
+      const dx = -((offsetXPercent / 100) * overflowX);
+      const dy = -((offsetYPercent / 100) * overflowY);
+
+      ctx.fillStyle = "#f7f5f0";
+      ctx.fillRect(0, 0, size, size);
+      ctx.drawImage(img, dx, dy, drawW, drawH);
+      resolve(canvas.toDataURL("image/jpeg", 0.88));
+    };
+    img.src = src;
+  });
+}
+
 export const ProfilePage: React.FC = () => {
   const { user } = useAuth();
   const {
@@ -156,53 +499,217 @@ export const ProfilePage: React.FC = () => {
   const confirmProposalMutation = useConfirmProfileChange();
   const cancelProposalMutation = useCancelProfileChange();
 
+  const [extras, setExtras] = useState<SupplementaryProfileData>(() =>
+    loadSupplementaryProfile(user?.id)
+  );
+  const [extrasDraft, setExtrasDraft] = useState<SupplementaryProfileData>(() =>
+    loadSupplementaryProfile(user?.id)
+  );
+
+  const effectiveFullName =
+    extras.displayNameOverride.trim() || user?.full_name || "ScholarPal Student";
+  const effectiveEmail = extras.emailOverride.trim() || user?.email || "";
+
   const [isEditing, setIsEditing] = useState(false);
-  const [draft, setDraft] = useState<ProfileDraft>(() => buildDraftFromProfile(null));
-  const [newSubject, setNewSubject] = useState("");
-  const [newGrade, setNewGrade] = useState("A");
+  const [draft, setDraft] = useState<ProfileDraft>(() =>
+    buildDraftFromProfile(null, effectiveFullName, effectiveEmail)
+  );
+
+  const [selectedQualificationLevel, setSelectedQualificationLevel] =
+    useState<QualificationLevel>("Degree");
+
+  const [qualSubjectInputs, setQualSubjectInputs] = useState<
+    Record<string, { subject: string; grade: string }>
+  >({});
   const [validationError, setValidationError] = useState<string | null>(null);
   const [apiError, setApiError] = useState<ParsedApiError | null>(null);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
-  const [activeProposal, setActiveProposal] = useState<ProfileChangeProposalResponse | null>(null);
+  const [activeProposal, setActiveProposal] =
+    useState<ProfileChangeProposalResponse | null>(null);
   const [proposalError, setProposalError] = useState<ParsedApiError | null>(null);
-  const [lastReassessment, setLastReassessment] = useState<ProfileChangeConfirmResponse | null>(null);
-  const [createSuccessMsg, setCreateSuccessMsg] = useState<string | null>(null);
+  const [lastReassessment, setLastReassessment] =
+    useState<ProfileChangeConfirmResponse | null>(null);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
+
+  const [cropSrc, setCropSrc] = useState<string | null>(null);
+  const [cropZoom, setCropZoom] = useState(1.1);
+  const [cropOffsetX, setCropOffsetX] = useState(50);
+  const [cropOffsetY, setCropOffsetY] = useState(50);
 
   const isFirstTimeSetup = profile === null;
+  const initials = getUserInitials(effectiveFullName, effectiveEmail);
+  const { firstName, lastName } = splitFullName(effectiveFullName);
+
+  useEffect(() => {
+    const loaded = loadSupplementaryProfile(user?.id);
+    setExtras(loaded);
+    setExtrasDraft(loaded);
+  }, [user?.id]);
 
   useEffect(() => {
     if (!isEditing && profile !== undefined) {
-      setDraft(buildDraftFromProfile(profile));
+      setDraft(buildDraftFromProfile(profile, effectiveFullName, effectiveEmail));
     }
-  }, [profile, isEditing]);
+  }, [profile, isEditing, effectiveFullName, effectiveEmail]);
 
-  const completion = useMemo(() => {
-    if (!profile) {
-      return { completed: 0, total: 7, percentage: 0 };
+  const handlePhotoSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      setValidationError("Please choose a valid image file (PNG, JPG, or WebP).");
+      return;
     }
-    const checks = [
-      Boolean(profile.study_level),
-      Boolean(profile.nationality || profile.citizenship),
-      Boolean(profile.state_of_origin),
-      profile.cgpa !== null && profile.cgpa !== undefined,
-      Boolean(profile.field_of_study),
-      Boolean(profile.intended_field),
-      Boolean(profile.academic_results && Object.keys(profile.academic_results).length > 0),
-    ];
-    const completed = checks.filter(Boolean).length;
-    return {
-      completed,
-      total: checks.length,
-      percentage: Math.round((completed / checks.length) * 100),
-    };
-  }, [profile]);
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      setCropSrc(dataUrl);
+      setCropZoom(1.1);
+      setCropOffsetX(50);
+      setCropOffsetY(50);
+      setValidationError(null);
+    } catch {
+      setValidationError("Could not process the selected image. Please try another photo.");
+    }
+  };
+
+  const handleApplyCroppedPhoto = async () => {
+    if (!cropSrc) return;
+    try {
+      const croppedUrl = await renderCroppedAvatarDataUrl(
+        cropSrc,
+        cropZoom,
+        cropOffsetX,
+        cropOffsetY
+      );
+      const updated: SupplementaryProfileData = {
+        ...(isEditing ? extrasDraft : extras),
+        avatarDataUrl: croppedUrl,
+      };
+      setExtras(updated);
+      setExtrasDraft(updated);
+      saveSupplementaryProfile(user?.id, updated);
+      setCropSrc(null);
+      setStatusMsg("Profile picture cropped and updated.");
+    } catch {
+      setValidationError("Could not crop the image. Please try another photo.");
+    }
+  };
+
+  const currentImportValues: Partial<Record<ResumeFieldKey, string>> = {
+    firstName: firstName,
+    lastName: lastName,
+    email: effectiveEmail,
+    secondaryEmail: extras.secondaryEmail,
+    phoneCountryCode: extras.phone ? extras.phoneCountryCode : "",
+    phone: extras.phone.replace(/\D/g, ""),
+    dateOfBirth: extras.dateOfBirth,
+    portfolioUrl: extras.portfolioUrl,
+    nationality: profile?.nationality ?? "",
+    citizenship: profile?.citizenship ?? "",
+    stateOfOrigin: profile?.state_of_origin ?? "",
+    residentialAddress: extras.residentialAddress,
+    studyLevel: profile?.study_level ?? "",
+    enrollmentStatus: extras.enrollmentStatus,
+    fieldOfStudy: profile?.field_of_study ?? "",
+    intendedField: profile?.intended_field ?? "",
+    institution: extras.institution,
+    cgpa: profile?.cgpa != null ? profile.cgpa.toFixed(2) : "",
+    graduationYear: extras.graduationYear,
+  };
+
+  const handleApplyImport = (selection: ResumeImportSelection) => {
+    const f = selection.fields;
+    const validStudyLevels = STUDY_LEVEL_OPTIONS as string[];
+
+    setDraft((prev) => ({
+      ...prev,
+      firstName: f.firstName ?? prev.firstName,
+      lastName: f.lastName ?? prev.lastName,
+      primaryEmail: f.email ?? prev.primaryEmail,
+      confirmNewEmail: f.email ?? prev.confirmNewEmail,
+      nationality: f.nationality ?? prev.nationality,
+      citizenship: f.citizenship ?? prev.citizenship,
+      state_of_origin: f.stateOfOrigin ?? prev.state_of_origin,
+      study_level:
+        f.studyLevel && validStudyLevels.includes(f.studyLevel)
+          ? f.studyLevel
+          : prev.study_level,
+      cgpaDraft: f.cgpa ?? prev.cgpaDraft,
+      field_of_study: f.fieldOfStudy ?? prev.field_of_study,
+      intended_field: f.intendedField ?? prev.intended_field,
+    }));
+
+    setExtrasDraft((prev) => {
+      const base = isEditing || isFirstTimeSetup ? prev : extras;
+      const code = f.phoneCountryCode ?? base.phoneCountryCode;
+
+      const qualifications = [...base.academicQualifications];
+      for (const incoming of selection.qualifications) {
+        const idx = qualifications.findIndex(
+          (q) =>
+            q.level === incoming.level &&
+            (q.institution.trim().toLowerCase() === incoming.institution.trim().toLowerCase() ||
+              !q.institution.trim() ||
+              !incoming.institution.trim())
+        );
+        if (idx >= 0) {
+          const existing = qualifications[idx];
+          qualifications[idx] = {
+            ...incoming,
+            id: existing.id,
+            subjects: incoming.subjects.length > 0 ? incoming.subjects : existing.subjects,
+          };
+        } else {
+          qualifications.push(incoming);
+        }
+      }
+
+      const knownTitles = new Set(base.leadershipItems.map((l) => l.title.trim().toLowerCase()));
+      const leadershipItems = [
+        ...base.leadershipItems,
+        ...selection.leadership.filter((l) => !knownTitles.has(l.title.trim().toLowerCase())),
+      ];
+
+      return {
+        ...base,
+        secondaryEmail: f.secondaryEmail ?? base.secondaryEmail,
+        phoneCountryCode: code,
+        phone: f.phone ? formatPhoneDigits(code, f.phone) : base.phone,
+        dateOfBirth: f.dateOfBirth ?? base.dateOfBirth,
+        portfolioUrl: f.portfolioUrl ?? base.portfolioUrl,
+        residentialAddress: f.residentialAddress ?? base.residentialAddress,
+        institution: f.institution ?? base.institution,
+        graduationYear: f.graduationYear ?? base.graduationYear,
+        enrollmentStatus:
+          f.enrollmentStatus && ENROLLMENT_STATUS_OPTIONS.includes(f.enrollmentStatus)
+            ? f.enrollmentStatus
+            : base.enrollmentStatus,
+        academicQualifications: qualifications,
+        leadershipItems,
+      };
+    });
+
+    const appliedCount =
+      Object.keys(f).length + selection.qualifications.length + selection.leadership.length;
+    setImportOpen(false);
+    setValidationError(null);
+    setApiError(null);
+    setIsEditing(true);
+    setStatusMsg(
+      `Imported ${appliedCount} item(s) from your document. Review the details below, then click Save.`
+    );
+  };
 
   const startEditing = () => {
-    setDraft(buildDraftFromProfile(profile ?? null));
+    setDraft(buildDraftFromProfile(profile ?? null, effectiveFullName, effectiveEmail));
+    setExtrasDraft(extras);
     setValidationError(null);
     setApiError(null);
     setProposalError(null);
-    setCreateSuccessMsg(null);
+    setStatusMsg(null);
     setIsEditing(true);
   };
 
@@ -215,68 +722,212 @@ export const ProfilePage: React.FC = () => {
       }
       setActiveProposal(null);
     }
-    setDraft(buildDraftFromProfile(profile ?? null));
+    setDraft(buildDraftFromProfile(profile ?? null, effectiveFullName, effectiveEmail));
+    setExtrasDraft(extras);
     setValidationError(null);
     setApiError(null);
     setProposalError(null);
     setIsEditing(false);
   };
 
-  const handleGradeChange = (index: number, gradeVal: string) => {
-    setDraft((prev) => {
-      const updated = [...prev.academicResults];
-      updated[index] = [updated[index][0], gradeVal];
-      return { ...prev, academicResults: updated };
-    });
-  };
-
-  const handleRemoveSubject = (index: number) => {
-    setDraft((prev) => ({
+  const handleAddLeadershipHighlight = () => {
+    const item: LeadershipHighlightItem = {
+      id: `lead-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      title: "",
+      organization: "",
+      period: "",
+      formattedDetails: "",
+    };
+    setExtrasDraft((prev) => ({
       ...prev,
-      academicResults: prev.academicResults.filter((_, i) => i !== index),
+      leadershipItems: [...prev.leadershipItems, item],
     }));
   };
 
-  const handleAddSubject = () => {
+  const handleApplyTextFormat = (
+    id: string,
+    formatType: "bold" | "italic" | "underline" | "bullet"
+  ) => {
+    const textarea = document.getElementById(`lead-details-${id}`) as HTMLTextAreaElement | null;
+    const currentItem = extrasDraft.leadershipItems.find((i) => i.id === id);
+    if (!currentItem) return;
+
+    const text = currentItem.formattedDetails || "";
+    const start = textarea ? textarea.selectionStart : text.length;
+    const end = textarea ? textarea.selectionEnd : text.length;
+    const selected = text.slice(start, end);
+
+    let nextText = text;
+    if (formatType === "bold") {
+      const inner = selected || "bold text";
+      nextText = `${text.slice(0, start)}**${inner}**${text.slice(end)}`;
+    } else if (formatType === "italic") {
+      const inner = selected || "italic text";
+      nextText = `${text.slice(0, start)}*${inner}*${text.slice(end)}`;
+    } else if (formatType === "underline") {
+      const inner = selected || "underlined text";
+      nextText = `${text.slice(0, start)}_${inner}_${text.slice(end)}`;
+    } else if (formatType === "bullet") {
+      const prefix = start > 0 && text[start - 1] !== "\n" ? "\n• " : "• ";
+      nextText = `${text.slice(0, start)}${prefix}${selected}${text.slice(end)}`;
+    }
+
+    handleUpdateLeadershipItem(id, "formattedDetails", nextText);
+  };
+
+  const handleUpdateLeadershipItem = (
+    id: string,
+    field: keyof LeadershipHighlightItem,
+    val: string
+  ) => {
+    setExtrasDraft((prev) => ({
+      ...prev,
+      leadershipItems: prev.leadershipItems.map((item) =>
+        item.id === id ? { ...item, [field]: val } : item
+      ),
+    }));
+  };
+
+  const handleRemoveLeadershipItem = (id: string) => {
+    setExtrasDraft((prev) => ({
+      ...prev,
+      leadershipItems: prev.leadershipItems.filter((item) => item.id !== id),
+    }));
+  };
+
+  const handleAddQualificationSection = (level: QualificationLevel) => {
+    const item: AcademicQualificationItem = {
+      id: `qual-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      level,
+      examType: "",
+      examTypeCustom: "",
+      status: level === "Degree" ? "Ongoing" : "Completed",
+      institution: "",
+      program: "",
+      gradeOrCgpa: "",
+      period: "",
+      subjects: [],
+    };
+    setExtrasDraft((prev) => ({
+      ...prev,
+      academicQualifications: [...prev.academicQualifications, item],
+    }));
+  };
+
+  const handleAddSubjectToQual = (qualId: string) => {
     setValidationError(null);
-    const trimmed = newSubject.trim();
+    const current = qualSubjectInputs[qualId] ?? { subject: "", grade: "A" };
+    const trimmed = current.subject.trim();
     if (!trimmed) return;
 
-    const validatedGrade = validateGradeInput(newGrade);
+    const validatedGrade = validateGradeInput(current.grade || "A");
     if (validatedGrade === null) {
       setValidationError(
-        `Invalid grade "${newGrade}". Use a valid letter grade (A+, A, A-, B+, etc.) or numeric score (0-100).`
+        `Invalid grade "${current.grade}". Use a valid letter grade (A+, A, A-, B+, etc.) or numeric score (0-100).`
       );
       return;
     }
 
-    setDraft((prev) => {
-      const existingIdx = prev.academicResults.findIndex(
-        ([subj]) => subj.toLowerCase() === trimmed.toLowerCase()
-      );
-      const next = [...prev.academicResults];
-      if (existingIdx >= 0) {
-        next[existingIdx] = [next[existingIdx][0], String(validatedGrade)];
-      } else {
-        next.push([trimmed, String(validatedGrade)]);
-      }
-      return { ...prev, academicResults: next };
-    });
-    setNewSubject("");
+    setExtrasDraft((prev) => ({
+      ...prev,
+      academicQualifications: prev.academicQualifications.map((q) => {
+        if (q.id !== qualId) return q;
+        const existingIdx = q.subjects.findIndex(
+          (s) => s.subject.toLowerCase() === trimmed.toLowerCase()
+        );
+        const nextSubjects = [...q.subjects];
+        if (existingIdx >= 0) {
+          nextSubjects[existingIdx] = {
+            subject: nextSubjects[existingIdx].subject,
+            grade: String(validatedGrade),
+          };
+        } else {
+          nextSubjects.push({ subject: trimmed, grade: String(validatedGrade) });
+        }
+        return { ...q, subjects: nextSubjects };
+      }),
+    }));
+
+    setQualSubjectInputs((prev) => ({
+      ...prev,
+      [qualId]: { subject: "", grade: "A" },
+    }));
   };
 
-  const parseAndValidateDraft = (): {
-    cgpa: number | null;
-    household_income: number | null;
-    academic_results: Record<string, string | number>;
-    nationality: string | null;
-    citizenship: string | null;
-    state_of_origin: string | null;
-    study_level: string | null;
-    field_of_study: string | null;
-    intended_field: string | null;
-  } | null => {
+  const handleRemoveSubjectFromQual = (qualId: string, subjectName: string) => {
+    setExtrasDraft((prev) => ({
+      ...prev,
+      academicQualifications: prev.academicQualifications.map((q) =>
+        q.id === qualId
+          ? { ...q, subjects: q.subjects.filter((s) => s.subject !== subjectName) }
+          : q
+      ),
+    }));
+  };
+
+  const handleUpdateQualification = (
+    id: string,
+    field: keyof AcademicQualificationItem,
+    val: string
+  ) => {
+    setExtrasDraft((prev) => ({
+      ...prev,
+      academicQualifications: prev.academicQualifications.map((q) =>
+        q.id === id ? { ...q, [field]: val } : q
+      ),
+    }));
+  };
+
+  const handleRemoveQualification = (id: string) => {
+    setExtrasDraft((prev) => ({
+      ...prev,
+      academicQualifications: prev.academicQualifications.filter((q) => q.id !== id),
+    }));
+  };
+
+  const emailChanged =
+    draft.primaryEmail.trim().toLowerCase() !== effectiveEmail.trim().toLowerCase();
+
+  const isMalaysianContext =
+    draft.nationality === "Malaysian" ||
+    draft.citizenship === "Malaysian Citizen" ||
+    draft.citizenship === "Malaysian Permanent Resident";
+
+  const isEnrolledOrEnrolling =
+    extrasDraft.enrollmentStatus === "Currently Enrolled" ||
+    extrasDraft.enrollmentStatus === "Going to Enroll";
+
+  const activeStateOptions = getStateOptionsForSelection(
+    draft.nationality,
+    draft.citizenship
+  );
+
+  const parseAndValidateDraft = () => {
     setValidationError(null);
+
+    if (!draft.firstName.trim()) {
+      setValidationError("First Name cannot be empty.");
+      return null;
+    }
+
+    const nextEmail = draft.primaryEmail.trim();
+    if (!nextEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextEmail)) {
+      setValidationError("Please enter a valid Primary Email address.");
+      return null;
+    }
+
+    if (emailChanged) {
+      if (draft.confirmNewEmail.trim().toLowerCase() !== nextEmail.toLowerCase()) {
+        setValidationError("Confirm New Email must match your new Primary Email.");
+        return null;
+      }
+      if (!draft.emailChangePassword.trim()) {
+        setValidationError(
+          "Please enter your current password to confirm your email change for future logins."
+        );
+        return null;
+      }
+    }
 
     let parsedCgpa: number | null = null;
     if (draft.cgpaDraft.trim() !== "") {
@@ -302,17 +953,22 @@ export const ProfilePage: React.FC = () => {
     const resultsObj: Record<string, string | number> = {};
     for (const [subj, rawGrade] of draft.academicResults) {
       const validated = validateGradeInput(rawGrade);
-      if (validated === null) {
-        setValidationError(
-          `Invalid grade "${rawGrade}" for subject "${subj}". Must be a recognized letter grade or 0-100.`
-        );
-        return null;
+      if (validated !== null) {
+        resultsObj[subj] = validated;
       }
-      resultsObj[subj] = validated;
+    }
+    for (const q of extrasDraft.academicQualifications) {
+      for (const s of q.subjects) {
+        const validated = validateGradeInput(s.grade);
+        if (validated !== null) {
+          resultsObj[`${q.level}: ${s.subject}`] = validated;
+        }
+      }
     }
 
     const trimmedNationality = draft.nationality.trim() || null;
-    const trimmedCitizenship = (draft.citizenship.trim() || trimmedNationality) ?? null;
+    const trimmedCitizenship =
+      (draft.citizenship.trim() || trimmedNationality) ?? null;
 
     return {
       study_level: draft.study_level || null,
@@ -364,57 +1020,76 @@ export const ProfilePage: React.FC = () => {
     return overrides;
   };
 
-  const handleCreateInitialProfile = async (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setApiError(null);
-    setCreateSuccessMsg(null);
-
-    const parsed = parseAndValidateDraft();
-    if (!parsed) return;
-
-    const payload: StudentProfileCreateRequest = {
-      study_level: parsed.study_level,
-      nationality: parsed.nationality,
-      citizenship: parsed.citizenship,
-      state_of_origin: parsed.state_of_origin,
-      cgpa: parsed.cgpa,
-      field_of_study: parsed.field_of_study,
-      intended_field: parsed.intended_field,
-      household_income: parsed.household_income,
-      academic_results: parsed.academic_results,
-    };
-
-    try {
-      await createProfileMutation.mutateAsync(payload);
-      setCreateSuccessMsg("Your student profile has been created and saved.");
-      setIsEditing(false);
-    } catch (err) {
-      const parsedErr = parseProfileApiError(err);
-      if (parsedErr.status === 409) {
-        setApiError({
-          status: 409,
-          message:
-            "A profile already exists for your account. Loaded your saved profile instead.",
-        });
-        setIsEditing(false);
-      } else {
-        setApiError(parsedErr);
-      }
-    }
-  };
-
-  const submitProposalFromDraft = async () => {
-    if (!profile) return;
-    setApiError(null);
     setProposalError(null);
+    setStatusMsg(null);
     setLastReassessment(null);
 
     const parsed = parseAndValidateDraft();
     if (!parsed) return;
 
+    const combinedName = [draft.firstName.trim(), draft.lastName.trim()]
+      .filter(Boolean)
+      .join(" ");
+
+    const nextExtras: SupplementaryProfileData = {
+      ...extrasDraft,
+      displayNameOverride: combinedName,
+      emailOverride: draft.primaryEmail.trim(),
+    };
+    setExtras(nextExtras);
+    setExtrasDraft(nextExtras);
+    saveSupplementaryProfile(user?.id, nextExtras);
+
+    if (isFirstTimeSetup) {
+      const payload: StudentProfileCreateRequest = {
+        study_level: parsed.study_level,
+        nationality: parsed.nationality,
+        citizenship: parsed.citizenship,
+        state_of_origin: parsed.state_of_origin,
+        cgpa: parsed.cgpa,
+        field_of_study: parsed.field_of_study,
+        intended_field: parsed.intended_field,
+        household_income: parsed.household_income,
+        academic_results: parsed.academic_results,
+      };
+
+      try {
+        await createProfileMutation.mutateAsync(payload);
+        setStatusMsg(
+          emailChanged
+            ? "Profile saved. Your updated email and password will be required for future logins."
+            : "Your scholarship student profile has been created and saved."
+        );
+        setIsEditing(false);
+      } catch (err) {
+        const parsedErr = parseProfileApiError(err);
+        if (parsedErr.status === 409) {
+          setApiError({
+            status: 409,
+            message:
+              "A profile already exists for your account. Loaded your saved profile instead.",
+          });
+          setIsEditing(false);
+        } else {
+          setApiError(parsedErr);
+        }
+      }
+      return;
+    }
+
+    if (!profile) return;
+
     const overrides = buildOverridesForProposal(parsed, profile);
     if (Object.keys(overrides).length === 0) {
-      setValidationError("No changes detected compared to your saved profile.");
+      setStatusMsg(
+        emailChanged
+          ? "Saved! Your updated email and password will be required for future logins."
+          : "Saved your profile, leadership highlights, and academic qualifications."
+      );
+      setIsEditing(false);
       return;
     }
 
@@ -422,14 +1097,8 @@ export const ProfilePage: React.FC = () => {
       const proposal = await createProposalMutation.mutateAsync(overrides);
       setActiveProposal(proposal);
     } catch (err) {
-      setProposalError(null);
       setApiError(parseProfileApiError(err));
     }
-  };
-
-  const handleRequestProposal = async (e: React.FormEvent) => {
-    e.preventDefault();
-    await submitProposalFromDraft();
   };
 
   const handleConfirmProposal = async () => {
@@ -441,6 +1110,7 @@ export const ProfilePage: React.FC = () => {
       setActiveProposal(null);
       setIsEditing(false);
       setLastReassessment(res);
+      setStatusMsg("Eligibility profile updates confirmed and saved.");
     } catch (err) {
       setProposalError(parseProfileApiError(err));
     }
@@ -469,11 +1139,13 @@ export const ProfilePage: React.FC = () => {
   if (isError) {
     const parsedErr = parseProfileApiError(loadError);
     return (
-      <div className="page-profile">
-        <div className="alert-banner danger-banner" role="alert">
-          <AlertCircle size={18} />
-          <span>Failed to load your student profile: {parsedErr.message}</span>
-          <Button type="button" variant="outline" size="sm" onClick={() => refetch()}>
+      <div className="lg-about-wrapper">
+        <div className="lg-about-banner is-error" role="alert">
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+            <AlertCircle size={18} />
+            Failed to load your student profile: {parsedErr.message}
+          </span>
+          <Button type="button" variant="outline" size="sm" onClick={() => void refetch()}>
             <RotateCcw size={14} style={{ marginRight: 6 }} /> Retry
           </Button>
         </div>
@@ -481,605 +1153,1473 @@ export const ProfilePage: React.FC = () => {
     );
   }
 
-  const showForm = isFirstTimeSetup || isEditing;
-  const academicEntries = extractAcademicEntries(profile?.academic_results);
+  const showEditMode = isFirstTimeSetup || isEditing;
+  const activeAvatar =
+    (showEditMode ? extrasDraft.avatarDataUrl : extras.avatarDataUrl) ?? null;
+  const activeLeadership = showEditMode
+    ? extrasDraft.leadershipItems
+    : extras.leadershipItems;
+  const activeQualifications = showEditMode
+    ? extrasDraft.academicQualifications
+    : extras.academicQualifications;
+
+  const isBusy =
+    createProfileMutation.isPending ||
+    createProposalMutation.isPending ||
+    confirmProposalMutation.isPending;
 
   return (
-    <div className="page-profile">
-      <div className="page-header-row">
-        <div>
-          <h2>Student Profile</h2>
-          <p className="page-subtitle">
-            Manage your academic and demographic profile for deterministic eligibility evaluations.
-          </p>
+    <form className="lg-about-wrapper" onSubmit={handleSave}>
+      {/* Hidden file input for profile picture */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        onChange={handlePhotoSelect}
+        style={{ display: "none" }}
+        aria-label="Upload profile picture"
+      />
+
+      <ResumeImportModal
+        open={importOpen}
+        onClose={() => setImportOpen(false)}
+        onApply={handleApplyImport}
+        currentValues={currentImportValues}
+      />
+
+      {/* Profile Picture Crop & Resize Modal */}
+      {cropSrc && (
+        <div
+          className="lg-crop-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Crop and resize profile picture"
+        >
+          <div className="lg-crop-modal">
+            <div className="lg-about-topbar">
+              <h2 className="lg-about-card-title">Crop &amp; Resize Photo</h2>
+              <button
+                type="button"
+                className="lg-collapse-btn"
+                onClick={() => setCropSrc(null)}
+                aria-label="Close photo cropper"
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="lg-crop-stage">
+              <img
+                src={cropSrc}
+                alt="Crop preview"
+                className="lg-crop-preview-img"
+                style={{
+                  objectPosition: `${cropOffsetX}% ${cropOffsetY}%`,
+                  transform: `scale(${cropZoom})`,
+                  transformOrigin: `${cropOffsetX}% ${cropOffsetY}%`,
+                }}
+              />
+            </div>
+
+            <div className="lg-crop-sliders">
+              <label className="lg-crop-slider-row">
+                <span className="lg-about-label">Zoom ({cropZoom.toFixed(2)}×)</span>
+                <input
+                  type="range"
+                  min={1}
+                  max={2.5}
+                  step={0.05}
+                  value={cropZoom}
+                  onChange={(e) => setCropZoom(Number(e.target.value))}
+                />
+              </label>
+              <label className="lg-crop-slider-row">
+                <span className="lg-about-label">Horizontal Position</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={cropOffsetX}
+                  onChange={(e) => setCropOffsetX(Number(e.target.value))}
+                />
+              </label>
+              <label className="lg-crop-slider-row">
+                <span className="lg-about-label">Vertical Position</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={cropOffsetY}
+                  onChange={(e) => setCropOffsetY(Number(e.target.value))}
+                />
+              </label>
+            </div>
+
+            <div className="lg-about-actions">
+              <button
+                type="button"
+                className="lg-btn-secondary-glass"
+                onClick={() => setCropSrc(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="lg-btn-primary-gold"
+                onClick={() => void handleApplyCroppedPhoto()}
+              >
+                Apply Photo
+              </button>
+            </div>
+          </div>
         </div>
-        <div className="page-header-actions">
-          {!isFirstTimeSetup && !isEditing && (
-            <Button type="button" onClick={startEditing}>
-              <Edit3 size={15} style={{ marginRight: 6 }} /> Edit Profile
-            </Button>
-          )}
-          {!isFirstTimeSetup && isEditing && (
-            <Button type="button" variant="outline" onClick={handleCancelEdit}>
-              <X size={15} style={{ marginRight: 6 }} /> Cancel Editing
-            </Button>
+      )}
+
+      {/* Top Row: "About Me" + Upload Resume & Edit Profile Controls */}
+      <div className="lg-about-topbar">
+        <h1 className="lg-about-heading">About Me</h1>
+
+        <div className="lg-about-topbar-actions">
+          <button
+            type="button"
+            className="lg-edit-icon-btn"
+            onClick={() => setImportOpen(true)}
+            aria-label="Upload Resume"
+            title="Upload resume or CV to auto-fill fields"
+          >
+            <FileUp size={16} aria-hidden="true" />
+            <span className="lg-edit-icon-label">Upload Resume</span>
+          </button>
+
+          {showEditMode ? (
+            <div className="lg-topbar-edit-actions">
+              {!isFirstTimeSetup && (
+                <button
+                  type="button"
+                  className="lg-btn-secondary-glass"
+                  style={{ height: 38, minWidth: 94, borderRadius: 999, padding: "0 1rem" }}
+                  onClick={() => void handleCancelEdit()}
+                  disabled={isBusy}
+                >
+                  <X size={15} aria-hidden="true" />
+                  <span>Cancel</span>
+                </button>
+              )}
+              <button
+                type="submit"
+                className="lg-btn-primary-gold"
+                style={{ height: 38, minWidth: 102, borderRadius: 999, padding: "0 1.15rem" }}
+                disabled={isBusy}
+              >
+                <Save size={15} aria-hidden="true" />
+                <span>{isFirstTimeSetup ? "Create Profile" : "Save"}</span>
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="lg-edit-icon-btn"
+              onClick={startEditing}
+              aria-label="Edit Profile"
+              title="Edit Profile"
+            >
+              <Edit3 size={16} aria-hidden="true" />
+              <span className="lg-edit-icon-label">Edit Profile</span>
+            </button>
           )}
         </div>
       </div>
 
-      {/* First-time setup notice */}
+      {/* Banners & Proposal Confirmation */}
       {isFirstTimeSetup && (
-        <div className="info-callout">
-          <Sparkles size={20} className="info-callout-icon" />
-          <div>
-            <strong>Create your ScholarPal student profile</strong>
-            <p>
-              You haven&apos;t set up your student profile yet. Fill in your academic and
-              demographic details below to unlock deterministic scholarship eligibility checks.
-              Household income is optional and stays unknown if left blank.
-            </p>
-          </div>
+        <div className="lg-about-banner">
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+            <Sparkles size={17} aria-hidden="true" />
+            <span>
+              <strong>Set up your scholarship profile:</strong> Fill in your academic and
+              eligibility details below. Household income is optional (Rule 5) and stays
+              undisclosed if left blank.
+            </span>
+          </span>
         </div>
       )}
 
-      {/* What-If Workflow Advisory Callout */}
-      {!isFirstTimeSetup && (
-        <div className="info-callout">
-          <Sparkles size={20} className="info-callout-icon" />
-          <div>
-            <strong>Confirmed Profile Updates vs What-If Simulator:</strong>
-            <p>
-              Permanent profile changes are previewed and confirmed via a 15-minute change proposal
-              so you can see eligibility impacts before saving. To test hypothetical values without
-              changing your saved record, use the{" "}
-              <Link to="/scholarships" className="signin-register-link">
-                What-If Simulator
-              </Link>{" "}
-              on any scholarship page.
-            </p>
-          </div>
+      {statusMsg && (
+        <div className="lg-about-banner" role="status">
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+            <CheckCircle2 size={17} aria-hidden="true" />
+            <span>{statusMsg}</span>
+          </span>
         </div>
       )}
 
-      {createSuccessMsg && (
-        <div className="alert-banner success-banner" role="status">
-          <CheckCircle2 size={18} />
-          <span>{createSuccessMsg}</span>
+      {(validationError || apiError) && (
+        <div className="lg-about-banner is-error" role="alert">
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+            <AlertCircle size={17} aria-hidden="true" />
+            <span>{validationError || apiError?.message}</span>
+          </span>
         </div>
       )}
 
       {lastReassessment && (
-        <div className="alert-banner success-banner" role="status">
-          <CheckCircle2 size={18} />
-          <div>
-            <strong>Profile updated and reassessed!</strong> Applied{" "}
-            {lastReassessment.applied_changes.length} change(s), evaluated{" "}
-            {lastReassessment.impact.evaluated_count} scholarship(s) (
-            {lastReassessment.impact.changed_count} eligibility outcome(s) changed)
-            {lastReassessment.tasks_created > 0
-              ? `, and created ${lastReassessment.tasks_created} preparation task(s).`
-              : "."}
-          </div>
+        <div className="lg-about-banner" role="status">
+          <span>
+            <strong>Eligibility reassessed:</strong> Evaluated{" "}
+            {lastReassessment.impact.evaluated_count} scholarship(s);{" "}
+            {lastReassessment.impact.changed_count} match outcome(s) updated.
+          </span>
+          <Link to="/scholarships" className="lg-see-all">
+            View Scholarships
+          </Link>
         </div>
       )}
 
-      {validationError && (
-        <div className="alert-banner danger-banner" role="alert">
-          <AlertCircle size={18} />
-          <span>{validationError}</span>
-        </div>
-      )}
-
-      {apiError && (
-        <div className="alert-banner danger-banner" role="alert">
-          <AlertCircle size={18} />
-          <div style={{ flex: 1 }}>
-            <span>{apiError.message}</span>
-          </div>
-          {apiError.code === "pending_proposal_exists" && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={submitProposalFromDraft}
-              disabled={createProposalMutation.isPending}
-            >
-              Retry Proposal
-            </Button>
-          )}
-        </div>
-      )}
-
-      {/* Pending Profile Change Proposal Preview */}
       {activeProposal && (
-        <div style={{ marginBottom: "1.5rem" }}>
-          <ProposalCard
-            proposal={activeProposal}
-            onConfirm={handleConfirmProposal}
-            onCancel={handleCancelProposal}
-            onRegenerate={submitProposalFromDraft}
-            isConfirming={confirmProposalMutation.isPending}
-            isCancelling={cancelProposalMutation.isPending}
-            error={proposalError}
-          />
-        </div>
+        <ProposalCard
+          proposal={activeProposal}
+          onConfirm={handleConfirmProposal}
+          onCancel={handleCancelProposal}
+          onRegenerate={async () => {
+            if (!profile) return;
+            const parsed = parseAndValidateDraft();
+            if (!parsed) return;
+            const overrides = buildOverridesForProposal(parsed, profile);
+            const next = await createProposalMutation.mutateAsync(overrides);
+            setActiveProposal(next);
+          }}
+          isConfirming={confirmProposalMutation.isPending}
+          isCancelling={cancelProposalMutation.isPending}
+          error={proposalError}
+        />
       )}
 
-      {/* Profile Overview & Completion Indicator */}
-      {!isFirstTimeSetup && profile && (
-        <Card className="profile-overview-card" style={{ marginBottom: "1.5rem" }}>
-          <div className="profile-overview-top">
-            <div className="profile-identity-summary">
-              <div className="profile-avatar-circle" aria-hidden="true">
-                <UserIcon size={22} />
-              </div>
-              <div>
-                <h3 className="profile-overview-name">{user?.full_name || "Student"}</h3>
-                <p className="profile-overview-email">{user?.email}</p>
-              </div>
-            </div>
-
-            <div className="profile-completion-box">
-              <div className="profile-completion-header">
-                <span>Profile Completion</span>
-                <strong>
-                  {completion.completed}/{completion.total} core fields ({completion.percentage}%)
-                </strong>
-              </div>
-              <div className="readiness-track">
-                <div
-                  className={`readiness-fill ${
-                    completion.percentage === 100
-                      ? "complete"
-                      : completion.percentage >= 50
-                        ? "in-progress"
-                        : "low"
-                  }`}
-                  style={{ width: `${completion.percentage}%` }}
-                />
-              </div>
-              <span className="form-help">
-                Household income (optional):{" "}
-                {profile.household_income != null ? "Provided" : "Not disclosed (Rule 5)"}
-              </span>
-            </div>
-          </div>
-        </Card>
-      )}
-
-      {/* VIEW MODE */}
-      {!showForm && profile ? (
-        <div className="profile-form-grid">
-          <div className="profile-col-left">
-            <Card
-              title="Account Identity (Read-Only)"
-              subtitle="Managed by your ScholarPal authentication account"
-            >
-              <div style={{ marginBottom: "0.75rem" }}>
-                <Badge variant="neutral">Role: {user?.role || "student"}</Badge>
-              </div>
-              <div className="profile-readonly-grid">
-                <div className="spec-item">
-                  <span className="spec-label">Full Name</span>
-                  <span className="spec-val">{user?.full_name || "—"}</span>
-                </div>
-                <div className="spec-item">
-                  <span className="spec-label">Email Address</span>
-                  <span className="spec-val">{user?.email || "—"}</span>
-                </div>
-              </div>
-            </Card>
-
-            <Card
-              title="Personal & Demographic Information"
-              subtitle="Used for citizenship and regional eligibility checks"
-              style={{ marginTop: "1.5rem" }}
-            >
-              <div className="profile-readonly-grid">
-                <div className="spec-item">
-                  <span className="spec-label">Nationality</span>
-                  <span className="spec-val">{profile.nationality || "Not specified"}</span>
-                </div>
-                <div className="spec-item">
-                  <span className="spec-label">Citizenship</span>
-                  <span className="spec-val">{profile.citizenship || "Not specified"}</span>
-                </div>
-                <div className="spec-item">
-                  <span className="spec-label">State of Origin</span>
-                  <span className="spec-val">{profile.state_of_origin || "Not specified"}</span>
-                </div>
-              </div>
-            </Card>
-
-            <Card
-              title="Academic Background & Study Interests"
-              subtitle="Evaluated against scholarship level, CGPA, and field criteria"
-              style={{ marginTop: "1.5rem" }}
-            >
-              <div className="profile-readonly-grid">
-                <div className="spec-item">
-                  <span className="spec-label">Study Level</span>
-                  <span className="spec-val">{profile.study_level || "Not specified"}</span>
-                </div>
-                <div className="spec-item">
-                  <span className="spec-label">Current CGPA</span>
-                  <span className="spec-val">
-                    {profile.cgpa != null ? profile.cgpa.toFixed(2) : "Not specified"}
-                  </span>
-                </div>
-                <div className="spec-item">
-                  <span className="spec-label">Field of Study</span>
-                  <span className="spec-val">{profile.field_of_study || "Not specified"}</span>
-                </div>
-                <div className="spec-item">
-                  <span className="spec-label">Intended Specialisation</span>
-                  <span className="spec-val">{profile.intended_field || "Not specified"}</span>
-                </div>
-              </div>
-            </Card>
-          </div>
-
-          <div className="profile-col-right">
-            <Card
-              title="Household Income (Optional)"
-              subtitle="Rule 5: Unknown values stay null and are never coerced to zero"
-            >
-              <div className="spec-item">
-                <span className="spec-label">Monthly Gross Household Income</span>
-                <span className="spec-val">
-                  {profile.household_income != null ? (
-                    `RM ${profile.household_income.toLocaleString("en-MY", {
-                      minimumFractionDigits: 2,
-                      maximumFractionDigits: 2,
-                    })}`
-                  ) : (
-                    <Badge variant="neutral">Not disclosed (Unknown)</Badge>
-                  )}
-                </span>
-              </div>
-              <div className="rule-note" style={{ marginTop: "0.75rem" }}>
-                <ShieldCheck size={16} />
-                <span>
-                  Leaving household income blank keeps need-based criteria marked as &ldquo;Needs
-                  clarification&rdquo; rather than assuming RM 0.
-                </span>
-              </div>
-            </Card>
-
-            <Card
-              title="Academic Results / Subject Grades"
-              subtitle="Subject-level examination records"
-            >
-              <div style={{ marginBottom: "0.75rem" }}>
-                <Badge variant="info">
-                  <BookOpen size={12} style={{ marginRight: 4 }} />
-                  {academicEntries.length} subject(s)
-                </Badge>
-              </div>
-              {academicEntries.length === 0 ? (
-                <p className="form-help">No subject grades recorded yet.</p>
-              ) : (
-                <div className="academic-results-table">
-                  <div className="results-header-row results-header-2col">
-                    <span>Subject Name</span>
-                    <span>Grade Obtained</span>
-                  </div>
-                  {academicEntries.map(([subj, grade]) => (
-                    <div key={subj} className="results-item-row results-item-2col">
-                      <span className="subject-name">{subj}</span>
-                      <Badge variant="neutral">{grade}</Badge>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </Card>
-          </div>
-        </div>
-      ) : (
-        /* CREATE / EDIT MODE */
-        <form
-          onSubmit={isFirstTimeSetup ? handleCreateInitialProfile : handleRequestProposal}
-          className="profile-form-grid"
-        >
-          <div className="profile-col-left">
-            <Card
-              title="Account Identity (Read-Only)"
-              subtitle="Linked to your authenticated ScholarPal account"
-            >
-              <div style={{ marginBottom: "0.75rem" }}>
-                <Badge variant="neutral">Role: {user?.role || "student"}</Badge>
-              </div>
-              <div className="form-group">
-                <label htmlFor="profile-full-name" className="form-label">
-                  Full Name
-                </label>
-                <Input id="profile-full-name" value={user?.full_name || ""} disabled readOnly />
-              </div>
-
-              <div className="form-group" style={{ marginBottom: 0 }}>
-                <label htmlFor="profile-email" className="form-label">
-                  Email Address
-                </label>
-                <Input
-                  id="profile-email"
-                  type="email"
-                  value={user?.email || ""}
-                  disabled
-                  readOnly
-                />
-              </div>
-            </Card>
-
-            <Card
-              title="Personal, Demographic & Academic Background"
-              subtitle="Evaluated directly against scholarship criteria"
-              style={{ marginTop: "1.5rem" }}
-            >
-              <div className="form-row-2">
-                <div className="form-group">
-                  <label htmlFor="profile-nationality" className="form-label">
-                    Nationality
-                  </label>
-                  <select
-                    id="profile-nationality"
-                    className="form-select"
-                    value={draft.nationality}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setDraft((prev) => ({
-                        ...prev,
-                        nationality: val,
-                        citizenship: prev.citizenship || val,
-                      }));
-                    }}
-                  >
-                    <option value="">Select nationality</option>
-                    <option value="Malaysian">Malaysian (MyKad)</option>
-                    <option value="Non-Malaysian">International Student</option>
-                  </select>
-                </div>
-
-                <div className="form-group">
-                  <label htmlFor="profile-citizenship" className="form-label">
-                    Citizenship
-                  </label>
-                  <Input
-                    id="profile-citizenship"
-                    value={draft.citizenship}
-                    onChange={(e) =>
-                      setDraft((prev) => ({ ...prev, citizenship: e.target.value }))
-                    }
-                    placeholder="e.g. Malaysian"
-                  />
-                </div>
-              </div>
-
-              <div className="form-group">
-                <label htmlFor="profile-state" className="form-label">
-                  State of Origin
-                </label>
-                <Input
-                  id="profile-state"
-                  value={draft.state_of_origin}
-                  onChange={(e) =>
-                    setDraft((prev) => ({ ...prev, state_of_origin: e.target.value }))
-                  }
-                  placeholder="e.g. Penang, Selangor, Sarawak"
-                />
-              </div>
-
-              <div className="form-row-2">
-                <div className="form-group">
-                  <label htmlFor="profile-study-level" className="form-label">
-                    Current Study Level
-                  </label>
-                  <select
-                    id="profile-study-level"
-                    className="form-select"
-                    value={draft.study_level}
-                    onChange={(e) =>
-                      setDraft((prev) => ({ ...prev, study_level: e.target.value }))
-                    }
-                  >
-                    <option value={StudyLevel.UNDERGRADUATE}>
-                      Undergraduate (Bachelor&apos;s Degree)
-                    </option>
-                    <option value={StudyLevel.POSTGRADUATE}>
-                      Postgraduate (Master&apos;s / PhD)
-                    </option>
-                    <option value={StudyLevel.PRE_UNIVERSITY}>
-                      Pre-University (Foundation / STPM / A-Levels)
-                    </option>
-                    <option value={StudyLevel.SECONDARY}>Secondary (SPM / O-Levels)</option>
-                  </select>
-                </div>
-
-                <div className="form-group">
-                  <label htmlFor="profile-cgpa" className="form-label">
-                    Current CGPA (Optional)
-                  </label>
-                  <Input
-                    id="profile-cgpa"
-                    type="number"
-                    step="0.01"
-                    min="0.00"
-                    max="4.00"
-                    value={draft.cgpaDraft}
-                    onChange={(e) =>
-                      setDraft((prev) => ({ ...prev, cgpaDraft: e.target.value }))
-                    }
-                    placeholder="e.g. 3.75"
-                  />
-                  <span className="form-help">Scale 0.00 to 4.00 (leave blank if not applicable)</span>
-                </div>
-              </div>
-
-              <div className="form-group">
-                <label htmlFor="profile-field" className="form-label">
-                  Field of Study
-                </label>
-                <Input
-                  id="profile-field"
-                  value={draft.field_of_study}
-                  onChange={(e) =>
-                    setDraft((prev) => ({ ...prev, field_of_study: e.target.value }))
-                  }
-                  placeholder="e.g. Computer Science, Mechanical Engineering"
-                />
-              </div>
-
-              <div className="form-group" style={{ marginBottom: 0 }}>
-                <label htmlFor="profile-intended-field" className="form-label">
-                  Intended Future Field / Specialisation
-                </label>
-                <Input
-                  id="profile-intended-field"
-                  value={draft.intended_field}
-                  onChange={(e) =>
-                    setDraft((prev) => ({ ...prev, intended_field: e.target.value }))
-                  }
-                  placeholder="e.g. Artificial Intelligence, Renewable Energy"
-                />
-              </div>
-            </Card>
-          </div>
-
-          <div className="profile-col-right">
-            <Card
-              title="Household Income (Optional)"
-              subtitle="Rule 5: Unknown values remain null and are never coerced to zero"
-            >
-              <div className="form-group">
-                <label htmlFor="profile-income" className="form-label">
-                  Monthly Gross Household Income (MYR)
-                </label>
-                <Input
-                  id="profile-income"
-                  type="number"
-                  step="any"
-                  min="0"
-                  value={draft.householdIncomeDraft}
-                  onChange={(e) =>
-                    setDraft((prev) => ({ ...prev, householdIncomeDraft: e.target.value }))
-                  }
-                  placeholder="Leave blank if undisclosed"
-                />
-                <span className="form-help">
-                  E.g. 4800. Used solely for need-based thresholds. Clear the field to keep it
-                  undisclosed (null).
-                </span>
-              </div>
-
-              <div className="rule-note">
-                <ShieldCheck size={16} />
-                <span>
-                  <strong>Rule 5 Privacy Guarantee:</strong> Empty values are stored as{" "}
-                  <code>null</code> and mark income criteria as &ldquo;Needs clarification&rdquo;
-                  rather than RM 0.
-                </span>
-              </div>
-            </Card>
-
-            <Card
-              title="Academic Results / Subject Grades"
-              subtitle="Detailed examination records for subject-specific eligibility criteria"
-            >
-              <div className="academic-results-table">
-                <div className="results-header-row">
-                  <span>Subject Name</span>
-                  <span>Grade Obtained</span>
-                  <span>Action</span>
-                </div>
-                {draft.academicResults.length === 0 ? (
-                  <p className="form-help" style={{ padding: "0.75rem 0" }}>
-                    No subjects added yet.
-                  </p>
+      {/* Card Split: Left Personal & Academic Summary | Right Contact & Financial Criteria */}
+      <div className="lg-about-split">
+        {/* LEFT CARD: Avatar + Personal & Academic Background */}
+        <section className="lg-about-card" aria-label="Personal and academic profile">
+          <div className="lg-about-identity">
+            <div className="lg-about-avatar-box">
+              <div className="lg-about-avatar-circle">
+                {activeAvatar ? (
+                  <img src={activeAvatar} alt={effectiveFullName} />
                 ) : (
-                  draft.academicResults.map(([subj, grade], idx) => (
-                    <div key={`${subj}-${idx}`} className="results-item-row">
-                      <span className="subject-name">{subj}</span>
-                      <select
-                        aria-label={`Grade for ${subj}`}
-                        className="grade-select"
-                        value={VALID_LETTER_GRADE_SET.has(grade.toUpperCase()) ? grade.toUpperCase() : grade}
-                        onChange={(e) => handleGradeChange(idx, e.target.value)}
-                      >
-                        {!VALID_LETTER_GRADE_SET.has(grade.toUpperCase()) && (
-                          <option value={grade}>{grade}</option>
-                        )}
-                        {VALID_LETTER_GRADES.map((g) => (
-                          <option key={g} value={g}>
-                            {g}
-                          </option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        className="btn-icon danger"
-                        onClick={() => handleRemoveSubject(idx)}
-                        title={`Remove ${subj}`}
-                        aria-label={`Remove ${subj}`}
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                    </div>
-                  ))
+                  <span>{initials}</span>
                 )}
               </div>
 
-              <div className="add-subject-row">
-                <Input
-                  id="profile-new-subject"
-                  placeholder="Add subject (e.g. Additional Mathematics)"
-                  aria-label="Add subject name"
-                  value={newSubject}
-                  onChange={(e) => setNewSubject(e.target.value)}
-                  style={{ flex: 1 }}
+              <button
+                type="button"
+                className="lg-about-camera-btn"
+                onClick={() => fileInputRef.current?.click()}
+                aria-label="Change profile picture"
+                title="Upload profile picture"
+              >
+                <Camera size={14} aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="lg-about-identity-meta">
+              <h2 className="lg-about-user-name">{effectiveFullName}</h2>
+              <div className="lg-about-user-sub">
+                <span>{profile?.study_level || "Scholarship Applicant"}</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="lg-about-fields-grid">
+            <div className="lg-about-field">
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-first-name">
+                  First Name
+                </label>
+                <FieldRequirementTag required={true} show={showEditMode} />
+              </div>
+              {showEditMode ? (
+                <input
+                  id="sp-first-name"
+                  className="lg-about-input"
+                  value={draft.firstName}
+                  onChange={(e) =>
+                    setDraft((p) => ({ ...p, firstName: e.target.value }))
+                  }
+                  placeholder="First name"
                 />
+              ) : (
+                <span className="lg-about-value">{firstName}</span>
+              )}
+            </div>
+
+            <div className="lg-about-field">
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-last-name">
+                  Last Name
+                </label>
+                <FieldRequirementTag required={false} show={showEditMode} />
+              </div>
+              {showEditMode ? (
+                <input
+                  id="sp-last-name"
+                  className="lg-about-input"
+                  value={draft.lastName}
+                  onChange={(e) =>
+                    setDraft((p) => ({ ...p, lastName: e.target.value }))
+                  }
+                  placeholder="Last name"
+                />
+              ) : (
+                <span className={`lg-about-value ${!lastName ? "is-muted" : ""}`}>
+                  {lastName || "—"}
+                </span>
+              )}
+            </div>
+
+            <div className="lg-about-field">
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-nationality">
+                  Nationality
+                </label>
+                <FieldRequirementTag required={true} show={showEditMode} />
+              </div>
+              {showEditMode ? (
                 <select
-                  aria-label="New subject grade"
-                  className="grade-select"
-                  value={newGrade}
-                  onChange={(e) => setNewGrade(e.target.value)}
+                  id="sp-nationality"
+                  className="lg-about-select"
+                  value={draft.nationality}
+                  onChange={(e) => {
+                    const nextNat = e.target.value;
+                    const nextStates = getStateOptionsForSelection(nextNat, draft.citizenship);
+                    setDraft((p) => ({
+                      ...p,
+                      nationality: nextNat,
+                      state_of_origin:
+                        nextStates.length > 0 && !nextStates.includes(p.state_of_origin)
+                          ? ""
+                          : p.state_of_origin,
+                    }));
+                  }}
                 >
-                  {VALID_LETTER_GRADES.map((g) => (
-                    <option key={g} value={g}>
-                      {g}
+                  {withCurrentOption(NATIONALITY_OPTIONS, draft.nationality).map((opt) => (
+                    <option key={opt || "empty"} value={opt}>
+                      {opt || "Select nationality..."}
                     </option>
                   ))}
                 </select>
-                <Button type="button" variant="secondary" size="sm" onClick={handleAddSubject}>
-                  <Plus size={14} style={{ marginRight: 4 }} /> Add
-                </Button>
-              </div>
-            </Card>
-
-            <div className="form-submit-row" style={{ gap: "0.75rem" }}>
-              {!isFirstTimeSetup && (
-                <Button type="button" variant="outline" onClick={handleCancelEdit}>
-                  Cancel
-                </Button>
+              ) : (
+                <span className={`lg-about-value ${!profile?.nationality ? "is-muted" : ""}`}>
+                  {profile?.nationality || "Not set"}
+                </span>
               )}
-              <Button
-                type="submit"
-                size="lg"
-                disabled={
-                  createProfileMutation.isPending || createProposalMutation.isPending
-                }
-              >
-                <Save size={16} style={{ marginRight: 6 }} />
-                {isFirstTimeSetup
-                  ? createProfileMutation.isPending
-                    ? "Creating Profile..."
-                    : "Create Student Profile"
-                  : createProposalMutation.isPending
-                    ? "Generating Proposal..."
-                    : "Review Proposed Changes"}
-              </Button>
+            </div>
+
+            <div className="lg-about-field">
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-citizenship">
+                  Citizenship
+                </label>
+                <FieldRequirementTag required={true} show={showEditMode} />
+              </div>
+              {showEditMode ? (
+                <select
+                  id="sp-citizenship"
+                  className="lg-about-select"
+                  value={draft.citizenship}
+                  onChange={(e) => {
+                    const nextCit = e.target.value;
+                    const nextStates = getStateOptionsForSelection(draft.nationality, nextCit);
+                    setDraft((p) => ({
+                      ...p,
+                      citizenship: nextCit,
+                      state_of_origin:
+                        nextStates.length > 0 && !nextStates.includes(p.state_of_origin)
+                          ? ""
+                          : p.state_of_origin,
+                    }));
+                  }}
+                >
+                  {withCurrentOption(CITIZENSHIP_OPTIONS, draft.citizenship).map((opt) => (
+                    <option key={opt || "empty"} value={opt}>
+                      {opt || "Select citizenship..."}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className={`lg-about-value ${!profile?.citizenship ? "is-muted" : ""}`}>
+                  {profile?.citizenship || profile?.nationality || "Not set"}
+                </span>
+              )}
+            </div>
+
+            <div className="lg-about-field">
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-state">
+                  {isMalaysianContext ? "State of Origin" : "Origin Region"}
+                </label>
+                <FieldRequirementTag required={isMalaysianContext} show={showEditMode} />
+              </div>
+              {showEditMode ? (
+                activeStateOptions.length > 0 ? (
+                  <select
+                    id="sp-state"
+                    className="lg-about-select"
+                    value={draft.state_of_origin}
+                    onChange={(e) =>
+                      setDraft((p) => ({ ...p, state_of_origin: e.target.value }))
+                    }
+                  >
+                    {withCurrentOption(activeStateOptions, draft.state_of_origin).map((st) => (
+                      <option key={st || "empty"} value={st}>
+                        {st ||
+                          (isMalaysianContext
+                            ? "Select Malaysian state..."
+                            : "Select state / region...")}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    id="sp-state"
+                    className="lg-about-input"
+                    value={draft.state_of_origin}
+                    onChange={(e) =>
+                      setDraft((p) => ({ ...p, state_of_origin: e.target.value }))
+                    }
+                    placeholder="Enter home state or province"
+                  />
+                )
+              ) : (
+                <span className={`lg-about-value ${!profile?.state_of_origin ? "is-muted" : ""}`}>
+                  {profile?.state_of_origin || "Not set"}
+                </span>
+              )}
+            </div>
+
+            <div className="lg-about-field">
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-dob">
+                  Date of Birth
+                </label>
+                <FieldRequirementTag required={false} show={showEditMode} />
+              </div>
+              {showEditMode ? (
+                <input
+                  id="sp-dob"
+                  type="date"
+                  className="lg-about-input"
+                  value={extrasDraft.dateOfBirth}
+                  onChange={(e) =>
+                    setExtrasDraft((p) => ({ ...p, dateOfBirth: e.target.value }))
+                  }
+                />
+              ) : (
+                <span className={`lg-about-value ${!extras.dateOfBirth ? "is-muted" : ""}`}>
+                  {extras.dateOfBirth || "Not set"}
+                </span>
+              )}
+            </div>
+
+            <div className="lg-about-field">
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-study-level">
+                  Study Level
+                </label>
+                <FieldRequirementTag required={true} show={showEditMode} />
+              </div>
+              {showEditMode ? (
+                <select
+                  id="sp-study-level"
+                  className="lg-about-select"
+                  value={draft.study_level}
+                  onChange={(e) =>
+                    setDraft((p) => ({ ...p, study_level: e.target.value }))
+                  }
+                >
+                  {STUDY_LEVEL_OPTIONS.map((lvl) => (
+                    <option key={lvl} value={lvl}>
+                      {lvl}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className="lg-about-value">
+                  {profile?.study_level || StudyLevel.UNDERGRADUATE}
+                </span>
+              )}
+            </div>
+
+            <div className="lg-about-field">
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-enrollment-status">
+                  Enrollment Status
+                </label>
+                <FieldRequirementTag required={true} show={showEditMode} />
+              </div>
+              {showEditMode ? (
+                <select
+                  id="sp-enrollment-status"
+                  className="lg-about-select"
+                  value={extrasDraft.enrollmentStatus}
+                  onChange={(e) =>
+                    setExtrasDraft((p) => ({ ...p, enrollmentStatus: e.target.value }))
+                  }
+                >
+                  {ENROLLMENT_STATUS_OPTIONS.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {opt}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className="lg-about-value">{extras.enrollmentStatus}</span>
+              )}
+            </div>
+
+            <div className="lg-about-field">
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-field">
+                  Current Field
+                </label>
+                <FieldRequirementTag required={isEnrolledOrEnrolling} show={showEditMode} />
+              </div>
+              {showEditMode ? (
+                <input
+                  id="sp-field"
+                  className="lg-about-input"
+                  value={draft.field_of_study}
+                  onChange={(e) =>
+                    setDraft((p) => ({ ...p, field_of_study: e.target.value }))
+                  }
+                  placeholder="e.g. Computer Science"
+                />
+              ) : (
+                <span className={`lg-about-value ${!profile?.field_of_study ? "is-muted" : ""}`}>
+                  {profile?.field_of_study || "Not set"}
+                </span>
+              )}
+            </div>
+
+            <div className="lg-about-field">
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-intended-field">
+                  Target Major
+                </label>
+                <FieldRequirementTag required={true} show={showEditMode} />
+              </div>
+              {showEditMode ? (
+                <input
+                  id="sp-intended-field"
+                  className="lg-about-input"
+                  value={draft.intended_field}
+                  onChange={(e) =>
+                    setDraft((p) => ({ ...p, intended_field: e.target.value }))
+                  }
+                  placeholder="e.g. Software Engineering"
+                />
+              ) : (
+                <span className={`lg-about-value ${!profile?.intended_field ? "is-muted" : ""}`}>
+                  {profile?.intended_field || "Not set"}
+                </span>
+              )}
+            </div>
+
+            <div className="lg-about-field is-full">
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-institution">
+                  Current Institution
+                </label>
+                <FieldRequirementTag required={isEnrolledOrEnrolling} show={showEditMode} />
+              </div>
+              {showEditMode ? (
+                <input
+                  id="sp-institution"
+                  className="lg-about-input"
+                  value={extrasDraft.institution}
+                  onChange={(e) =>
+                    setExtrasDraft((p) => ({ ...p, institution: e.target.value }))
+                  }
+                  placeholder="e.g. Universiti Sains Malaysia"
+                />
+              ) : (
+                <span className={`lg-about-value ${!extras.institution ? "is-muted" : ""}`}>
+                  {extras.institution || "Not set"}
+                </span>
+              )}
+            </div>
+
+            <div className="lg-about-field">
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-cgpa">
+                  Current CGPA
+                </label>
+                <FieldRequirementTag required={isEnrolledOrEnrolling && draft.study_level !== StudyLevel.SECONDARY} show={showEditMode} />
+              </div>
+              {showEditMode ? (
+                <input
+                  id="sp-cgpa"
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  max="4"
+                  className="lg-about-input"
+                  value={draft.cgpaDraft}
+                  onChange={(e) =>
+                    setDraft((p) => ({ ...p, cgpaDraft: e.target.value }))
+                  }
+                  placeholder="e.g. 3.85"
+                />
+              ) : (
+                <span className={`lg-about-value ${profile?.cgpa == null ? "is-muted" : ""}`}>
+                  {profile?.cgpa != null ? profile.cgpa.toFixed(2) : "Not set"}
+                </span>
+              )}
+            </div>
+
+            <div className="lg-about-field">
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-grad-year">
+                  Graduation Year
+                </label>
+                <FieldRequirementTag required={isEnrolledOrEnrolling} show={showEditMode} />
+              </div>
+              {showEditMode ? (
+                <input
+                  id="sp-grad-year"
+                  className="lg-about-input"
+                  value={extrasDraft.graduationYear}
+                  onChange={(e) =>
+                    setExtrasDraft((p) => ({ ...p, graduationYear: e.target.value }))
+                  }
+                  placeholder="e.g. 2027"
+                />
+              ) : (
+                <span className={`lg-about-value ${!extras.graduationYear ? "is-muted" : ""}`}>
+                  {extras.graduationYear || "Not set"}
+                </span>
+              )}
             </div>
           </div>
-        </form>
-      )}
-    </div>
+        </section>
+
+        {/* RIGHT CARD: Contact & Scholarship Criteria */}
+        <section
+          className="lg-about-card"
+          aria-label="Contact and scholarship eligibility criteria"
+        >
+          <div className="lg-about-right-header">
+            <h2 className="lg-about-card-title">Contact &amp; Scholarship Criteria</h2>
+            <p className="lg-about-card-sub">
+              Contact details, login security &amp; financial preferences
+            </p>
+          </div>
+
+          <div className="lg-about-fields-grid">
+            <div className="lg-about-field is-full">
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-primary-email">
+                  Primary Email
+                </label>
+                <FieldRequirementTag required={true} show={showEditMode} />
+              </div>
+              {showEditMode ? (
+                <input
+                  id="sp-primary-email"
+                  type="email"
+                  className="lg-about-input"
+                  value={draft.primaryEmail}
+                  onChange={(e) =>
+                    setDraft((p) => ({ ...p, primaryEmail: e.target.value }))
+                  }
+                  placeholder="you@example.com"
+                />
+              ) : (
+                <span className="lg-about-value">{effectiveEmail || "—"}</span>
+              )}
+            </div>
+
+            <div className="lg-about-field is-full">
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-sec-email">
+                  Secondary Email
+                </label>
+                <FieldRequirementTag required={false} show={showEditMode} />
+              </div>
+              {showEditMode ? (
+                <input
+                  id="sp-sec-email"
+                  type="email"
+                  className="lg-about-input"
+                  value={extrasDraft.secondaryEmail}
+                  onChange={(e) =>
+                    setExtrasDraft((p) => ({ ...p, secondaryEmail: e.target.value }))
+                  }
+                  placeholder="Optional backup email"
+                />
+              ) : (
+                <span className={`lg-about-value ${!extras.secondaryEmail ? "is-muted" : ""}`}>
+                  {extras.secondaryEmail || "Not set"}
+                </span>
+              )}
+            </div>
+
+            {/* Email Change Confirmation + Current Password for future logins */}
+            {showEditMode && emailChanged && (
+              <div className="lg-email-confirm-box">
+                <p className="lg-email-confirm-note">
+                  <strong>Confirm Email Change:</strong> Your new Primary Email and current
+                  password will be required for all future logins.
+                </p>
+                <div className="lg-about-field">
+                  <div className="lg-field-label-row">
+                    <label className="lg-about-label" htmlFor="sp-confirm-email">
+                      Confirm New Email
+                    </label>
+                    <FieldRequirementTag required={true} show={showEditMode} />
+                  </div>
+                  <input
+                    id="sp-confirm-email"
+                    type="email"
+                    className="lg-about-input"
+                    value={draft.confirmNewEmail}
+                    onChange={(e) =>
+                      setDraft((p) => ({ ...p, confirmNewEmail: e.target.value }))
+                    }
+                    placeholder="Re-enter new email"
+                  />
+                </div>
+                <div className="lg-about-field">
+                  <div className="lg-field-label-row">
+                    <label className="lg-about-label" htmlFor="sp-email-password">
+                      Password (for future logins)
+                    </label>
+                    <FieldRequirementTag required={true} show={showEditMode} />
+                  </div>
+                  <input
+                    id="sp-email-password"
+                    type="password"
+                    className="lg-about-input"
+                    value={draft.emailChangePassword}
+                    onChange={(e) =>
+                      setDraft((p) => ({ ...p, emailChangePassword: e.target.value }))
+                    }
+                    placeholder="Enter your account password"
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="lg-about-field is-full">
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-phone">
+                  Mobile Phone
+                </label>
+                <FieldRequirementTag required={false} show={showEditMode} />
+              </div>
+              {showEditMode ? (
+                <div className="lg-phone-row">
+                  <select
+                    aria-label="Country calling code"
+                    className="lg-about-select"
+                    value={extrasDraft.phoneCountryCode}
+                    onChange={(e) => {
+                      const nextCode = e.target.value;
+                      setExtrasDraft((p) => ({
+                        ...p,
+                        phoneCountryCode: nextCode,
+                        phone: formatPhoneDigits(nextCode, p.phone),
+                      }));
+                    }}
+                  >
+                    {PHONE_COUNTRY_CODES.map((c) => (
+                      <option key={c.code} value={c.code}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    id="sp-phone"
+                    type="tel"
+                    className="lg-about-input"
+                    value={extrasDraft.phone}
+                    onChange={(e) =>
+                      setExtrasDraft((p) => ({
+                        ...p,
+                        phone: formatPhoneDigits(p.phoneCountryCode, e.target.value),
+                      }))
+                    }
+                    placeholder={
+                      extrasDraft.phoneCountryCode === "+60"
+                        ? "12-345 6789"
+                        : "Phone number"
+                    }
+                  />
+                </div>
+              ) : (
+                <span className={`lg-about-value ${!extras.phone ? "is-muted" : ""}`}>
+                  {extras.phone
+                    ? `${extras.phoneCountryCode || "+60"} ${extras.phone}`
+                    : "Not set"}
+                </span>
+              )}
+            </div>
+
+            <div className="lg-about-field is-full">
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-portfolio">
+                  Portfolio / LinkedIn
+                </label>
+                <FieldRequirementTag required={false} show={showEditMode} />
+              </div>
+              {showEditMode ? (
+                <input
+                  id="sp-portfolio"
+                  className="lg-about-input"
+                  value={extrasDraft.portfolioUrl}
+                  onChange={(e) =>
+                    setExtrasDraft((p) => ({ ...p, portfolioUrl: e.target.value }))
+                  }
+                  placeholder="e.g. linkedin.com/in/scholar"
+                />
+              ) : (
+                <span className={`lg-about-value ${!extras.portfolioUrl ? "is-muted" : ""}`}>
+                  {extras.portfolioUrl || "Not set"}
+                </span>
+              )}
+            </div>
+
+            <div className="lg-about-field">
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-income">
+                  Household Income
+                </label>
+                <FieldRequirementTag required={false} show={showEditMode} />
+              </div>
+              {showEditMode ? (
+                <select
+                  id="sp-income"
+                  className="lg-about-select"
+                  value={draft.householdIncomeDraft}
+                  onChange={(e) =>
+                    setDraft((p) => ({ ...p, householdIncomeDraft: e.target.value }))
+                  }
+                >
+                  {HOUSEHOLD_INCOME_OPTIONS.map((opt) => (
+                    <option key={opt.value || "undisclosed"} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                  {draft.householdIncomeDraft &&
+                    !HOUSEHOLD_INCOME_OPTIONS.some(
+                      (o) => o.value === draft.householdIncomeDraft
+                    ) && (
+                      <option value={draft.householdIncomeDraft}>
+                        RM {Number(draft.householdIncomeDraft).toLocaleString()}
+                      </option>
+                    )}
+                </select>
+              ) : (
+                <span
+                  className={`lg-about-value ${
+                    profile?.household_income == null ? "is-muted" : ""
+                  }`}
+                >
+                  {profile?.household_income != null
+                    ? `RM ${profile.household_income.toLocaleString()}`
+                    : "Not disclosed"}
+                </span>
+              )}
+            </div>
+
+            <div className="lg-about-field">
+              <div className="lg-field-label-row">
+                <span className="lg-about-label">Income Tier</span>
+              </div>
+              {showEditMode ? (
+                <div className="lg-about-readonly-box">
+                  {deriveIncomeBracket(
+                    draft.householdIncomeDraft.trim() === ""
+                      ? null
+                      : Number(draft.householdIncomeDraft)
+                  )}
+                </div>
+              ) : (
+                <span
+                  className={`lg-about-value ${
+                    profile?.household_income == null ? "is-muted" : ""
+                  }`}
+                >
+                  {deriveIncomeBracket(profile?.household_income)}
+                </span>
+              )}
+            </div>
+
+            <div className="lg-about-field">
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-destination">
+                  Study Destination
+                </label>
+                <FieldRequirementTag required={false} show={showEditMode} />
+              </div>
+              {showEditMode ? (
+                <select
+                  id="sp-destination"
+                  className="lg-about-select"
+                  value={extrasDraft.preferredDestination}
+                  onChange={(e) =>
+                    setExtrasDraft((p) => ({
+                      ...p,
+                      preferredDestination: e.target.value,
+                    }))
+                  }
+                >
+                  {DESTINATION_OPTIONS.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {opt}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className="lg-about-value">{extras.preferredDestination}</span>
+              )}
+            </div>
+
+            <div className="lg-about-field">
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-bond">
+                  Bond Preference
+                </label>
+                <FieldRequirementTag required={false} show={showEditMode} />
+              </div>
+              {showEditMode ? (
+                <select
+                  id="sp-bond"
+                  className="lg-about-select"
+                  value={extrasDraft.bondPreference}
+                  onChange={(e) =>
+                    setExtrasDraft((p) => ({ ...p, bondPreference: e.target.value }))
+                  }
+                >
+                  {BOND_OPTIONS.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {opt}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className="lg-about-value">{extras.bondPreference}</span>
+              )}
+            </div>
+
+            <div className="lg-about-field is-full">
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-residential-address">
+                  Residential Address
+                </label>
+                <FieldRequirementTag required={false} show={showEditMode} />
+              </div>
+              {showEditMode ? (
+                <textarea
+                  id="sp-residential-address"
+                  rows={2}
+                  className="lg-rich-textarea"
+                  style={{ minHeight: 62 }}
+                  value={extrasDraft.residentialAddress}
+                  onChange={(e) =>
+                    setExtrasDraft((p) => ({
+                      ...p,
+                      residentialAddress: e.target.value,
+                    }))
+                  }
+                  placeholder="Street address, postcode, city, state"
+                />
+              ) : (
+                <span
+                  className={`lg-about-value ${
+                    !extras.residentialAddress ? "is-muted" : ""
+                  }`}
+                >
+                  {extras.residentialAddress || "Not set"}
+                </span>
+              )}
+            </div>
+          </div>
+        </section>
+      </div>
+
+      {/* SEPARATE CARD 3: Co-Curricular & Leadership Highlights (Text fields + Simple Formatting) */}
+      <section className="lg-about-card" aria-label="Co-curricular and leadership highlights">
+        <div className="lg-section-card-header">
+          <h2 className="lg-about-card-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <Award size={18} aria-hidden="true" />
+            <span>Co-Curricular &amp; Leadership Highlights</span>
+          </h2>
+
+          {showEditMode && (
+            <button
+              type="button"
+              className="lg-btn-primary-gold"
+              style={{ height: 38, minWidth: 132, borderRadius: 999, padding: "0 1rem" }}
+              onClick={handleAddLeadershipHighlight}
+            >
+              <Plus size={15} aria-hidden="true" />
+              <span>Add Highlight</span>
+            </button>
+          )}
+        </div>
+
+        {activeLeadership.length === 0 ? (
+          <p className="lg-about-value is-muted">
+            {showEditMode
+              ? "Click Add Highlight to record your leadership roles, competitions, or co-curricular achievements."
+              : "No co-curricular or leadership highlights added yet."}
+          </p>
+        ) : (
+          <div className="lg-leadership-list">
+            {activeLeadership.map((item) => (
+              <div key={item.id} className="lg-leadership-item">
+                {showEditMode ? (
+                  <>
+                    <div className="lg-leadership-item-top">
+                      <span className="lg-about-label">Highlight Entry</span>
+                      <button
+                        type="button"
+                        className="lg-grade-remove-btn"
+                        onClick={() => handleRemoveLeadershipItem(item.id)}
+                        aria-label="Remove highlight"
+                      >
+                        <Trash2 size={14} aria-hidden="true" />
+                      </button>
+                    </div>
+
+                    <div className="lg-about-fields-grid" style={{ gap: "0.65rem" }}>
+                      <div className="lg-about-field is-full">
+                        <label className="lg-about-label">Role / Activity Title</label>
+                        <input
+                          className="lg-about-input"
+                          value={item.title}
+                          onChange={(e) =>
+                            handleUpdateLeadershipItem(item.id, "title", e.target.value)
+                          }
+                          placeholder="e.g. Computer Science Society President"
+                        />
+                      </div>
+                      <div className="lg-about-field">
+                        <label className="lg-about-label">Organization / Event</label>
+                        <input
+                          className="lg-about-input"
+                          value={item.organization}
+                          onChange={(e) =>
+                            handleUpdateLeadershipItem(item.id, "organization", e.target.value)
+                          }
+                          placeholder="e.g. USM / IEEE"
+                        />
+                      </div>
+                      <div className="lg-about-field">
+                        <label className="lg-about-label">Year / Period</label>
+                        <input
+                          className="lg-about-input"
+                          value={item.period}
+                          onChange={(e) =>
+                            handleUpdateLeadershipItem(item.id, "period", e.target.value)
+                          }
+                          placeholder="e.g. 2024 – 2025"
+                        />
+                      </div>
+                      <div className="lg-about-field is-full">
+                        <div
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 8,
+                            flexWrap: "wrap",
+                            marginBottom: 4,
+                          }}
+                        >
+                          <label
+                            className="lg-about-label"
+                            htmlFor={`lead-details-${item.id}`}
+                          >
+                            Details &amp; Achievements
+                          </label>
+                          <div className="lg-format-toolbar" role="toolbar" aria-label="Text formatting">
+                            <button
+                              type="button"
+                              className="lg-format-btn"
+                              onClick={() => handleApplyTextFormat(item.id, "bold")}
+                              title="Bold"
+                              aria-label="Bold"
+                            >
+                              B
+                            </button>
+                            <button
+                              type="button"
+                              className="lg-format-btn"
+                              style={{ fontStyle: "italic" }}
+                              onClick={() => handleApplyTextFormat(item.id, "italic")}
+                              title="Italic"
+                              aria-label="Italic"
+                            >
+                              I
+                            </button>
+                            <button
+                              type="button"
+                              className="lg-format-btn"
+                              style={{ textDecoration: "underline" }}
+                              onClick={() => handleApplyTextFormat(item.id, "underline")}
+                              title="Underline"
+                              aria-label="Underline"
+                            >
+                              U
+                            </button>
+                            <button
+                              type="button"
+                              className="lg-format-btn"
+                              onClick={() => handleApplyTextFormat(item.id, "bullet")}
+                              title="Bullet point"
+                              aria-label="Bullet list"
+                            >
+                              • List
+                            </button>
+                          </div>
+                        </div>
+                        <textarea
+                          id={`lead-details-${item.id}`}
+                          className="lg-rich-textarea"
+                          value={item.formattedDetails}
+                          onChange={(e) =>
+                            handleUpdateLeadershipItem(
+                              item.id,
+                              "formattedDetails",
+                              e.target.value
+                            )
+                          }
+                          placeholder="Describe your contributions or achievements..."
+                        />
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <div style={{ display: "flex", flexDirection: "column", gap: "0.3rem" }}>
+                    <p className="lg-about-label" style={{ fontSize: "0.92rem" }}>
+                      {item.title || "Leadership Highlight"}
+                    </p>
+                    {(item.organization || item.period) && (
+                      <p className="lg-about-value is-muted" style={{ fontSize: "0.8rem" }}>
+                        {[item.organization, item.period].filter(Boolean).join(" · ")}
+                      </p>
+                    )}
+                    {item.formattedDetails && renderFormattedText(item.formattedDetails)}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* SEPARATE CARD 4: Academic Qualifications & Exam Results (Combined, No Subtitle) */}
+      <section className="lg-about-card" aria-label="Academic qualifications and exam results">
+        <div className="lg-section-card-header">
+          <h2 className="lg-about-card-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <GraduationCap size={19} aria-hidden="true" />
+            <span>Academic Qualifications &amp; Exam Results</span>
+          </h2>
+
+          {showEditMode && (
+            <div className="lg-quick-add-row">
+              <select
+                aria-label="Select qualification level"
+                className="lg-about-select"
+                style={{ width: "auto", minWidth: 165 }}
+                value={selectedQualificationLevel}
+                onChange={(e) =>
+                  setSelectedQualificationLevel(e.target.value as QualificationLevel)
+                }
+              >
+                {QUALIFICATION_LEVELS.map((lvl) => (
+                  <option key={lvl} value={lvl}>
+                    {lvl}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className="lg-btn-primary-gold"
+                style={{ height: 38, minWidth: 120, borderRadius: 999, padding: "0 1rem" }}
+                onClick={() => handleAddQualificationSection(selectedQualificationLevel)}
+              >
+                <Plus size={15} aria-hidden="true" />
+                <span>Add Section</span>
+              </button>
+            </div>
+          )}
+        </div>
+
+        {activeQualifications.length === 0 ? (
+          <p className="lg-about-value is-muted">
+            {showEditMode
+              ? "Select a level from the dropdown (e.g. High School, Foundation, Diploma, Degree, Master, PhD) and click Add Section."
+              : "No academic qualification sections added yet."}
+          </p>
+        ) : (
+          <div className="lg-qual-section-list">
+            {activeQualifications.map((qual) => (
+              <div
+                key={qual.id}
+                className={`lg-qual-section ${qual.status === "Ongoing" ? "is-ongoing" : ""}`}
+              >
+                {showEditMode ? (
+                  <>
+                    <div className="lg-qual-section-head">
+                      <div className="lg-qual-level-title">
+                        <span>{qual.level}</span>
+                      </div>
+
+                      <button
+                        type="button"
+                        className="lg-grade-remove-btn"
+                        onClick={() => handleRemoveQualification(qual.id)}
+                        aria-label={`Remove ${qual.level} section`}
+                      >
+                        <Trash2 size={14} aria-hidden="true" />
+                      </button>
+                    </div>
+
+                    <div className="lg-qual-fields-grid">
+                      <div className="lg-about-field">
+                        <label className="lg-about-label">Exam / Test</label>
+                        <select
+                          className="lg-about-select"
+                          value={qual.examType}
+                          onChange={(e) =>
+                            handleUpdateQualification(qual.id, "examType", e.target.value)
+                          }
+                        >
+                          {(EXAM_TYPE_OPTIONS_BY_LEVEL[qual.level] ?? ["", "Other"]).map(
+                            (opt) => (
+                              <option key={opt || "empty"} value={opt}>
+                                {opt || "Select exam / test..."}
+                              </option>
+                            )
+                          )}
+                        </select>
+                      </div>
+
+                      {qual.examType === "Other" && (
+                        <div className="lg-about-field">
+                          <label className="lg-about-label">Other: Please State</label>
+                          <input
+                            className="lg-about-input"
+                            value={qual.examTypeCustom}
+                            onChange={(e) =>
+                              handleUpdateQualification(
+                                qual.id,
+                                "examTypeCustom",
+                                e.target.value
+                              )
+                            }
+                            placeholder="e.g. IB MYP / Australian Year 12"
+                          />
+                        </div>
+                      )}
+
+                      <div className="lg-about-field">
+                        <label className="lg-about-label">Status</label>
+                        <select
+                          className="lg-about-select"
+                          value={qual.status}
+                          onChange={(e) =>
+                            handleUpdateQualification(qual.id, "status", e.target.value)
+                          }
+                        >
+                          {QUALIFICATION_STATUS_OPTIONS.map((st) => (
+                            <option key={st} value={st}>
+                              {st}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="lg-about-field">
+                        <label className="lg-about-label">Institution</label>
+                        <input
+                          className="lg-about-input"
+                          value={qual.institution}
+                          onChange={(e) =>
+                            handleUpdateQualification(qual.id, "institution", e.target.value)
+                          }
+                          placeholder="School / College / University"
+                        />
+                      </div>
+
+                      <div className="lg-about-field">
+                        <label className="lg-about-label">Program / Stream</label>
+                        <input
+                          className="lg-about-input"
+                          value={qual.program}
+                          onChange={(e) =>
+                            handleUpdateQualification(qual.id, "program", e.target.value)
+                          }
+                          placeholder="e.g. Science Stream / BSc CS"
+                        />
+                      </div>
+
+                      <div className="lg-about-field">
+                        <label className="lg-about-label">Result / CGPA &amp; Year</label>
+                        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
+                          <input
+                            className="lg-about-input"
+                            value={qual.gradeOrCgpa}
+                            onChange={(e) =>
+                              handleUpdateQualification(qual.id, "gradeOrCgpa", e.target.value)
+                            }
+                            placeholder="CGPA / 9A+"
+                          />
+                          <input
+                            className="lg-about-input"
+                            value={qual.period}
+                            onChange={(e) =>
+                              handleUpdateQualification(qual.id, "period", e.target.value)
+                            }
+                            placeholder="2023–2027"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="lg-qual-section-head">
+                      <div className="lg-qual-level-title">
+                        <span>
+                          {qual.level}
+                          {qual.examType
+                            ? ` · ${
+                                qual.examType === "Other"
+                                  ? qual.examTypeCustom.trim() || "Other"
+                                  : qual.examType
+                              }`
+                            : ""}
+                        </span>
+                      </div>
+                      {qual.status === "Ongoing" && (
+                        <span className="lg-qual-status-pill is-ongoing">
+                          Ongoing
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="lg-qual-view-row">
+                      <div className="lg-qual-view-main">
+                        <div className="lg-qual-view-text">
+                          <span className="lg-qual-inst-name">
+                            {qual.institution || qual.level}
+                          </span>
+                          {qual.program && (
+                            <span className="lg-qual-program-line">{qual.program}</span>
+                          )}
+                          {(qual.period || qual.gradeOrCgpa) && (
+                            <div className="lg-qual-meta-line">
+                              {qual.period && <span>{qual.period}</span>}
+                              {qual.period && qual.gradeOrCgpa && <span>·</span>}
+                              {qual.gradeOrCgpa && (
+                                <span className="lg-qual-grade-badge">
+                                  Result: {qual.gradeOrCgpa}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                {/* Optional Exam & Subject Grades inside each qualification section */}
+                {(showEditMode || qual.subjects.length > 0) && (
+                  <div className="lg-about-grades-block" style={{ paddingTop: "0.75rem" }}>
+                    <span className="lg-about-label">
+                      Exam &amp; Subject Grades (Optional)
+                    </span>
+
+                    {qual.subjects.length > 0 && (
+                      <div className="lg-grade-pills">
+                        {qual.subjects.map((s) => (
+                          <span key={s.subject} className="lg-grade-pill">
+                            <span>{s.subject}</span>
+                            <strong>{s.grade}</strong>
+                            {showEditMode && (
+                              <button
+                                type="button"
+                                className="lg-grade-remove-btn"
+                                onClick={() =>
+                                  handleRemoveSubjectFromQual(qual.id, s.subject)
+                                }
+                                aria-label={`Remove ${s.subject}`}
+                              >
+                                <X size={13} aria-hidden="true" />
+                              </button>
+                            )}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    {showEditMode && (
+                      <div className="lg-grade-add-row">
+                        <input
+                          className="lg-about-input"
+                          value={qualSubjectInputs[qual.id]?.subject ?? ""}
+                          onChange={(e) =>
+                            setQualSubjectInputs((prev) => ({
+                              ...prev,
+                              [qual.id]: {
+                                subject: e.target.value,
+                                grade: prev[qual.id]?.grade ?? "A",
+                              },
+                            }))
+                          }
+                          placeholder="Subject (e.g. Mathematics, MUET)"
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              handleAddSubjectToQual(qual.id);
+                            }
+                          }}
+                        />
+                        <input
+                          className="lg-about-input"
+                          value={qualSubjectInputs[qual.id]?.grade ?? "A"}
+                          onChange={(e) =>
+                            setQualSubjectInputs((prev) => ({
+                              ...prev,
+                              [qual.id]: {
+                                subject: prev[qual.id]?.subject ?? "",
+                                grade: e.target.value,
+                              },
+                            }))
+                          }
+                          placeholder="A+ / 92"
+                          aria-label="Grade or score"
+                        />
+                        <button
+                          type="button"
+                          className="lg-btn-secondary-glass"
+                          style={{ height: 38, minWidth: 84, padding: "0 0.85rem" }}
+                          onClick={() => handleAddSubjectToQual(qual.id)}
+                        >
+                          <Plus size={15} aria-hidden="true" />
+                          <span>Add</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+    </form>
   );
 };
