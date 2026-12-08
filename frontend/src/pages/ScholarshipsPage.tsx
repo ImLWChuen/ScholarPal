@@ -16,12 +16,9 @@ import {
   usePublishedEligibility,
   usePublishedScholarships,
 } from "../features/profile/hooks";
-import {
-  MAX_COMPARISON_SCHOLARSHIPS,
-  getStoredComparisonIds,
-  saveStoredComparisonIds,
-} from "../utils/comparisonStorage";
+import { useComparisonQueue } from "../features/profile/useComparisonQueue";
 import { FreshnessStatus, OverallEligibility, StudyLevel } from "../types";
+import { MAX_COMPARISON_SCHOLARSHIPS } from "../utils/comparisonStorage";
 import {
   formatFieldsOfStudy,
   formatScholarshipDate,
@@ -44,29 +41,16 @@ export const ScholarshipsPage: React.FC = () => {
     isAuthenticated && Boolean(savedProfile)
   );
 
-  const [comparisonIds, setComparisonIds] = useState<string[]>(getStoredComparisonIds());
+  const { comparisonIds, setComparisonIds } = useComparisonQueue(
+    scholarships,
+    isLoading,
+    isError
+  );
 
   // Search & Filter state
   const [searchQuery, setSearchQuery] = useState(() => searchParams.get("q") || "");
   const [studyLevelFilter, setStudyLevelFilter] = useState<string>("ALL");
   const [freshnessFilter, setFreshnessFilter] = useState<string>("ALL");
-
-  useEffect(() => {
-    setComparisonIds(getStoredComparisonIds());
-  }, []);
-
-  useEffect(() => {
-    if (isLoading || isError) return;
-    const validIds = new Set(scholarships.map((s) => s.id));
-    setComparisonIds((prev) => {
-      const pruned = prev.filter((id) => validIds.has(id));
-      if (pruned.length !== prev.length) {
-        saveStoredComparisonIds(pruned);
-        return pruned;
-      }
-      return prev;
-    });
-  }, [scholarships, isLoading, isError]);
 
   useEffect(() => {
     const q = searchParams.get("q");
@@ -97,13 +81,21 @@ export const ScholarshipsPage: React.FC = () => {
       updated = [...comparisonIds, id];
     }
     setComparisonIds(updated);
-    saveStoredComparisonIds(updated);
   };
+
+  const coverageByScholarshipId = useMemo(
+    () =>
+      new Map(
+        scholarships.map((sch) => [sch.id, parseScholarshipCoverage(sch.coverage_details)])
+      ),
+    [scholarships]
+  );
 
   const filtered = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
     return scholarships.filter((sch) => {
-      const coverage = parseScholarshipCoverage(sch.coverage_details);
+      const coverage =
+        coverageByScholarshipId.get(sch.id) ?? parseScholarshipCoverage(sch.coverage_details);
       const matchesSearch =
         query.length === 0 ||
         sch.title.toLowerCase().includes(query) ||
@@ -123,7 +115,7 @@ export const ScholarshipsPage: React.FC = () => {
 
       return matchesSearch && matchesLevel && matchesFreshness;
     });
-  }, [scholarships, searchQuery, studyLevelFilter, freshnessFilter]);
+  }, [scholarships, coverageByScholarshipId, searchQuery, studyLevelFilter, freshnessFilter]);
 
   return (
     <div className="page-scholarships">
@@ -228,7 +220,9 @@ export const ScholarshipsPage: React.FC = () => {
         /* Scholarship Cards Grid */
         <div className="scholarships-grid">
           {filtered.map((sch) => {
-            const coverage = parseScholarshipCoverage(sch.coverage_details);
+            const coverage =
+              coverageByScholarshipId.get(sch.id) ??
+              parseScholarshipCoverage(sch.coverage_details);
             const isComparing = comparisonIds.includes(sch.id);
             const overallResult = eligibilityByScholarshipId.get(sch.id);
             const freshness =

@@ -15,6 +15,7 @@ import {
   ShieldAlert,
   Sparkles,
 } from "lucide-react";
+import { ApiError } from "../api/client";
 import { parseProfileApiError } from "../api/profiles";
 import { ProposalCard } from "../components/ProposalCard";
 import { ReadinessBar } from "../components/ReadinessBar";
@@ -72,13 +73,21 @@ export const ScholarshipDetailPage: React.FC = () => {
 
   // Persisted student profile and published scholarship from live API
   const { data: savedProfile } = useMyProfile(isAuthenticated);
-  const { data: publishedScholarships = [], isLoading: isListLoading } =
-    usePublishedScholarships();
+  const {
+    data: publishedScholarships = [],
+    isLoading: isListLoading,
+    isError: isListError,
+    error: listError,
+    refetch: refetchList,
+  } = usePublishedScholarships();
   const listMatch = publishedScholarships.find((item) => item.id === id);
-  const { data: fetchedScholarship, isLoading: isDetailLoading } = usePublishedScholarship(
-    id,
-    Boolean(id) && !listMatch
-  );
+  const {
+    data: fetchedScholarship,
+    isLoading: isDetailLoading,
+    isError: isDetailError,
+    error: detailError,
+    refetch: refetchDetail,
+  } = usePublishedScholarship(id, Boolean(id) && !listMatch);
   const scholarship = listMatch ?? fetchedScholarship;
   const publishedScholarship = scholarship;
   const createProposalMutation = useCreateProfileChangeProposal();
@@ -105,6 +114,23 @@ export const ScholarshipDetailPage: React.FC = () => {
   const { data: applications = [] } = useApplications(isAuthenticated);
   const createApplicationMutation = useCreateApplication();
   const updateApplicationMutation = useUpdateApplication();
+
+  // Existing active application check (Rule: Withdrawn applications can be re-tracked)
+  const resolvedScholarshipId = scholarship?.id ?? id;
+  const existingApp = applications.find(
+    (a) => a.scholarship_id === resolvedScholarshipId && a.stage !== ApplicationStage.WITHDRAWN
+  );
+
+  const {
+    data: checklistData,
+    isLoading: isChecklistLoading,
+    isError: isChecklistError,
+    error: checklistLoadError,
+  } = useApplicationChecklist(existingApp?.id, isAuthenticated && Boolean(existingApp?.id));
+
+  const updateChecklistMutation = useUpdateChecklistItem(existingApp?.id ?? "");
+  const createChecklistMutation = useCreateChecklistItem(existingApp?.id ?? "");
+  const syncChecklistMutation = useSyncChecklistRequirements(existingApp?.id ?? "");
 
   // Live deterministic eligibility from backend when an approved scholarship version exists
   const {
@@ -137,6 +163,38 @@ export const ScholarshipDetailPage: React.FC = () => {
     );
   }
 
+  const isConfirmedNotFound =
+    detailError instanceof ApiError && detailError.status === 404;
+  const hasLoadError =
+    !scholarship &&
+    ((isDetailError && !isConfirmedNotFound) || (isListError && !isDetailError));
+
+  if (hasLoadError) {
+    const loadErrorMessage = parseProfileApiError(detailError ?? listError).message;
+    return (
+      <div className="not-found-container" role="alert">
+        <h3>Unable to Load Scholarship</h3>
+        <p>{loadErrorMessage}</p>
+        <div style={{ display: "flex", gap: "0.75rem", justifyContent: "center" }}>
+          <Button
+            type="button"
+            onClick={() => {
+              void refetchList();
+              void refetchDetail();
+            }}
+          >
+            <RotateCcw size={16} style={{ marginRight: 6 }} /> Retry
+          </Button>
+          <Link to="/scholarships">
+            <Button variant="outline">
+              <ArrowLeft size={16} style={{ marginRight: 6 }} /> Back to Scholarships
+            </Button>
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
   if (!scholarship) {
     return (
       <div className="not-found-container">
@@ -160,22 +218,6 @@ export const ScholarshipDetailPage: React.FC = () => {
     (item) => item.scholarship_id === scholarship.id
   );
   const whatIfOverall = whatIfImpact?.after.overall_result ?? whatIfUnchanged?.overall_result;
-
-  // Existing active application check (Rule: Withdrawn applications can be re-tracked)
-  const existingApp = applications.find(
-    (a) => a.scholarship_id === scholarship.id && a.stage !== ApplicationStage.WITHDRAWN
-  );
-
-  const {
-    data: checklistData,
-    isLoading: isChecklistLoading,
-    isError: isChecklistError,
-    error: checklistLoadError,
-  } = useApplicationChecklist(existingApp?.id, isAuthenticated && Boolean(existingApp?.id));
-
-  const updateChecklistMutation = useUpdateChecklistItem(existingApp?.id ?? "");
-  const createChecklistMutation = useCreateChecklistItem(existingApp?.id ?? "");
-  const syncChecklistMutation = useSyncChecklistRequirements(existingApp?.id ?? "");
 
   const handleToggleChecklist = async (item: DocumentChecklistItemRead) => {
     if (!existingApp) return;

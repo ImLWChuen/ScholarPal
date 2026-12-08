@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   ExternalLink,
@@ -11,13 +11,10 @@ import { Badge, Button, Card } from "../components/ui";
 import { useApplications } from "../features/applications/hooks";
 import { useAuth } from "../features/auth/AuthContext";
 import { usePublishedScholarships } from "../features/profile/hooks";
-import {
-  MAX_COMPARISON_SCHOLARSHIPS,
-  getStoredComparisonIds,
-  saveStoredComparisonIds,
-} from "../utils/comparisonStorage";
+import { useComparisonQueue } from "../features/profile/useComparisonQueue";
 import { ApplicationStage } from "../types";
 import type { DocumentReadinessRead } from "../types/api";
+import { MAX_COMPARISON_SCHOLARSHIPS } from "../utils/comparisonStorage";
 import {
   formatFieldsOfStudy,
   formatStudyLevels,
@@ -54,7 +51,17 @@ export const ComparisonPage: React.FC = () => {
     isError: isErrorScholarships,
   } = usePublishedScholarships();
 
-  const [comparisonIds, setComparisonIds] = useState<string[]>(getStoredComparisonIds());
+  const { comparisonIds, setComparisonIds, extraScholarshipsById } = useComparisonQueue(
+    allScholarships,
+    isLoadingScholarships,
+    isErrorScholarships
+  );
+
+  const selectableScholarships = useMemo(() => {
+    const seen = new Set(allScholarships.map((s) => s.id));
+    const extras = Object.values(extraScholarshipsById).filter((s) => !seen.has(s.id));
+    return extras.length > 0 ? [...allScholarships, ...extras] : allScholarships;
+  }, [allScholarships, extraScholarshipsById]);
 
   // Personal Custom Award Offer state
   const [includePersonalOffer, setIncludePersonalOffer] = useState<boolean>(false);
@@ -66,23 +73,6 @@ export const ComparisonPage: React.FC = () => {
   const [personalBondNotes] = useState<string>(
     "No bond obligation. Must assist faculty 4 hours/week."
   );
-
-  useEffect(() => {
-    setComparisonIds(getStoredComparisonIds());
-  }, []);
-
-  useEffect(() => {
-    if (isLoadingScholarships || isErrorScholarships) return;
-    const validIds = new Set(allScholarships.map((s) => s.id));
-    setComparisonIds((prev) => {
-      const pruned = prev.filter((id) => validIds.has(id));
-      if (pruned.length !== prev.length) {
-        saveStoredComparisonIds(pruned);
-        return pruned;
-      }
-      return prev;
-    });
-  }, [allScholarships, isLoadingScholarships, isErrorScholarships]);
 
   const handleTogglePersonalOffer = (checked: boolean) => {
     if (checked && comparisonIds.length >= MAX_COMPARISON_SCHOLARSHIPS) {
@@ -97,7 +87,6 @@ export const ComparisonPage: React.FC = () => {
   const handleRemoveScholarship = (id: string) => {
     const updated = comparisonIds.filter((item) => item !== id);
     setComparisonIds(updated);
-    saveStoredComparisonIds(updated);
   };
 
   const handleAddScholarship = (id: string) => {
@@ -115,7 +104,6 @@ export const ComparisonPage: React.FC = () => {
     if (!comparisonIds.includes(id)) {
       const updated = [...comparisonIds, id];
       setComparisonIds(updated);
-      saveStoredComparisonIds(updated);
     }
   };
 
@@ -123,7 +111,7 @@ export const ComparisonPage: React.FC = () => {
 
   const effectiveScholarshipIds = comparisonIds.slice(0, includePersonalOffer ? 2 : 3);
   effectiveScholarshipIds.forEach((schId) => {
-    const sch = allScholarships.find((s) => s.id === schId);
+    const sch = allScholarships.find((s) => s.id === schId) ?? extraScholarshipsById[schId];
     if (sch) {
       const app = applications.find(
         (a) => a.scholarship_id === sch.id && a.stage !== ApplicationStage.WITHDRAWN
@@ -206,10 +194,10 @@ export const ComparisonPage: React.FC = () => {
         <div className="selectors-list">
           {isLoadingScholarships ? (
             <span className="text-muted text-sm">Loading published scholarships…</span>
-          ) : allScholarships.length === 0 ? (
+          ) : selectableScholarships.length === 0 ? (
             <span className="text-muted text-sm">No published scholarships available yet.</span>
           ) : (
-            allScholarships.map((sch) => {
+            selectableScholarships.map((sch) => {
               const isSelected = comparisonIds.includes(sch.id);
               return (
                 <button

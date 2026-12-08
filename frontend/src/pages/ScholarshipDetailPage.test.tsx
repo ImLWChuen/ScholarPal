@@ -2,7 +2,28 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { ApiError } from "../api/client";
+import { parseScholarshipCoverage } from "../utils/scholarshipCoverage";
 import { ScholarshipDetailPage } from "./ScholarshipDetailPage";
+
+const sampleScholarship = {
+  id: "sch-khazanah-global-2026",
+  title: "Yayasan Khazanah Global Scholarship Programme 2026",
+  provider: "Yayasan Khazanah",
+  official_portal_url: "https://example.test",
+  freshness: "fresh",
+  application_cycle: "2026",
+  description: "Crawled global scholarship overview.",
+  coverage_details: {
+    tuition: "Full tuition",
+    monthly_allowance: 2500,
+    bond_years: 5,
+    summary: "Full tuition and RM 2,500 monthly living allowance",
+    notes: "Serve 5 years with a Khazanah-linked organisation.",
+  },
+  study_levels: ["Undergraduate"],
+  fields_of_study: ["Engineering", "Economics"],
+};
 
 const api = vi.hoisted(() => ({
   cancelProfileChange: vi.fn(),
@@ -10,6 +31,10 @@ const api = vi.hoisted(() => ({
   createProfileChangeProposal: vi.fn(),
   evaluateScholarship: vi.fn(),
   evaluateWhatIf: vi.fn(),
+  refetchList: vi.fn(),
+  refetchDetail: vi.fn(),
+  usePublishedScholarships: vi.fn(),
+  usePublishedScholarship: vi.fn(),
 }));
 
 vi.mock("../features/auth/AuthContext", () => ({
@@ -43,31 +68,11 @@ vi.mock("../features/profile/hooks", () => ({
       field_of_study: "Engineering",
     },
   }),
-  usePublishedScholarships: () => ({
-    data: [
-      {
-        id: "sch-khazanah-global-2026",
-        title: "Yayasan Khazanah Global Scholarship Programme 2026",
-        provider: "Yayasan Khazanah",
-        official_portal_url: "https://example.test",
-        freshness: "fresh",
-        application_cycle: "2026",
-        description: "Crawled global scholarship overview.",
-        coverage_details: {
-          tuition: "Full tuition",
-          monthly_allowance: 2500,
-          bond_years: 5,
-          summary: "Full tuition and RM 2,500 monthly living allowance",
-          notes: "Serve 5 years with a Khazanah-linked organisation.",
-        },
-        study_levels: ["Undergraduate"],
-        fields_of_study: ["Engineering", "Economics"],
-      },
-    ],
-    isLoading: false,
+  usePublishedScholarships: () => api.usePublishedScholarships(),
+  usePublishedScholarship: () => api.usePublishedScholarship(),
+  useScholarshipEligibility: () => ({
+    data: { overall_result: "Meets recorded requirements", evaluations: [] },
   }),
-  usePublishedScholarship: () => ({ data: undefined, isLoading: false }),
-  useScholarshipEligibility: () => ({ data: { overall_result: "Meets recorded requirements", evaluations: [] } }),
   useWhatIfEligibility: () => ({ mutateAsync: api.evaluateWhatIf, isPending: false }),
 }));
 
@@ -101,6 +106,20 @@ const proposal = {
 
 describe("Scholarship detail backend integration", () => {
   beforeEach(() => {
+    api.usePublishedScholarships.mockReturnValue({
+      data: [sampleScholarship],
+      isLoading: false,
+      isError: false,
+      error: null,
+      refetch: api.refetchList,
+    });
+    api.usePublishedScholarship.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isError: false,
+      error: null,
+      refetch: api.refetchDetail,
+    });
     api.evaluateWhatIf.mockResolvedValue({
       scope: "named",
       items: [],
@@ -172,5 +191,109 @@ describe("Scholarship detail backend integration", () => {
     expect(screen.getByText("RM 2,500 / month")).toBeTruthy();
     expect(screen.getByText("5 years obligation")).toBeTruthy();
     expect(screen.getByText("Serve 5 years with a Khazanah-linked organisation.")).toBeTruthy();
+  });
+
+  it("transitions cleanly from cold loading to loaded scholarship without hook-order errors", async () => {
+    api.usePublishedScholarships.mockReturnValue({
+      data: [],
+      isLoading: true,
+      isError: false,
+      error: null,
+      refetch: api.refetchList,
+    });
+    api.usePublishedScholarship.mockReturnValue({
+      data: undefined,
+      isLoading: true,
+      isError: false,
+      error: null,
+      refetch: api.refetchDetail,
+    });
+
+    const { rerender } = renderDetailPage();
+    expect(screen.getByText("Loading Scholarship…")).toBeTruthy();
+
+    api.usePublishedScholarships.mockReturnValue({
+      data: [],
+      isLoading: false,
+      isError: false,
+      error: null,
+      refetch: api.refetchList,
+    });
+    api.usePublishedScholarship.mockReturnValue({
+      data: sampleScholarship,
+      isLoading: false,
+      isError: false,
+      error: null,
+      refetch: api.refetchDetail,
+    });
+
+    rerender(
+      <MemoryRouter initialEntries={["/scholarships/sch-khazanah-global-2026"]}>
+        <Routes>
+          <Route path="/scholarships/:id" element={<ScholarshipDetailPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    expect(
+      await screen.findByText("Yayasan Khazanah Global Scholarship Programme 2026"),
+    ).toBeTruthy();
+  });
+
+  it("shows a retry state for server errors and reserves Not Found for 404", async () => {
+    const user = userEvent.setup();
+    api.usePublishedScholarships.mockReturnValue({
+      data: [],
+      isLoading: false,
+      isError: true,
+      error: new ApiError(503, "Service Unavailable"),
+      refetch: api.refetchList,
+    });
+    api.usePublishedScholarship.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      error: new ApiError(503, "Service Unavailable"),
+      refetch: api.refetchDetail,
+    });
+
+    const { rerender } = renderDetailPage();
+    expect(screen.getByText("Unable to Load Scholarship")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: /Retry/ }));
+    expect(api.refetchList).toHaveBeenCalledTimes(1);
+    expect(api.refetchDetail).toHaveBeenCalledTimes(1);
+
+    api.usePublishedScholarships.mockReturnValue({
+      data: [],
+      isLoading: false,
+      isError: false,
+      error: null,
+      refetch: api.refetchList,
+    });
+    api.usePublishedScholarship.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      error: new ApiError(404, "Scholarship not found"),
+      refetch: api.refetchDetail,
+    });
+
+    rerender(
+      <MemoryRouter initialEntries={["/scholarships/sch-khazanah-global-2026"]}>
+        <Routes>
+          <Route path="/scholarships/:id" element={<ScholarshipDetailPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    expect(screen.getByText("Scholarship Not Found")).toBeTruthy();
+  });
+
+  it("classifies positive and negated tuition text conservatively", () => {
+    expect(parseScholarshipCoverage({ tuition: "Full tuition" }).tuitionIsFull).toBe(true);
+    expect(parseScholarshipCoverage({ tuition: "100% Fully Covered" }).tuitionIsFull).toBe(true);
+    expect(parseScholarshipCoverage({ tuition: "Not fully covered" }).tuitionIsFull).toBe(false);
+    expect(parseScholarshipCoverage({ tuition: "Not 100% covered" }).tuitionIsFull).toBe(false);
+    expect(parseScholarshipCoverage({ tuition: "Partial tuition" }).tuitionIsFull).toBe(false);
+    expect(parseScholarshipCoverage({ tuition: "Up to RM 10,000" }).tuitionIsFull).toBeNull();
   });
 });

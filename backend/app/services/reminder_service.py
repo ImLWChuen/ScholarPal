@@ -24,7 +24,11 @@ from app.domain.applications_interviews.models import (
 from app.domain.audit_notifications.models import Notification, Reminder
 from app.domain.scholarship_discovery.models import Scholarship
 from app.repositories.base import with_row_lock
-from app.services.scholarship_catalogue import load_latest_approved_versions
+from app.services.scholarship_catalogue import (
+    load_latest_approved_versions,
+    resolve_effective_deadline,
+    resolve_effective_title,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -112,11 +116,7 @@ async def generate_deadline_reminders(
 
     for app_obj, scholarship in rows:
         approved_ver = approved_by_scholarship.get(scholarship.id)
-        raw_deadline = (
-            approved_ver.deadline
-            if approved_ver is not None and approved_ver.deadline is not None
-            else scholarship.deadline
-        )
+        raw_deadline = resolve_effective_deadline(scholarship, approved_ver)
         if raw_deadline is None:
             continue
 
@@ -124,7 +124,7 @@ async def generate_deadline_reminders(
         if deadline_utc < now_utc:
             continue
 
-        title = approved_ver.title if approved_ver is not None else scholarship.title
+        title = resolve_effective_title(scholarship, approved_ver) or scholarship.title
         for days_before in intervals_days:
             if days_before < 0:
                 continue

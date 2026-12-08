@@ -22,7 +22,7 @@ from app.domain.scholarship_discovery.schemas import ScholarshipRead
 from app.domain.shared_enums import VersionStatus
 
 _DISCOVERY_REQUIREMENT_TYPES = ("study_level", "field_of_study", "stem_field")
-_CYCLE_YEAR_RE = re.compile(r"\b(20\d{2})\b")
+_CYCLE_YEAR_RE = re.compile(r"(?<!\d)(20\d{2})(?!\d)")
 
 
 def _cycle_year_sort_key(application_cycle: str | None) -> int:
@@ -70,6 +70,33 @@ async def load_latest_approved_versions(
         if existing is None or _approved_version_rank(version) > _approved_version_rank(existing):
             latest_by_sch[version.scholarship_id] = version
     return latest_by_sch
+
+
+async def get_latest_approved_version(
+    db: AsyncSession, scholarship_id: str
+) -> ScholarshipVersion | None:
+    """Return latest approved version for a single scholarship ID, or None."""
+    return (await load_latest_approved_versions(db, [scholarship_id])).get(scholarship_id)
+
+
+def resolve_effective_deadline(
+    scholarship: Scholarship | None,
+    approved_version: ScholarshipVersion | None,
+) -> datetime | None:
+    """Use selected approved version's deadline (even None); fall back only when unversioned."""
+    if approved_version is not None:
+        return approved_version.deadline
+    return scholarship.deadline if scholarship is not None else None
+
+
+def resolve_effective_title(
+    scholarship: Scholarship | None,
+    approved_version: ScholarshipVersion | None,
+) -> str | None:
+    """Use the selected approved version's non-empty title, else the parent scholarship title."""
+    if approved_version is not None and approved_version.title:
+        return approved_version.title
+    return scholarship.title if scholarship is not None else None
 
 
 def _append_unique_strings(target: list[str], value: Any) -> None:
@@ -152,11 +179,11 @@ async def _hydrate_published_scholarships(
             ScholarshipRead(
                 id=sch.id,
                 source_id=sch.source_id,
-                title=ver.title if (ver and ver.title) else sch.title,
+                title=resolve_effective_title(sch, ver) or sch.title,
                 provider=sch.provider,
                 programme_key=sch.programme_key,
                 official_portal_url=sch.official_portal_url,
-                deadline=ver.deadline if (ver and ver.deadline is not None) else sch.deadline,
+                deadline=resolve_effective_deadline(sch, ver),
                 status=sch.status,
                 freshness=sch.freshness,
                 last_verified_at=sch.last_verified_at,

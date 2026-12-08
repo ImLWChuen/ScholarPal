@@ -772,8 +772,12 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
                         rev.reviewed_at = decided_at
 
             if target_status == VersionStatus.APPROVED and scholarship is not None:
-                scholarship.title = version.title
-                scholarship.deadline = version.deadline
+                latest_approved = await retrieval_repository.get_latest_approved_version(
+                    db, scholarship.id
+                )
+                if latest_approved is None or latest_approved.id == version.id:
+                    scholarship.title = version.title
+                    scholarship.deadline = version.deadline
                 retrieval = (
                     await retrieval_repository.get_by_id(db, version.retrieval_id)
                     if version.retrieval_id

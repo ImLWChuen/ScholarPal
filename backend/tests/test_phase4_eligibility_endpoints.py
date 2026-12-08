@@ -227,3 +227,82 @@ async def test_public_catalogue_hydrates_approved_coverage_bond_and_hides_draft_
     assert cross_batch_res.status_code == 200
     cross_evals = {item["scholarship_id"]: item for item in cross_batch_res.json()["items"]}
     assert cross_evals["sch-bnm-kijang-live"]["version_id"] == "ver-bnm-kijang-2027-v1"
+
+
+@pytest.mark.asyncio
+async def test_catalogue_recognizes_prefixed_cycle_and_preserves_null_version_deadline(
+    async_client, async_db
+) -> None:
+    from datetime import UTC, datetime
+
+    from app.domain.scholarship_discovery.models import ScholarshipVersion
+    from app.domain.shared_enums import VersionStatus
+
+    async with async_db() as db:
+        await _seed_sample_database(db)
+        old_deadline = datetime(2026, 8, 31, 23, 59, tzinfo=UTC)
+        sch = Scholarship(
+            id="sch-fy-prefixed-null-deadline",
+            source_id="src-bank-negara-malaysia",
+            title="BNM Prefixed Cycle Scholarship",
+            provider="Bank Negara Malaysia",
+            programme_key="bnm-prefixed-cycle",
+            official_portal_url="https://www.bnm.gov.my/careers/scholarships",
+            deadline=old_deadline,
+            status="open",
+            freshness="fresh",
+            is_demo=False,
+        )
+        ver_2026 = ScholarshipVersion(
+            id="ver-fy-2026-v2",
+            scholarship_id=sch.id,
+            application_cycle="2026",
+            version_number=2,
+            title="BNM 2026 Scholarship",
+            deadline=old_deadline,
+            status=VersionStatus.APPROVED.value,
+        )
+        ver_fy2027 = ScholarshipVersion(
+            id="ver-fy-2027-v1",
+            scholarship_id=sch.id,
+            application_cycle="FY2027",
+            version_number=1,
+            title="BNM FY2027 Scholarship",
+            deadline=None,
+            status=VersionStatus.APPROVED.value,
+        )
+        db.add_all([sch, ver_2026, ver_fy2027])
+        await db.commit()
+
+    res = await async_client.get("/api/v1/scholarships/sch-fy-prefixed-null-deadline")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["approved_version_id"] == "ver-fy-2027-v1"
+    assert body["application_cycle"] == "FY2027"
+    assert body["deadline"] is None
+
+    # Eligibility and Applications endpoints resolve the exact same FY2027 version & None deadline
+    token = create_access_token("student-demo-123", role="student")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    eval_res = await async_client.post(
+        "/api/v1/eligibility/evaluate",
+        json={"scholarship_id": "sch-fy-prefixed-null-deadline"},
+        headers=headers,
+    )
+    assert eval_res.status_code == 200
+    eval_body = eval_res.json()
+    assert eval_body["version_id"] == "ver-fy-2027-v1"
+    assert eval_body["scholarship_title"] == "BNM FY2027 Scholarship"
+    assert eval_body["deadline"] is None
+
+    app_res = await async_client.post(
+        "/api/v1/applications",
+        json={"scholarship_id": "sch-fy-prefixed-null-deadline", "stage": "Saved"},
+        headers=headers,
+    )
+    assert app_res.status_code == 201
+    app_body = app_res.json()
+    assert app_body["application_cycle"] == "FY2027"
+    assert app_body["scholarship_title"] == "BNM FY2027 Scholarship"
+    assert app_body["scholarship_deadline"] is None

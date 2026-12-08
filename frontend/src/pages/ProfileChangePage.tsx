@@ -9,6 +9,7 @@ import {
   getMyProfile,
 } from "../api/profiles";
 import { Button, Card, Input } from "../components/ui";
+import { eligibilityKeys, profileKeys } from "../features/profile/hooks";
 import { useProposalCountdown } from "../features/profile/useProposalCountdown";
 import type { ProfileChangeProposalResponse, SimulationOverrides, StudentProfileCreateRequest } from "../types/api";
 
@@ -97,7 +98,7 @@ function validateAcademicResultsJson(raw: string): Record<string, unknown> | nul
 
 export function ProfileChangePage() {
   const queryClient = useQueryClient();
-  const profile = useQuery({ queryKey: ["profile"], queryFn: getMyProfile, retry: false });
+  const profile = useQuery({ queryKey: profileKeys.me(), queryFn: getMyProfile, retry: false });
   const [draft, setDraft] = useState(emptyDraft);
   const [proposal, setProposal] = useState<ProfileChangeProposalResponse | null>(null);
   const [message, setMessage] = useState("");
@@ -121,12 +122,15 @@ export function ProfileChangePage() {
   }, [profile.data]);
 
   const create = useMutation({ mutationFn: createMyProfile, onSuccess: async () => {
-    setMessage("Profile created."); setError(""); await queryClient.invalidateQueries({ queryKey: ["profile"] });
+    setMessage("Profile created."); setError("");
+    await queryClient.invalidateQueries({ queryKey: profileKeys.all });
+    await queryClient.invalidateQueries({ queryKey: eligibilityKeys.all });
   }});
   const propose = useMutation({ mutationFn: createProfileChangeProposal, onSuccess: (data) => { setProposal(data); setMessage(""); setError(""); } });
   const confirm = useMutation({ mutationFn: confirmProfileChange, onSuccess: async (data) => {
     setProposal(null); setMessage(`${data.tasks_created} preparation task${data.tasks_created === 1 ? "" : "s"} created.`);
-    await queryClient.invalidateQueries({ queryKey: ["profile"] }); await queryClient.invalidateQueries({ queryKey: ["saved-eligibility"] });
+    await queryClient.invalidateQueries({ queryKey: profileKeys.all });
+    await queryClient.invalidateQueries({ queryKey: eligibilityKeys.all });
   }});
   const cancel = useMutation({ mutationFn: cancelProfileChange, onSuccess: () => setProposal(null) });
   const loading = create.isPending || propose.isPending || confirm.isPending || cancel.isPending;
