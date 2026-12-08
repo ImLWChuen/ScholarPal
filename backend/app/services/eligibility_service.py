@@ -27,11 +27,10 @@ from app.domain.eligibility_impact.whatif import apply_overrides
 from app.domain.profile_preparation.models import StudentProfile
 from app.domain.scholarship_discovery.models import (
     Scholarship,
-    ScholarshipVersion,
-    VersionStatus,
     published_scholarship_filter,
 )
 from app.domain.shared_enums import OverallEligibility, UnresolvedReason
+from app.services.scholarship_catalogue import load_latest_approved_versions
 
 EligibilityScope = Literal["saved", "all"]
 WHAT_IF_SCOPE_LIMIT = 100
@@ -84,26 +83,7 @@ async def load_scholarship_contexts(
         (await db.scalars(select(Scholarship).where(Scholarship.id.in_(ids)))).all()
     )
     scholarship_by_id = {row.id: row for row in scholarships}
-    versions = list(
-        (
-            await db.scalars(
-                select(ScholarshipVersion)
-                .where(
-                    ScholarshipVersion.scholarship_id.in_(list(scholarship_by_id)),
-                    ScholarshipVersion.status == VersionStatus.APPROVED.value,
-                )
-                .order_by(
-                    ScholarshipVersion.scholarship_id,
-                    ScholarshipVersion.version_number.desc(),
-                    ScholarshipVersion.created_at.desc(),
-                    ScholarshipVersion.id.desc(),
-                )
-            )
-        ).all()
-    )
-    latest_version: dict[str, ScholarshipVersion] = {}
-    for version in versions:
-        latest_version.setdefault(version.scholarship_id, version)
+    latest_version = await load_latest_approved_versions(db, list(scholarship_by_id))
 
     version_ids = [version.id for version in latest_version.values()]
     requirements_by_version: dict[str, list[RequirementView]] = {id_: [] for id_ in version_ids}

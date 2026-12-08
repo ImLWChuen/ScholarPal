@@ -1,8 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import {
-  AlertTriangle,
-  CheckCircle2,
   ExternalLink,
   Plus,
   Scale,
@@ -12,27 +10,34 @@ import { ReadinessBar } from "../components/ReadinessBar";
 import { Badge, Button, Card } from "../components/ui";
 import { useApplications } from "../features/applications/hooks";
 import { useAuth } from "../features/auth/AuthContext";
+import { usePublishedScholarships } from "../features/profile/hooks";
 import {
+  MAX_COMPARISON_SCHOLARSHIPS,
   getStoredComparisonIds,
-  getStoredScholarships,
-  MockScholarship,
   saveStoredComparisonIds,
-} from "../mock/mockData";
+} from "../utils/comparisonStorage";
 import { ApplicationStage } from "../types";
 import type { DocumentReadinessRead } from "../types/api";
+import {
+  formatFieldsOfStudy,
+  formatStudyLevels,
+  parseScholarshipCoverage,
+} from "../utils/scholarshipCoverage";
 
 export interface ComparisonOption {
   id: string;
   title: string;
   provider: string;
   isPersonalOffer?: boolean;
-  tuitionCovered: boolean;
-  monthlyAllowance: number;
-  totalAnnualSupport: number;
-  estimatedAnnualCost: number;
-  bondYears: number;
-  bondNotes: string;
-  renewalCriteria: string;
+  tuitionLabel: string | null;
+  tuitionIsFull: boolean | null;
+  monthlyAllowanceLabel: string | null;
+  coverageSummary: string | null;
+  bondYears: number | null;
+  bondLabel: string;
+  bondNotes: string | null;
+  studyLevels: string;
+  fieldsOfStudy: string;
   applicationCycle: string;
   officialPortalUrl?: string;
   readiness?: DocumentReadinessRead | null;
@@ -40,36 +45,47 @@ export interface ComparisonOption {
   totalDocs: number;
 }
 
-const ESTIMATED_ANNUAL_TUITION_VALUE = 20000.0;
-
 export const ComparisonPage: React.FC = () => {
   const { isAuthenticated } = useAuth();
   const { data: applications = [] } = useApplications(isAuthenticated);
+  const {
+    data: allScholarships = [],
+    isLoading: isLoadingScholarships,
+    isError: isErrorScholarships,
+  } = usePublishedScholarships();
 
-  const [allScholarships] = useState<MockScholarship[]>(getStoredScholarships());
   const [comparisonIds, setComparisonIds] = useState<string[]>(getStoredComparisonIds());
 
   // Personal Custom Award Offer state
   const [includePersonalOffer, setIncludePersonalOffer] = useState<boolean>(false);
   const [personalOfferTitle] = useState<string>("USM Vice-Chancellor Merit Grant");
   const [personalOfferProvider] = useState<string>("Universiti Sains Malaysia");
-  const [personalTuitionCovered] = useState<boolean>(true);
+  const [personalTuitionLabel] = useState<string>("100% Tuition Covered");
   const [personalAllowance] = useState<number>(1200);
-  const [personalAnnualCost] = useState<number>(35000);
   const [personalBondYears] = useState<number>(0);
   const [personalBondNotes] = useState<string>(
     "No bond obligation. Must assist faculty 4 hours/week."
-  );
-  const [personalRenewal] = useState<string>(
-    "Maintain minimum CGPA 3.67 each semester."
   );
 
   useEffect(() => {
     setComparisonIds(getStoredComparisonIds());
   }, []);
 
+  useEffect(() => {
+    if (isLoadingScholarships || isErrorScholarships) return;
+    const validIds = new Set(allScholarships.map((s) => s.id));
+    setComparisonIds((prev) => {
+      const pruned = prev.filter((id) => validIds.has(id));
+      if (pruned.length !== prev.length) {
+        saveStoredComparisonIds(pruned);
+        return pruned;
+      }
+      return prev;
+    });
+  }, [allScholarships, isLoadingScholarships, isErrorScholarships]);
+
   const handleTogglePersonalOffer = (checked: boolean) => {
-    if (checked && comparisonIds.length >= 3) {
+    if (checked && comparisonIds.length >= MAX_COMPARISON_SCHOLARSHIPS) {
       alert(
         "Comparison is limited to a maximum of 3 options. Please remove at least one scholarship first before adding your personal offer."
       );
@@ -85,7 +101,9 @@ export const ComparisonPage: React.FC = () => {
   };
 
   const handleAddScholarship = (id: string) => {
-    const maxScholarships = includePersonalOffer ? 2 : 3;
+    const maxScholarships = includePersonalOffer
+      ? MAX_COMPARISON_SCHOLARSHIPS - 1
+      : MAX_COMPARISON_SCHOLARSHIPS;
     if (comparisonIds.length >= maxScholarships) {
       alert(
         includePersonalOffer
@@ -111,23 +129,23 @@ export const ComparisonPage: React.FC = () => {
         (a) => a.scholarship_id === sch.id && a.stage !== ApplicationStage.WITHDRAWN
       );
       const readiness = app?.readiness ?? null;
-      const annualAllowance = sch.monthly_allowance * 12;
-      const totalAnnualSupport =
-        annualAllowance + (sch.tuition_covered ? ESTIMATED_ANNUAL_TUITION_VALUE : 0);
+      const coverage = parseScholarshipCoverage(sch.coverage_details);
 
       comparedOptions.push({
         id: sch.id,
         title: sch.title,
         provider: sch.provider,
         isPersonalOffer: false,
-        tuitionCovered: sch.tuition_covered,
-        monthlyAllowance: sch.monthly_allowance,
-        totalAnnualSupport,
-        estimatedAnnualCost: sch.estimated_annual_cost,
-        bondYears: sch.bond_duration_years,
-        bondNotes: sch.service_obligation_notes,
-        renewalCriteria: sch.renewal_conditions,
-        applicationCycle: sch.application_cycle,
+        tuitionLabel: coverage.tuitionLabel,
+        tuitionIsFull: coverage.tuitionIsFull,
+        monthlyAllowanceLabel: coverage.monthlyAllowanceLabel,
+        coverageSummary: coverage.coverageSummary ?? sch.description ?? null,
+        bondYears: coverage.bondYears,
+        bondLabel: coverage.bondLabel,
+        bondNotes: coverage.notes,
+        studyLevels: formatStudyLevels(sch),
+        fieldsOfStudy: formatFieldsOfStudy(sch),
+        applicationCycle: sch.application_cycle ?? "Current",
         officialPortalUrl: sch.official_portal_url,
         readiness,
         readyDocs: readiness?.ready_count ?? 0,
@@ -137,22 +155,20 @@ export const ComparisonPage: React.FC = () => {
   });
 
   if (includePersonalOffer && comparedOptions.length < 3) {
-    const annualAllowance = personalAllowance * 12;
-    const totalAnnualSupport =
-      annualAllowance + (personalTuitionCovered ? ESTIMATED_ANNUAL_TUITION_VALUE : 0);
-
     comparedOptions.push({
       id: "personal-offer-custom",
       title: personalOfferTitle,
       provider: personalOfferProvider,
       isPersonalOffer: true,
-      tuitionCovered: personalTuitionCovered,
-      monthlyAllowance: personalAllowance,
-      totalAnnualSupport,
-      estimatedAnnualCost: personalAnnualCost,
+      tuitionLabel: personalTuitionLabel,
+      tuitionIsFull: true,
+      monthlyAllowanceLabel: `RM ${personalAllowance.toLocaleString()} / month`,
+      coverageSummary: `Tuition + RM ${personalAllowance.toLocaleString()}/month allowance`,
       bondYears: personalBondYears,
+      bondLabel: "Bond-Free",
       bondNotes: personalBondNotes,
-      renewalCriteria: personalRenewal,
+      studyLevels: "Undergraduate",
+      fieldsOfStudy: "All fields",
       applicationCycle: "Direct Faculty Offer",
       readiness: null,
       readyDocs: 3,
@@ -160,17 +176,14 @@ export const ComparisonPage: React.FC = () => {
     });
   }
 
-  const calculateFundingGap = (annualCost: number, annualSupport: number) =>
-    Math.max(0, annualCost - annualSupport);
-
   return (
     <div className="page-comparison">
       <div className="page-header-row">
         <div>
           <h2>Multi-Option Comparison Matrix</h2>
           <p className="page-subtitle">
-            Side-by-side analysis for up to three scholarships or personal award offers. Evaluate
-            funding gaps and service bonds.
+            Side-by-side analysis for up to three published scholarships or personal award offers.
+            Evaluate tuition coverage, living allowances, and service bonds.
           </p>
         </div>
         <div className="page-header-actions">
@@ -191,22 +204,28 @@ export const ComparisonPage: React.FC = () => {
           Add Scholarship to Compare ({comparedOptions.length}/3):
         </span>
         <div className="selectors-list">
-          {allScholarships.map((sch) => {
-            const isSelected = comparisonIds.includes(sch.id);
-            return (
-              <button
-                key={sch.id}
-                type="button"
-                className={`selector-chip ${isSelected ? "selected" : ""}`}
-                onClick={() =>
-                  isSelected ? handleRemoveScholarship(sch.id) : handleAddScholarship(sch.id)
-                }
-              >
-                <span>{sch.title}</span>
-                {isSelected ? <Trash2 size={12} /> : <Plus size={12} />}
-              </button>
-            );
-          })}
+          {isLoadingScholarships ? (
+            <span className="text-muted text-sm">Loading published scholarships…</span>
+          ) : allScholarships.length === 0 ? (
+            <span className="text-muted text-sm">No published scholarships available yet.</span>
+          ) : (
+            allScholarships.map((sch) => {
+              const isSelected = comparisonIds.includes(sch.id);
+              return (
+                <button
+                  key={sch.id}
+                  type="button"
+                  className={`selector-chip ${isSelected ? "selected" : ""}`}
+                  onClick={() =>
+                    isSelected ? handleRemoveScholarship(sch.id) : handleAddScholarship(sch.id)
+                  }
+                >
+                  <span>{sch.title}</span>
+                  {isSelected ? <Trash2 size={12} /> : <Plus size={12} />}
+                </button>
+              );
+            })
+          )}
         </div>
       </div>
 
@@ -258,61 +277,50 @@ export const ComparisonPage: React.FC = () => {
             <tbody>
               <tr>
                 <td className="feature-label">
-                  <strong>Estimated Annual Cost</strong>
-                  <span className="feature-sub">Tuition + estimated living expenses</span>
+                  <strong>Tuition Coverage</strong>
+                  <span className="feature-sub">Published tuition sponsorship terms</span>
                 </td>
                 {comparedOptions.map((opt) => (
                   <td key={opt.id}>
-                    <span className="metric-figure">
-                      RM {opt.estimatedAnnualCost.toLocaleString()} / year
-                    </span>
+                    {opt.tuitionIsFull === true ? (
+                      <Badge variant="success">{opt.tuitionLabel ?? "Full Tuition Covered"}</Badge>
+                    ) : opt.tuitionLabel ? (
+                      <span className="metric-figure">{opt.tuitionLabel}</span>
+                    ) : (
+                      <span className="text-muted">Not specified</span>
+                    )}
                   </td>
                 ))}
               </tr>
 
               <tr>
                 <td className="feature-label">
-                  <strong>Applicable Annual Support</strong>
-                  <span className="feature-sub">Tuition coverage + monthly allowances</span>
+                  <strong>Monthly Living Allowance</strong>
+                  <span className="feature-sub">Stipend / allowance from approved specification</span>
                 </td>
                 {comparedOptions.map((opt) => (
                   <td key={opt.id}>
-                    <span className="metric-figure highlight-green">
-                      RM {opt.totalAnnualSupport.toLocaleString()} / year
-                    </span>
-                    <span className="metric-sub">
-                      (RM {opt.monthlyAllowance.toLocaleString()}/mo allowance +{" "}
-                      {opt.tuitionCovered ? "100% Tuition" : "Partial Tuition"})
-                    </span>
+                    {opt.monthlyAllowanceLabel ? (
+                      <span className="metric-figure highlight-green">
+                        {opt.monthlyAllowanceLabel}
+                      </span>
+                    ) : (
+                      <span className="text-muted">Not specified</span>
+                    )}
                   </td>
                 ))}
               </tr>
 
-              <tr className="row-funding-gap">
+              <tr>
                 <td className="feature-label">
-                  <strong>Estimated Funding Gap</strong>
-                  <span className="feature-sub">
-                    Formula: <code>max(0, Relevant Costs - Funding)</code>
-                  </span>
+                  <strong>Coverage Summary</strong>
+                  <span className="feature-sub">Extracted package highlights &amp; benefits</span>
                 </td>
-                {comparedOptions.map((opt) => {
-                  const gap = calculateFundingGap(opt.estimatedAnnualCost, opt.totalAnnualSupport);
-                  return (
-                    <td key={opt.id}>
-                      {gap === 0 ? (
-                        <Badge variant="success" className="gap-badge">
-                          <CheckCircle2 size={14} style={{ marginRight: 4 }} /> RM 0 Gap (Fully
-                          Funded)
-                        </Badge>
-                      ) : (
-                        <Badge variant="danger" className="gap-badge">
-                          <AlertTriangle size={14} style={{ marginRight: 4 }} /> RM{" "}
-                          {gap.toLocaleString()} / year Shortfall
-                        </Badge>
-                      )}
-                    </td>
-                  );
-                })}
+                {comparedOptions.map((opt) => (
+                  <td key={opt.id}>
+                    <span>{opt.coverageSummary ?? "Not specified"}</span>
+                  </td>
+                ))}
               </tr>
 
               <tr>
@@ -322,17 +330,20 @@ export const ComparisonPage: React.FC = () => {
                 </td>
                 {comparedOptions.map((opt) => (
                   <td key={opt.id}>
-                    {opt.bondYears > 0 ? (
+                    {opt.bondYears !== null && opt.bondYears > 0 ? (
                       <div>
-                        <strong style={{ color: "var(--warning)" }}>
-                          {opt.bondYears} Years Service Bond
-                        </strong>
-                        <p className="cell-note">{opt.bondNotes}</p>
+                        <strong style={{ color: "var(--warning)" }}>{opt.bondLabel}</strong>
+                        {opt.bondNotes && <p className="cell-note">{opt.bondNotes}</p>}
+                      </div>
+                    ) : opt.bondYears === 0 ? (
+                      <div>
+                        <Badge variant="success">Bond-Free (0 Years)</Badge>
+                        {opt.bondNotes && <p className="cell-note">{opt.bondNotes}</p>}
                       </div>
                     ) : (
                       <div>
-                        <Badge variant="success">Bond-Free (0 Years)</Badge>
-                        <p className="cell-note">{opt.bondNotes}</p>
+                        <span className="text-muted">Not specified</span>
+                        {opt.bondNotes && <p className="cell-note">{opt.bondNotes}</p>}
                       </div>
                     )}
                   </td>
@@ -341,12 +352,13 @@ export const ComparisonPage: React.FC = () => {
 
               <tr>
                 <td className="feature-label">
-                  <strong>Renewal Conditions</strong>
-                  <span className="feature-sub">Minimum semester academic threshold</span>
+                  <strong>Study Level &amp; Fields</strong>
+                  <span className="feature-sub">Published eligibility scope</span>
                 </td>
                 {comparedOptions.map((opt) => (
                   <td key={opt.id}>
-                    <span>{opt.renewalCriteria}</span>
+                    <div>{opt.studyLevels}</div>
+                    <p className="cell-note">{opt.fieldsOfStudy}</p>
                   </td>
                 ))}
               </tr>

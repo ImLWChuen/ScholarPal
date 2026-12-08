@@ -16,6 +16,7 @@ import {
   getMyProfile,
 } from "../api/profiles";
 import { Badge, Button, Card, Input } from "../components/ui";
+import { eligibilityKeys, profileKeys } from "../features/profile/hooks";
 import { useProposalCountdown } from "../features/profile/useProposalCountdown";
 import {
   EligibilityEvaluationBatch,
@@ -128,16 +129,16 @@ export function EligibilityPage() {
   const [studyLevel, setStudyLevel] = useState("");
   const [proposal, setProposal] = useState<ProfileChangeProposalResponse | null>(null);
   const [confirmationMessage, setConfirmationMessage] = useState("");
-  const scholarships = useQuery({ queryKey: ["published-scholarships"], queryFn: listPublishedScholarships });
-  const profile = useQuery({ queryKey: ["profile"], queryFn: getMyProfile, retry: false });
-  const saved = useQuery({ queryKey: ["saved-eligibility"], queryFn: getSavedEligibility, enabled: profile.isSuccess });
+  const scholarships = useQuery({ queryKey: eligibilityKeys.publishedList(), queryFn: listPublishedScholarships });
+  const profile = useQuery({ queryKey: profileKeys.me(), queryFn: getMyProfile, retry: false });
+  const saved = useQuery({ queryKey: eligibilityKeys.savedBatch(), queryFn: getSavedEligibility, enabled: profile.isSuccess });
   const evaluation = useMutation({ mutationFn: evaluateScholarship });
   const whatIf = useMutation({ mutationFn: evaluateWhatIf });
   const makeProposal = useMutation({ mutationFn: createProfileChangeProposal, onSuccess: (value) => setProposal(value) });
   const confirm = useMutation({ mutationFn: confirmProfileChange, onSuccess: async (value) => {
     setProposal(null); setConfirmationMessage(`${value.tasks_created} preparation task${value.tasks_created === 1 ? "" : "s"} created.`);
-    await client.invalidateQueries({ queryKey: ["profile"] });
-    await client.invalidateQueries({ queryKey: ["saved-eligibility"] });
+    await client.invalidateQueries({ queryKey: profileKeys.all });
+    await client.invalidateQueries({ queryKey: eligibilityKeys.all });
   }});
   const cancel = useMutation({ mutationFn: cancelProfileChange, onSuccess: () => setProposal(null) });
   const selected = useMemo(() => (scholarships.data ?? []).find((item: ScholarshipRead) => item.id === scholarshipId), [scholarships.data, scholarshipId]);

@@ -307,6 +307,26 @@ describe("Frontend Component Suite (ReadinessBar, ProposalCard, DashboardPage, N
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity } },
     });
+    queryClient.setQueryData(["eligibility", "published-scholarships"], [
+      {
+        id: "sch-khazanah-global-2026",
+        title: "Yayasan Khazanah Global Scholarship Programme 2026",
+        provider: "Yayasan Khazanah",
+        official_portal_url: "https://www.yayasankhazanah.com.my/scholarships/global",
+        freshness: "fresh",
+        status: "open",
+        application_cycle: "2026",
+        coverage_details: {
+          tuition: "Full",
+          monthly_allowance: 2500,
+          bond_years: 5,
+        },
+        study_levels: ["Undergraduate"],
+        fields_of_study: ["Engineering"],
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
     queryClient.setQueryData(
       ["applications", "list"],
       [
@@ -409,6 +429,26 @@ describe("Frontend Component Suite (ReadinessBar, ProposalCard, DashboardPage, N
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity } },
     });
+    queryClient.setQueryData(["eligibility", "published-scholarships"], [
+      {
+        id: "sch-khazanah-global-2026",
+        title: "Yayasan Khazanah Global Scholarship Programme 2026",
+        provider: "Yayasan Khazanah",
+        official_portal_url: "https://www.yayasankhazanah.com.my/scholarships/global",
+        freshness: "fresh",
+        status: "open",
+        application_cycle: "2026",
+        coverage_details: {
+          tuition: "Full",
+          monthly_allowance: 2500,
+          bond_years: 5,
+        },
+        study_levels: ["Undergraduate"],
+        fields_of_study: ["Engineering"],
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
 
     const html = renderToStaticMarkup(
       React.createElement(

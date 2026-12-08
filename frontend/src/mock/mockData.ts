@@ -729,14 +729,10 @@ export function saveStoredAdminReviews(reviews: MockAdminReviewItem[]): void {
   localStorage.setItem(accountStorage(STORAGE_KEYS.ADMIN_REVIEWS), JSON.stringify(reviews));
 }
 
-export function getStoredComparisonIds(): string[] {
-  const data = localStorage.getItem(accountStorage(STORAGE_KEYS.COMPARISON_IDS));
-  return data ? JSON.parse(data) : ["sch-khazanah-global-2026", "sch-petronas-pesp-2026"];
-}
-
-export function saveStoredComparisonIds(ids: string[]): void {
-  localStorage.setItem(accountStorage(STORAGE_KEYS.COMPARISON_IDS), JSON.stringify(ids.slice(0, 3)));
-}
+export {
+  getStoredComparisonIds,
+  saveStoredComparisonIds,
+} from "../utils/comparisonStorage";
 
 // ---------------------------------------------------------------------------
 // DETERMINISTIC ELIGIBILITY EVALUATOR (RULE 2)

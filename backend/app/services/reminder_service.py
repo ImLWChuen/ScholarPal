@@ -22,12 +22,9 @@ from app.domain.applications_interviews.models import (
     Interview,
 )
 from app.domain.audit_notifications.models import Notification, Reminder
-from app.domain.scholarship_discovery.models import (
-    Scholarship,
-    ScholarshipVersion,
-    VersionStatus,
-)
+from app.domain.scholarship_discovery.models import Scholarship
 from app.repositories.base import with_row_lock
+from app.services.scholarship_catalogue import load_latest_approved_versions
 
 logger = logging.getLogger(__name__)
 
@@ -109,21 +106,12 @@ async def generate_deadline_reminders(
         .where(Application.stage.notin_(TERMINAL_OR_SUBMITTED_STAGES))
     )
     rows = (await db.execute(stmt)).all()
+    approved_by_scholarship = await load_latest_approved_versions(
+        db, [scholarship.id for _, scholarship in rows]
+    )
 
     for app_obj, scholarship in rows:
-        ver_stmt = (
-            select(ScholarshipVersion)
-            .where(
-                ScholarshipVersion.scholarship_id == scholarship.id,
-                ScholarshipVersion.status == VersionStatus.APPROVED.value,
-            )
-            .order_by(
-                ScholarshipVersion.version_number.desc(),
-                ScholarshipVersion.created_at.desc(),
-            )
-            .limit(1)
-        )
-        approved_ver = (await db.execute(ver_stmt)).scalar_one_or_none()
+        approved_ver = approved_by_scholarship.get(scholarship.id)
         raw_deadline = (
             approved_ver.deadline
             if approved_ver is not None and approved_ver.deadline is not None

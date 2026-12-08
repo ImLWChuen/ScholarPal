@@ -20,13 +20,11 @@ import {
   Video,
   X,
 } from "lucide-react";
+import { useApplications } from "../features/applications/hooks";
+import { useInterviews } from "../features/applications/interviewHooks";
 import { useAuth } from "../features/auth/AuthContext";
 import { useNotifications } from "../features/notifications/hooks";
-import {
-  getStoredApplications,
-  getStoredInterviews,
-  getStoredScholarships,
-} from "../mock/mockData";
+import { usePublishedScholarships } from "../features/profile/hooks";
 import {
   loadSupplementaryProfile,
   subscribeProfileMediaChanges,
@@ -303,6 +301,10 @@ export const Navbar: React.FC = () => {
   const wasDrawerOpenRef = useRef(false);
 
   const isAdmin = user?.role === "administrator";
+  const studentEnabled = isAuthenticated && !isAdmin;
+  const { data: liveApplications = [] } = useApplications(studentEnabled);
+  const { data: liveInterviews = [] } = useInterviews(studentEnabled);
+  const { data: publishedScholarships = [] } = usePublishedScholarships(studentEnabled);
   const navItems = isAdmin ? ADMIN_NAV_ITEMS : STUDENT_NAV_ITEMS;
   const drawerExtras = loadSupplementaryProfile(user?.id);
   const effectiveName = drawerExtras.displayNameOverride.trim() || user?.full_name || "ScholarPal User";
@@ -376,63 +378,58 @@ export const Navbar: React.FC = () => {
       }
     }
 
-    if (typeof window !== "undefined") {
-      try {
-        const interviews = getStoredInterviews();
-        for (let i = 0; i < interviews.length; i += 1) {
-          for (let j = i + 1; j < interviews.length; j += 1) {
-            const a = interviews[i];
-            const b = interviews[j];
-            const sA = Date.parse(a.scheduled_at);
-            const sB = Date.parse(b.scheduled_at);
-            if (!Number.isNaN(sA) && !Number.isNaN(sB)) {
-              const eA = sA + a.duration_minutes * 60000;
-              const eB = sB + b.duration_minutes * 60000;
-              if (sA < eB && sB < eA) {
-                items.push({
-                  id: `conflict-${a.id}-${b.id}`,
-                  title: "Interview scheduling overlap",
-                  desc: `${a.scholarship_title} overlaps with ${b.scholarship_title}`,
-                  to: "/interviews",
-                });
-              }
-            }
-          }
-        }
-
-        const nowMs = Date.now();
-        for (const sch of getStoredScholarships()) {
-          const ms = Date.parse(sch.deadline);
-          if (!Number.isNaN(ms) && ms >= nowMs && ms - nowMs <= 14 * 86400000) {
+    for (let i = 0; i < liveInterviews.length; i += 1) {
+      for (let j = i + 1; j < liveInterviews.length; j += 1) {
+        const a = liveInterviews[i];
+        const b = liveInterviews[j];
+        const sA = Date.parse(a.scheduled_at);
+        const sB = Date.parse(b.scheduled_at);
+        if (!Number.isNaN(sA) && !Number.isNaN(sB)) {
+          const eA = sA + (a.duration_minutes ?? 60) * 60000;
+          const eB = sB + (b.duration_minutes ?? 60) * 60000;
+          if (sA < eB && sB < eA) {
             items.push({
-              id: `deadline-${sch.id}`,
-              title: "Approaching deadline",
-              desc: `${sch.title} (${sch.provider})`,
-              to: `/scholarships/${sch.id}`,
+              id: `conflict-${a.id}-${b.id}`,
+              title: "Interview scheduling overlap",
+              desc: `${a.scholarship_title ?? "Interview"} overlaps with ${b.scholarship_title ?? "Interview"}`,
+              to: "/interviews",
             });
           }
         }
+      }
+    }
 
-        for (const app of getStoredApplications()) {
-          const ready = app.checklist.filter((c) => c.is_ready).length;
-          const total = app.checklist.length;
-          if (total > 0 && ready < total) {
-            items.push({
-              id: `app-${app.id}`,
-              title: "Checklist incomplete",
-              desc: `${ready} of ${total} documents ready`,
-              to: "/applications",
-            });
-            break;
-          }
-        }
-      } catch {
-        // Safe fallback in non-browser contexts
+    const nowMs = Date.now();
+    for (const sch of publishedScholarships) {
+      if (!sch.deadline) continue;
+      const ms = Date.parse(sch.deadline);
+      if (!Number.isNaN(ms) && ms >= nowMs && ms - nowMs <= 14 * 86400000) {
+        items.push({
+          id: `deadline-${sch.id}`,
+          title: "Approaching deadline",
+          desc: `${sch.title} (${sch.provider})`,
+          to: `/scholarships/${sch.id}`,
+        });
+      }
+    }
+
+    for (const app of liveApplications) {
+      if (app.stage === "Withdrawn") continue;
+      const ready = app.readiness?.ready_count ?? 0;
+      const total = app.readiness?.total_required ?? 0;
+      if (total > 0 && ready < total) {
+        items.push({
+          id: `app-${app.id}`,
+          title: "Checklist incomplete",
+          desc: `${ready} of ${total} documents ready`,
+          to: "/applications",
+        });
+        break;
       }
     }
 
     return items;
-  }, [isAuthenticated, isAdmin, apiNotifications]);
+  }, [isAuthenticated, isAdmin, apiNotifications, liveInterviews, publishedScholarships, liveApplications]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();

@@ -11,23 +11,39 @@ import {
 import { FreshnessBadge, OverallEligibilityBadge } from "../components/StatusBadges";
 import { Button, Input } from "../components/ui";
 import { useAuth } from "../features/auth/AuthContext";
-import { useMyProfile } from "../features/profile/hooks";
 import {
-  evaluateEligibility,
+  useMyProfile,
+  usePublishedEligibility,
+  usePublishedScholarships,
+} from "../features/profile/hooks";
+import {
+  MAX_COMPARISON_SCHOLARSHIPS,
   getStoredComparisonIds,
-  getStoredScholarships,
-  MockScholarship,
-  MockStudentProfile,
   saveStoredComparisonIds,
-} from "../mock/mockData";
-import { FreshnessStatus, StudyLevel } from "../types";
+} from "../utils/comparisonStorage";
+import { FreshnessStatus, OverallEligibility, StudyLevel } from "../types";
+import {
+  formatFieldsOfStudy,
+  formatScholarshipDate,
+  formatStudyLevels,
+  parseScholarshipCoverage,
+} from "../utils/scholarshipCoverage";
 
 export const ScholarshipsPage: React.FC = () => {
   const [searchParams] = useSearchParams();
-  const { user, isAuthenticated } = useAuth();
+  const { isAuthenticated } = useAuth();
   const { data: savedProfile } = useMyProfile(isAuthenticated);
+  const {
+    data: scholarships = [],
+    isLoading,
+    isError,
+    error,
+    refetch,
+  } = usePublishedScholarships();
+  const { data: publishedEligibility } = usePublishedEligibility(
+    isAuthenticated && Boolean(savedProfile)
+  );
 
-  const [scholarships, setScholarships] = useState<MockScholarship[]>(getStoredScholarships());
   const [comparisonIds, setComparisonIds] = useState<string[]>(getStoredComparisonIds());
 
   // Search & Filter state
@@ -36,9 +52,21 @@ export const ScholarshipsPage: React.FC = () => {
   const [freshnessFilter, setFreshnessFilter] = useState<string>("ALL");
 
   useEffect(() => {
-    setScholarships(getStoredScholarships());
     setComparisonIds(getStoredComparisonIds());
   }, []);
+
+  useEffect(() => {
+    if (isLoading || isError) return;
+    const validIds = new Set(scholarships.map((s) => s.id));
+    setComparisonIds((prev) => {
+      const pruned = prev.filter((id) => validIds.has(id));
+      if (pruned.length !== prev.length) {
+        saveStoredComparisonIds(pruned);
+        return pruned;
+      }
+      return prev;
+    });
+  }, [scholarships, isLoading, isError]);
 
   useEffect(() => {
     const q = searchParams.get("q");
@@ -47,32 +75,23 @@ export const ScholarshipsPage: React.FC = () => {
     }
   }, [searchParams]);
 
-  const evalProfile = useMemo<MockStudentProfile>(
-    () => ({
-      id: savedProfile?.id ?? "guest-profile",
-      user_id: savedProfile?.user_id ?? "guest",
-      full_name: user?.full_name ?? "Guest",
-      email: user?.email ?? "",
-      study_level: savedProfile?.study_level ?? StudyLevel.UNDERGRADUATE,
-      nationality: savedProfile?.nationality ?? savedProfile?.citizenship ?? "",
-      citizenship: savedProfile?.citizenship ?? savedProfile?.nationality ?? "",
-      state_of_origin: savedProfile?.state_of_origin ?? "",
-      field_of_study: savedProfile?.field_of_study ?? "",
-      intended_field: savedProfile?.intended_field ?? "",
-      cgpa: savedProfile?.cgpa != null ? savedProfile.cgpa : Number.NaN,
-      household_income: savedProfile?.household_income ?? null,
-      academic_results: (savedProfile?.academic_results as Record<string, string>) ?? {},
-    }),
-    [savedProfile, user?.full_name, user?.email]
-  );
+  const eligibilityByScholarshipId = useMemo(() => {
+    const map = new Map<string, OverallEligibility>();
+    for (const item of publishedEligibility?.items ?? []) {
+      map.set(item.scholarship_id, item.overall_result);
+    }
+    return map;
+  }, [publishedEligibility]);
 
   const handleToggleCompare = (id: string) => {
     let updated: string[];
     if (comparisonIds.includes(id)) {
       updated = comparisonIds.filter((item) => item !== id);
     } else {
-      if (comparisonIds.length >= 3) {
-        alert("Comparison is limited to a maximum of 3 scholarships at a time.");
+      if (comparisonIds.length >= MAX_COMPARISON_SCHOLARSHIPS) {
+        alert(
+          `Comparison is limited to a maximum of ${MAX_COMPARISON_SCHOLARSHIPS} scholarships at a time.`
+        );
         return;
       }
       updated = [...comparisonIds, id];
@@ -81,17 +100,30 @@ export const ScholarshipsPage: React.FC = () => {
     saveStoredComparisonIds(updated);
   };
 
-  const filtered = scholarships.filter((s) => {
-    const matchesSearch =
-      s.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      s.provider.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      s.field_of_study.toLowerCase().includes(searchQuery.toLowerCase());
+  const filtered = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+    return scholarships.filter((sch) => {
+      const coverage = parseScholarshipCoverage(sch.coverage_details);
+      const matchesSearch =
+        query.length === 0 ||
+        sch.title.toLowerCase().includes(query) ||
+        sch.provider.toLowerCase().includes(query) ||
+        (sch.description ?? "").toLowerCase().includes(query) ||
+        (sch.fields_of_study ?? []).some((field) => field.toLowerCase().includes(query)) ||
+        (coverage.coverageSummary ?? "").toLowerCase().includes(query);
 
-    const matchesLevel = studyLevelFilter === "ALL" || s.study_level === studyLevelFilter;
-    const matchesFreshness = freshnessFilter === "ALL" || s.freshness === freshnessFilter;
+      const matchesLevel =
+        studyLevelFilter === "ALL" ||
+        (sch.study_levels ?? []).some(
+          (level) => level.toLowerCase() === studyLevelFilter.toLowerCase()
+        );
 
-    return matchesSearch && matchesLevel && matchesFreshness;
-  });
+      const freshness = (sch.freshness as FreshnessStatus | undefined) ?? FreshnessStatus.FRESH;
+      const matchesFreshness = freshnessFilter === "ALL" || freshness === freshnessFilter;
+
+      return matchesSearch && matchesLevel && matchesFreshness;
+    });
+  }, [scholarships, searchQuery, studyLevelFilter, freshnessFilter]);
 
   return (
     <div className="page-scholarships">
@@ -99,8 +131,8 @@ export const ScholarshipsPage: React.FC = () => {
         <div>
           <h2>Malaysian Scholarship Directory</h2>
           <p className="page-subtitle">
-            Curated from official portals (Yayasan Khazanah, Yayasan PETRONAS, JPA, BNM) with
-            verified freshness and deterministic criteria.
+            Published scholarships from verified official portals (Yayasan Khazanah, PETRONAS, JPA,
+            Bank Negara Malaysia) with live freshness and deterministic criteria.
           </p>
         </div>
 
@@ -170,93 +202,138 @@ export const ScholarshipsPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Scholarship Cards Grid */}
-      <div className="scholarships-grid">
-        {filtered.map((sch) => {
-          const evalResult = evaluateEligibility(sch, evalProfile);
-          const isComparing = comparisonIds.includes(sch.id);
+      {isLoading ? (
+        <div className="filter-bar-card">
+          <p className="text-muted">Loading published scholarships…</p>
+        </div>
+      ) : isError ? (
+        <div className="filter-bar-card">
+          <p className="text-muted">
+            Unable to load published scholarships
+            {error instanceof Error ? `: ${error.message}` : "."}
+          </p>
+          <Button size="sm" variant="outline" onClick={() => refetch()}>
+            Retry
+          </Button>
+        </div>
+      ) : filtered.length === 0 ? (
+        <div className="filter-bar-card">
+          <p className="text-muted">
+            {scholarships.length === 0
+              ? "No published scholarships are available yet. Approve an extracted scholarship in the Admin Console to publish it here."
+              : "No scholarships match your current search and filter criteria."}
+          </p>
+        </div>
+      ) : (
+        /* Scholarship Cards Grid */
+        <div className="scholarships-grid">
+          {filtered.map((sch) => {
+            const coverage = parseScholarshipCoverage(sch.coverage_details);
+            const isComparing = comparisonIds.includes(sch.id);
+            const overallResult = eligibilityByScholarshipId.get(sch.id);
+            const freshness =
+              (sch.freshness as FreshnessStatus | undefined) ?? FreshnessStatus.FRESH;
 
-          return (
-            <div key={sch.id} className="scholarship-card">
-              <div className="card-top-meta">
-                <div className="meta-left">
-                  <span className="provider-name">{sch.provider}</span>
-                  <span className="cycle-badge">{sch.application_cycle}</span>
+            return (
+              <div key={sch.id} className="scholarship-card">
+                <div className="card-top-meta">
+                  <div className="meta-left">
+                    <span className="provider-name">{sch.provider}</span>
+                    {sch.application_cycle && (
+                      <span className="cycle-badge">{sch.application_cycle}</span>
+                    )}
+                  </div>
+                  <FreshnessBadge status={freshness} />
                 </div>
-                <FreshnessBadge status={sch.freshness} />
-              </div>
 
-              <h3 className="scholarship-title">
-                <Link to={`/scholarships/${sch.id}`}>{sch.title}</Link>
-              </h3>
+                <h3 className="scholarship-title">
+                  <Link to={`/scholarships/${sch.id}`}>{sch.title}</Link>
+                </h3>
 
-              <div className="card-attributes">
-                <div className="attr-row">
-                  <span className="attr-label">Study Level:</span>
-                  <span className="attr-val">{sch.study_level}</span>
+                <div className="card-attributes">
+                  <div className="attr-row">
+                    <span className="attr-label">Study Level:</span>
+                    <span className="attr-val">{formatStudyLevels(sch)}</span>
+                  </div>
+                  <div className="attr-row">
+                    <span className="attr-label">Target Fields:</span>
+                    <span className="attr-val line-clamp-1">{formatFieldsOfStudy(sch)}</span>
+                  </div>
+                  <div className="attr-row">
+                    <span className="attr-label">Financial Value:</span>
+                    <span className="attr-val line-clamp-1">
+                      {coverage.coverageSummary ?? sch.description ?? "Not specified"}
+                    </span>
+                  </div>
+                  <div className="attr-row">
+                    <span className="attr-label">Service Bond:</span>
+                    <span className="attr-val">{coverage.bondLabel}</span>
+                  </div>
                 </div>
-                <div className="attr-row">
-                  <span className="attr-label">Target Fields:</span>
-                  <span className="attr-val line-clamp-1">{sch.field_of_study}</span>
-                </div>
-                <div className="attr-row">
-                  <span className="attr-label">Financial Value:</span>
-                  <span className="attr-val line-clamp-1">{sch.coverage_summary}</span>
-                </div>
-                <div className="attr-row">
-                  <span className="attr-label">Service Bond:</span>
-                  <span className="attr-val">{sch.bond_duration_years} years obligation</span>
-                </div>
-              </div>
 
-              <div className="timestamps-box">
-                <div className="timestamp-row">
-                  <Clock size={12} />
-                  <span>Last Checked: {sch.last_successful_check}</span>
+                <div className="timestamps-box">
+                  <div className="timestamp-row">
+                    <Clock size={12} />
+                    <span>
+                      Last Checked:{" "}
+                      {formatScholarshipDate(sch.last_checked_at ?? sch.last_verified_at)}
+                    </span>
+                  </div>
+                  <div className="timestamp-row">
+                    <Calendar size={12} />
+                    <span>
+                      Last Human Review:{" "}
+                      {formatScholarshipDate(sch.last_reviewed_at ?? sch.last_verified_at)}
+                    </span>
+                  </div>
                 </div>
-                <div className="timestamp-row">
-                  <Calendar size={12} />
-                  <span>Last Human Review: {sch.last_review_at}</span>
+
+                <div className="eligibility-eval-box">
+                  <span className="eval-heading">Rule 2 Match with Your Profile:</span>
+                  {overallResult ? (
+                    <OverallEligibilityBadge status={overallResult} />
+                  ) : !isAuthenticated ? (
+                    <span className="text-muted text-sm">Sign in to evaluate</span>
+                  ) : !savedProfile ? (
+                    <span className="text-muted text-sm">Complete profile to evaluate</span>
+                  ) : (
+                    <span className="text-muted text-sm">Open details to evaluate</span>
+                  )}
                 </div>
-              </div>
 
-              <div className="eligibility-eval-box">
-                <span className="eval-heading">Rule 2 Match with Your Profile:</span>
-                <OverallEligibilityBadge status={evalResult.overall} />
-              </div>
-
-              <div className="card-footer-actions">
-                <button
-                  type="button"
-                  className={`btn-compare ${isComparing ? "selected" : ""}`}
-                  onClick={() => handleToggleCompare(sch.id)}
-                >
-                  <Scale size={14} />
-                  <span>{isComparing ? "Comparing ✓" : "Compare"}</span>
-                </button>
-
-                <div className="footer-right-links">
-                  <a
-                    href={sch.official_portal_url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="portal-link-btn"
-                    title="External Official Submission Portal (Rule 7)"
+                <div className="card-footer-actions">
+                  <button
+                    type="button"
+                    className={`btn-compare ${isComparing ? "selected" : ""}`}
+                    onClick={() => handleToggleCompare(sch.id)}
                   >
-                    Portal <ExternalLink size={12} />
-                  </a>
+                    <Scale size={14} />
+                    <span>{isComparing ? "Comparing ✓" : "Compare"}</span>
+                  </button>
 
-                  <Link to={`/scholarships/${sch.id}`}>
-                    <Button size="sm">
-                      Details &amp; What-If <ArrowRight size={14} style={{ marginLeft: 4 }} />
-                    </Button>
-                  </Link>
+                  <div className="footer-right-links">
+                    <a
+                      href={sch.official_portal_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="portal-link-btn"
+                      title="External Official Submission Portal (Rule 7)"
+                    >
+                      Portal <ExternalLink size={12} />
+                    </a>
+
+                    <Link to={`/scholarships/${sch.id}`}>
+                      <Button size="sm">
+                        Details &amp; What-If <ArrowRight size={14} style={{ marginLeft: 4 }} />
+                      </Button>
+                    </Link>
+                  </div>
                 </div>
               </div>
-            </div>
-          );
-        })}
-      </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 };
