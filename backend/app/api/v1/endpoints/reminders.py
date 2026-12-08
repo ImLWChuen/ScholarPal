@@ -13,13 +13,14 @@ from app.api.deps import get_db, require_student
 from app.domain.audit_notifications.models import Reminder
 from app.domain.audit_notifications.schemas import ReminderCreateRequest, ReminderRead
 from app.domain.profile_preparation.models import User
-from app.domain.scholarship_discovery.models import (
-    Scholarship,
-    ScholarshipVersion,
-    VersionStatus,
-)
+from app.domain.scholarship_discovery.models import Scholarship
 from app.repositories import application_repository, interview_repository
 from app.repositories.reminder_repository import reminder_repository
+from app.services.scholarship_catalogue import (
+    get_latest_approved_version,
+    resolve_effective_deadline,
+    resolve_effective_title,
+)
 
 router = APIRouter()
 
@@ -97,24 +98,8 @@ async def create_reminder(
             )
         reminder_type = "deadline"
         sch = await db.get(Scholarship, app_obj.scholarship_id)
-        ver_stmt = (
-            select(ScholarshipVersion)
-            .where(
-                ScholarshipVersion.scholarship_id == app_obj.scholarship_id,
-                ScholarshipVersion.status == VersionStatus.APPROVED.value,
-            )
-            .order_by(
-                ScholarshipVersion.version_number.desc(),
-                ScholarshipVersion.created_at.desc(),
-            )
-            .limit(1)
-        )
-        approved_ver = (await db.execute(ver_stmt)).scalar_one_or_none()
-        deadline = (
-            approved_ver.deadline
-            if approved_ver is not None and approved_ver.deadline is not None
-            else (sch.deadline if sch else None)
-        )
+        approved_ver = await get_latest_approved_version(db, app_obj.scholarship_id)
+        deadline = resolve_effective_deadline(sch, approved_ver)
         if resolved_remind_at is None:
             if deadline is None:
                 raise HTTPException(
@@ -129,7 +114,7 @@ async def create_reminder(
             resolved_remind_at = deadline_utc - timedelta(days=days)
             reminder_key = f"deadline:{app_obj.id}:{days}d:{deadline_utc.date().isoformat()}"
         if not default_message:
-            title = approved_ver.title if approved_ver else (sch.title if sch else "Scholarship")
+            title = resolve_effective_title(sch, approved_ver) or "Scholarship"
             default_message = f"Application deadline reminder for {title}."
 
     if resolved_remind_at is None:

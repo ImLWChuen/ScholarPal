@@ -486,10 +486,11 @@ class RetrievalRepository(BaseRepository[Retrieval]):
         scholarship_id: str,
     ) -> ScholarshipVersion | None:
         """Return the latest approved version representing student-facing values."""
-        from app.services.scholarship_catalogue import load_latest_approved_versions
+        from app.services.scholarship_catalogue import (
+            get_latest_approved_version as _get_latest_approved_version,
+        )
 
-        latest = await load_latest_approved_versions(db, [scholarship_id])
-        return latest.get(scholarship_id)
+        return await _get_latest_approved_version(db, scholarship_id)
 
     async def get_latest_version(
         self,

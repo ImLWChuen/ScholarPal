@@ -22,6 +22,10 @@ const BOOLEAN_BENEFIT_LABELS: Record<string, string> = {
   insurance: "Medical / travel insurance",
 };
 
+const NEGATIVE_OR_PARTIAL_TUITION_RE =
+  /\b(?:not|no|non|partial|partially|excl\w*|without|unfunded|none|except)\b/i;
+const POSITIVE_FULL_TUITION_RE = /(?:\bfull(?:y)?\b|(?<!\d)100%)/i;
+
 function cleanText(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
@@ -62,11 +66,10 @@ export function parseScholarshipCoverage(
     const tuitionText = cleanText(raw.tuition);
     if (tuitionText) {
       tuitionLabel = tuitionText;
-      const lowered = tuitionText.toLowerCase();
-      if (lowered.includes("full") || lowered.includes("100%")) {
-        tuitionIsFull = true;
-      } else if (lowered.includes("partial") || lowered.includes("none") || lowered.includes("no ")) {
+      if (NEGATIVE_OR_PARTIAL_TUITION_RE.test(tuitionText)) {
         tuitionIsFull = false;
+      } else if (POSITIVE_FULL_TUITION_RE.test(tuitionText)) {
+        tuitionIsFull = true;
       }
     }
   }

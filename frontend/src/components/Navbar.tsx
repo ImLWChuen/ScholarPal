@@ -378,10 +378,14 @@ export const Navbar: React.FC = () => {
       }
     }
 
-    for (let i = 0; i < liveInterviews.length; i += 1) {
-      for (let j = i + 1; j < liveInterviews.length; j += 1) {
-        const a = liveInterviews[i];
-        const b = liveInterviews[j];
+    const activeInterviews = liveInterviews.filter((item) => {
+      const status = (item.status ?? "scheduled").toLowerCase();
+      return status !== "cancelled" && status !== "completed";
+    });
+    for (let i = 0; i < activeInterviews.length; i += 1) {
+      for (let j = i + 1; j < activeInterviews.length; j += 1) {
+        const a = activeInterviews[i];
+        const b = activeInterviews[j];
         const sA = Date.parse(a.scheduled_at);
         const sB = Date.parse(b.scheduled_at);
         if (!Number.isNaN(sA) && !Number.isNaN(sB)) {

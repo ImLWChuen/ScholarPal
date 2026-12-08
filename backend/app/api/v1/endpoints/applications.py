@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -27,9 +28,15 @@ from app.domain.applications_interviews.schemas import (
 )
 from app.domain.extraction_review.models import RequiredDocument
 from app.domain.profile_preparation.models import User
-from app.domain.scholarship_discovery.models import Scholarship, ScholarshipVersion, VersionStatus
+from app.domain.scholarship_discovery.models import Scholarship, ScholarshipVersion
 from app.repositories import application_repository, checklist_repository
 from app.services.readiness import calculate_document_readiness
+from app.services.scholarship_catalogue import (
+    get_latest_approved_version,
+    load_latest_approved_versions,
+    resolve_effective_deadline,
+    resolve_effective_title,
+)
 
 router = APIRouter()
 
@@ -41,26 +48,14 @@ async def _get_latest_approved_required_documents(
     Return (latest_approved_version_id, required_documents) for a scholarship,
     or (None, None) when no approved version exists.
     """
-    version_stmt = (
-        select(ScholarshipVersion.id)
-        .where(
-            ScholarshipVersion.scholarship_id == scholarship_id,
-            ScholarshipVersion.status == VersionStatus.APPROVED.value,
-        )
-        .order_by(
-            ScholarshipVersion.version_number.desc(),
-            ScholarshipVersion.created_at.desc(),
-        )
-        .limit(1)
-    )
-    version_id = (await db.execute(version_stmt)).scalar_one_or_none()
-    if version_id is None:
+    approved_version = await get_latest_approved_version(db, scholarship_id)
+    if approved_version is None:
         return None, None
 
     docs_stmt = select(RequiredDocument).where(
-        RequiredDocument.scholarship_version_id == version_id
+        RequiredDocument.scholarship_version_id == approved_version.id
     )
-    return version_id, list((await db.execute(docs_stmt)).scalars().all())
+    return approved_version.id, list((await db.execute(docs_stmt)).scalars().all())
 
 
 def _mandatory_doc_ids(docs: list[RequiredDocument] | None) -> list[str] | None:
@@ -100,62 +95,72 @@ def _serialize_checklist_item(
     )
 
 
+async def _serialize_applications_batch(
+    db: AsyncSession, apps: Sequence[Application], user_id: str
+) -> list[ApplicationRead]:
+    if not apps:
+        return []
+
+    scholarship_ids = list(dict.fromkeys(app_obj.scholarship_id for app_obj in apps))
+    scholarships = (
+        await db.scalars(select(Scholarship).where(Scholarship.id.in_(scholarship_ids)))
+    ).all()
+    scholarship_by_id = {sch.id: sch for sch in scholarships}
+    approved_by_sch = await load_latest_approved_versions(db, scholarship_ids)
+
+    version_ids = [ver.id for ver in approved_by_sch.values()]
+    docs_by_version: dict[str, list[RequiredDocument]] = {vid: [] for vid in version_ids}
+    if version_ids:
+        doc_rows = (
+            await db.scalars(
+                select(RequiredDocument).where(
+                    RequiredDocument.scholarship_version_id.in_(version_ids)
+                )
+            )
+        ).all()
+        for doc in doc_rows:
+            docs_by_version[doc.scholarship_version_id].append(doc)
+
+    serialized: list[ApplicationRead] = []
+    for app_obj in apps:
+        scholarship = scholarship_by_id.get(app_obj.scholarship_id)
+        approved_version = approved_by_sch.get(app_obj.scholarship_id)
+        docs = docs_by_version.get(approved_version.id) if approved_version is not None else None
+        items = await checklist_repository.list_by_application_scoped(
+            db, application_id=app_obj.id, user_id=user_id
+        )
+        readiness = calculate_document_readiness(_mandatory_doc_ids(docs), items)
+        serialized.append(
+            ApplicationRead(
+                id=app_obj.id,
+                student_id=app_obj.student_id,
+                scholarship_id=app_obj.scholarship_id,
+                stage=ApplicationStage(app_obj.stage),
+                submitted_at=app_obj.submitted_at,
+                submission_reference=app_obj.submission_reference,
+                portal_submission_reference=app_obj.submission_reference,
+                notes=app_obj.notes,
+                created_at=app_obj.created_at,
+                updated_at=app_obj.updated_at,
+                scholarship_title=resolve_effective_title(scholarship, approved_version),
+                scholarship_provider=scholarship.provider if scholarship is not None else None,
+                application_cycle=(
+                    approved_version.application_cycle if approved_version is not None else None
+                ),
+                scholarship_deadline=resolve_effective_deadline(scholarship, approved_version),
+                official_portal_url=(
+                    scholarship.official_portal_url if scholarship is not None else None
+                ),
+                readiness=readiness,
+            )
+        )
+    return serialized
+
+
 async def _serialize_application(
     db: AsyncSession, app_obj: Application, user_id: str
 ) -> ApplicationRead:
-    scholarship = await db.get(Scholarship, app_obj.scholarship_id)
-    version_stmt = (
-        select(ScholarshipVersion)
-        .where(
-            ScholarshipVersion.scholarship_id == app_obj.scholarship_id,
-            ScholarshipVersion.status == VersionStatus.APPROVED.value,
-        )
-        .order_by(
-            ScholarshipVersion.version_number.desc(),
-            ScholarshipVersion.created_at.desc(),
-        )
-        .limit(1)
-    )
-    approved_version = (await db.execute(version_stmt)).scalar_one_or_none()
-    docs: list[RequiredDocument] | None = None
-    if approved_version is not None:
-        docs_stmt = select(RequiredDocument).where(
-            RequiredDocument.scholarship_version_id == approved_version.id
-        )
-        docs = list((await db.execute(docs_stmt)).scalars().all())
-    items = await checklist_repository.list_by_application_scoped(
-        db, application_id=app_obj.id, user_id=user_id
-    )
-    readiness = calculate_document_readiness(_mandatory_doc_ids(docs), items)
-
-    return ApplicationRead(
-        id=app_obj.id,
-        student_id=app_obj.student_id,
-        scholarship_id=app_obj.scholarship_id,
-        stage=ApplicationStage(app_obj.stage),
-        submitted_at=app_obj.submitted_at,
-        submission_reference=app_obj.submission_reference,
-        portal_submission_reference=app_obj.submission_reference,
-        notes=app_obj.notes,
-        created_at=app_obj.created_at,
-        updated_at=app_obj.updated_at,
-        scholarship_title=(
-            approved_version.title
-            if approved_version is not None
-            else (scholarship.title if scholarship is not None else None)
-        ),
-        scholarship_provider=scholarship.provider if scholarship is not None else None,
-        application_cycle=(
-            approved_version.application_cycle if approved_version is not None else None
-        ),
-        scholarship_deadline=(
-            approved_version.deadline
-            if approved_version is not None and approved_version.deadline is not None
-            else (scholarship.deadline if scholarship is not None else None)
-        ),
-        official_portal_url=scholarship.official_portal_url if scholarship is not None else None,
-        readiness=readiness,
-    )
+    return (await _serialize_applications_batch(db, [app_obj], user_id))[0]
 
 
 @router.get("", response_model=list[ApplicationRead])
@@ -169,7 +174,7 @@ async def list_applications(
     apps = await application_repository.list_scoped(
         db, user_id=current_user.id, skip=skip, limit=limit
     )
-    return [await _serialize_application(db, app_obj, current_user.id) for app_obj in apps]
+    return await _serialize_applications_batch(db, apps, current_user.id)
 
 
 @router.post("", response_model=ApplicationRead, status_code=status.HTTP_201_CREATED)

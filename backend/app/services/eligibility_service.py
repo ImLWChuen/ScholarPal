@@ -30,7 +30,11 @@ from app.domain.scholarship_discovery.models import (
     published_scholarship_filter,
 )
 from app.domain.shared_enums import OverallEligibility, UnresolvedReason
-from app.services.scholarship_catalogue import load_latest_approved_versions
+from app.services.scholarship_catalogue import (
+    load_latest_approved_versions,
+    resolve_effective_deadline,
+    resolve_effective_title,
+)
 
 EligibilityScope = Literal["saved", "all"]
 WHAT_IF_SCOPE_LIMIT = 100
@@ -106,13 +110,11 @@ async def load_scholarship_contexts(
         version = latest_version.get(scholarship_id)
         contexts[scholarship_id] = ScholarshipContext(
             scholarship_id=scholarship.id,
-            scholarship_title=version.title if version else scholarship.title,
+            scholarship_title=resolve_effective_title(scholarship, version) or scholarship.title,
             scholarship_status=scholarship.status,
             freshness=scholarship.freshness,
             last_verified_at=scholarship.last_verified_at,
-            deadline=(version.deadline or scholarship.deadline)
-            if version
-            else scholarship.deadline,
+            deadline=resolve_effective_deadline(scholarship, version),
             version_id=version.id if version else None,
             requirements=tuple(requirements_by_version.get(version.id, [])) if version else (),
         )
