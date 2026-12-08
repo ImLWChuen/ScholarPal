@@ -42,38 +42,45 @@ import {
   useConfirmProfileChange,
   useCreateProfileChangeProposal,
   useMyProfile,
+  usePublishedScholarship,
   usePublishedScholarships,
   useScholarshipEligibility,
   useWhatIfEligibility,
 } from "../features/profile/hooks";
-import { getStoredScholarship, MockScholarship } from "../mock/mockData";
-import {
-  ApplicationStage,
-  StudyLevel,
-} from "../types";
+import { ApplicationStage, FreshnessStatus, StudyLevel } from "../types";
 import type {
   DocumentChecklistItemRead,
   EligibilityWhatIfResponse,
   ProfileChangeProposalResponse,
   SimulationOverrides,
 } from "../types/api";
+import {
+  formatFieldsOfStudy,
+  formatScholarshipDate,
+  formatStudyLevels,
+  parseScholarshipCoverage,
+} from "../utils/scholarshipCoverage";
 
 export const ScholarshipDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const { isAuthenticated } = useAuth();
 
-  const [scholarship, setScholarship] = useState<MockScholarship | undefined>(() =>
-    id ? getStoredScholarship(id) : undefined
-  );
   const [activeTab, setActiveTab] = useState<"overview" | "eligibility" | "whatif" | "checklist">(
     "eligibility"
   );
 
-  // Persisted student profile from live API
+  // Persisted student profile and published scholarship from live API
   const { data: savedProfile } = useMyProfile(isAuthenticated);
-  const { data: publishedScholarships = [] } = usePublishedScholarships();
-  const publishedScholarship = publishedScholarships.find((item) => item.id === id);
+  const { data: publishedScholarships = [], isLoading: isListLoading } =
+    usePublishedScholarships();
+  const listMatch = publishedScholarships.find((item) => item.id === id);
+  const { data: fetchedScholarship, isLoading: isDetailLoading } = usePublishedScholarship(
+    id,
+    Boolean(id) && !listMatch
+  );
+  const scholarship = listMatch ?? fetchedScholarship;
+  const publishedScholarship = scholarship;
   const createProposalMutation = useCreateProfileChangeProposal();
   const confirmProposalMutation = useConfirmProfileChange();
   const cancelProposalMutation = useCancelProfileChange();
@@ -111,12 +118,6 @@ export const ScholarshipDetailPage: React.FC = () => {
   );
 
   useEffect(() => {
-    if (id) {
-      setScholarship(getStoredScholarship(id));
-    }
-  }, [id]);
-
-  useEffect(() => {
     if (!hasSimulated) {
       setSimulatedCgpaDraft(savedProfile?.cgpa != null ? String(savedProfile.cgpa) : "");
       setSimulatedIncomeDraft(
@@ -127,11 +128,20 @@ export const ScholarshipDetailPage: React.FC = () => {
     }
   }, [savedProfile, hasSimulated]);
 
+  if (!scholarship && (isListLoading || isDetailLoading)) {
+    return (
+      <div className="not-found-container">
+        <h3>Loading Scholarship…</h3>
+        <p>Fetching the latest published scholarship specification.</p>
+      </div>
+    );
+  }
+
   if (!scholarship) {
     return (
       <div className="not-found-container">
         <h3>Scholarship Not Found</h3>
-        <p>The requested scholarship could not be found or has been archived.</p>
+        <p>The requested scholarship could not be found or has not been published yet.</p>
         <Link to="/scholarships">
           <Button variant="outline">
             <ArrowLeft size={16} style={{ marginRight: 6 }} /> Back to Scholarships
@@ -140,6 +150,10 @@ export const ScholarshipDetailPage: React.FC = () => {
       </div>
     );
   }
+
+  const coverage = parseScholarshipCoverage(scholarship.coverage_details);
+  const scholarshipFreshness =
+    (scholarship.freshness as FreshnessStatus | undefined) ?? FreshnessStatus.FRESH;
 
   const whatIfImpact = whatIfResult?.items.find((item) => item.scholarship_id === scholarship.id);
   const whatIfUnchanged = whatIfResult?.unchanged?.find(
@@ -417,24 +431,15 @@ export const ScholarshipDetailPage: React.FC = () => {
         </Link>
       </div>
 
-      {!publishedScholarship && (
-        <div className="alert-banner warning-banner" role="note">
-          <Info size={18} />
-          <span>
-            Prototype data: scholarship descriptions, benefits, checklist samples and dates are
-            illustrative. Eligibility checks are available only for scholarships in the published
-            backend catalogue.
-          </span>
-        </div>
-      )}
-
       {/* Main Header Card with Rule 7 disclaimer and Crawl Timestamps */}
       <div className="detail-header-card">
         <div className="detail-header-main">
           <div className="header-badges">
             <span className="provider-pill">{scholarship.provider}</span>
-            <span className="cycle-pill">Cycle: {scholarship.application_cycle}</span>
-            <FreshnessBadge status={scholarship.freshness} />
+            {scholarship.application_cycle && (
+              <span className="cycle-pill">Cycle: {scholarship.application_cycle}</span>
+            )}
+            <FreshnessBadge status={scholarshipFreshness} />
             {existingApp && (
               <StageBadge
                 stage={(existingApp.stage as ApplicationStage) ?? ApplicationStage.SAVED}
@@ -448,26 +453,30 @@ export const ScholarshipDetailPage: React.FC = () => {
             <div className="meta-pill">
               <Clock size={14} />
               <span>
-                Last checked: <strong>{scholarship.last_successful_check}</strong>
+                Last checked:{" "}
+                <strong>
+                  {formatScholarshipDate(
+                    scholarship.last_checked_at ?? scholarship.last_verified_at
+                  )}
+                </strong>
               </span>
             </div>
             <div className="meta-pill">
               <Calendar size={14} />
               <span>
-                Last human review: <strong>{scholarship.last_review_at}</strong>
+                Last human review:{" "}
+                <strong>
+                  {formatScholarshipDate(
+                    scholarship.last_reviewed_at ?? scholarship.last_verified_at
+                  )}
+                </strong>
               </span>
             </div>
             <div className="meta-pill deadline">
               <span>
                 Official Deadline:{" "}
                 <strong>
-                  {scholarship.deadline
-                    ? new Date(scholarship.deadline).toLocaleDateString("en-GB", {
-                        day: "numeric",
-                        month: "short",
-                        year: "numeric",
-                      })
-                    : "TBA"}
+                  {scholarship.deadline ? formatScholarshipDate(scholarship.deadline) : "TBA"}
                 </strong>
               </span>
             </div>
@@ -1178,56 +1187,75 @@ export const ScholarshipDetailPage: React.FC = () => {
       {activeTab === "overview" && (
         <div className="tab-pane-overview">
           <div className="overview-grid">
-            <Card title="Financial Coverage & Allowances" subtitle="Sponsorship package terms">
+            <Card
+              title="Financial Coverage & Allowances"
+              subtitle="Sponsorship package terms from published source record"
+            >
               <div className="spec-item">
                 <span className="spec-label">Tuition Fees:</span>
                 <span className="spec-val">
-                  {scholarship.tuition_covered ? (
-                    <Badge variant="success">100% Fully Covered</Badge>
+                  {coverage.tuitionIsFull === true ? (
+                    <Badge variant="success">{coverage.tuitionLabel ?? "Full Tuition Covered"}</Badge>
+                  ) : coverage.tuitionLabel ? (
+                    coverage.tuitionLabel
                   ) : (
-                    "Partial"
+                    "Not specified"
                   )}
                 </span>
               </div>
               <div className="spec-item">
                 <span className="spec-label">Monthly Living Allowance:</span>
                 <span className="spec-val">
-                  RM {scholarship.monthly_allowance.toLocaleString()} / month
+                  {coverage.monthlyAllowanceLabel ?? "Not specified"}
                 </span>
               </div>
               <div className="spec-item">
                 <span className="spec-label">Coverage Summary:</span>
-                <span className="spec-val">{scholarship.coverage_summary}</span>
+                <span className="spec-val">{coverage.coverageSummary ?? "Not specified"}</span>
               </div>
-              <div className="spec-item">
-                <span className="spec-label">Estimated Annual Cost:</span>
-                <span className="spec-val">
-                  RM {scholarship.estimated_annual_cost.toLocaleString()}
-                </span>
-              </div>
+              {coverage.otherBenefits.length > 0 && (
+                <div className="spec-item">
+                  <span className="spec-label">Additional Benefits:</span>
+                  <span className="spec-val">{coverage.otherBenefits.join(", ")}</span>
+                </div>
+              )}
+              {scholarship.description && (
+                <div className="spec-item">
+                  <span className="spec-label">Programme Overview:</span>
+                  <span className="spec-val">{scholarship.description}</span>
+                </div>
+              )}
             </Card>
 
             <Card
-              title="Obligations & Governance"
-              subtitle="Post-graduation service bonds and academic conditions"
+              title="Obligations & Programme Scope"
+              subtitle="Post-graduation service bonds and verified eligibility scope"
             >
               <div className="spec-item">
                 <span className="spec-label">Service Bond Duration:</span>
                 <span className="spec-val">
-                  {scholarship.bond_duration_years > 0 ? (
-                    <strong>{scholarship.bond_duration_years} Years Obligation</strong>
-                  ) : (
+                  {coverage.bondYears !== null && coverage.bondYears > 0 ? (
+                    <strong>{coverage.bondLabel}</strong>
+                  ) : coverage.bondYears === 0 ? (
                     <Badge variant="success">Bond-Free</Badge>
+                  ) : (
+                    "Not specified"
                   )}
                 </span>
               </div>
               <div className="spec-item">
-                <span className="spec-label">Service Obligation Details:</span>
-                <span className="spec-val">{scholarship.service_obligation_notes}</span>
+                <span className="spec-label">Service Obligation &amp; Notes:</span>
+                <span className="spec-val">
+                  {coverage.notes ?? "Not specified in published record"}
+                </span>
               </div>
               <div className="spec-item">
-                <span className="spec-label">Renewal Conditions:</span>
-                <span className="spec-val">{scholarship.renewal_conditions}</span>
+                <span className="spec-label">Study Level:</span>
+                <span className="spec-val">{formatStudyLevels(scholarship)}</span>
+              </div>
+              <div className="spec-item">
+                <span className="spec-label">Target Fields:</span>
+                <span className="spec-val">{formatFieldsOfStudy(scholarship)}</span>
               </div>
             </Card>
           </div>

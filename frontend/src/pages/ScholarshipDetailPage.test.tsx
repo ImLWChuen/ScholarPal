@@ -44,8 +44,29 @@ vi.mock("../features/profile/hooks", () => ({
     },
   }),
   usePublishedScholarships: () => ({
-    data: [{ id: "sch-khazanah-global-2026", official_portal_url: "https://example.test" }],
+    data: [
+      {
+        id: "sch-khazanah-global-2026",
+        title: "Yayasan Khazanah Global Scholarship Programme 2026",
+        provider: "Yayasan Khazanah",
+        official_portal_url: "https://example.test",
+        freshness: "fresh",
+        application_cycle: "2026",
+        description: "Crawled global scholarship overview.",
+        coverage_details: {
+          tuition: "Full tuition",
+          monthly_allowance: 2500,
+          bond_years: 5,
+          summary: "Full tuition and RM 2,500 monthly living allowance",
+          notes: "Serve 5 years with a Khazanah-linked organisation.",
+        },
+        study_levels: ["Undergraduate"],
+        fields_of_study: ["Engineering", "Economics"],
+      },
+    ],
+    isLoading: false,
   }),
+  usePublishedScholarship: () => ({ data: undefined, isLoading: false }),
   useScholarshipEligibility: () => ({ data: { overall_result: "Meets recorded requirements", evaluations: [] } }),
   useWhatIfEligibility: () => ({ mutateAsync: api.evaluateWhatIf, isPending: false }),
 }));
@@ -139,5 +160,17 @@ describe("Scholarship detail backend integration", () => {
     await waitFor(() => expect(api.confirmProfileChange).toHaveBeenCalledWith("proposal-1"));
     expect(setItem).not.toHaveBeenCalled();
     setItem.mockRestore();
+  });
+
+  it("renders real published tuition, monthly allowance, and service bond on the Overview tab", async () => {
+    const user = userEvent.setup();
+    renderDetailPage();
+
+    await user.click(await screen.findByRole("button", { name: /Overview & Financial Terms/ }));
+
+    expect(await screen.findByText("Full tuition")).toBeTruthy();
+    expect(screen.getByText("RM 2,500 / month")).toBeTruthy();
+    expect(screen.getByText("5 years obligation")).toBeTruthy();
+    expect(screen.getByText("Serve 5 years with a Khazanah-linked organisation.")).toBeTruthy();
   });
 });

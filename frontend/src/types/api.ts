@@ -259,7 +259,21 @@ export interface AdminReviewDetail {
   required_documents?: RequiredDocumentRead[];
   evidence_checks?: EvidenceCheckRead[];
   clarification_notes?: string[];
+  requirement_verifications?: RequirementVerificationInsight[];
   audit_history?: AdminReviewAuditEntry[];
+}
+
+export interface AdminReviewDraftUpdateRequest {
+  title?: string | null;
+  description?: string | null;
+  application_cycle?: string | null;
+  deadline?: string | null;
+  clear_deadline?: boolean;
+  coverage_details?: ExtractedCoverageDetails | null;
+  requirements?: DraftRequirementPatch[] | null;
+  required_documents?: DraftRequiredDocumentPatch[] | null;
+  notes?: string | null;
+  expected_status?: VersionStatus | null;
 }
 
 /**
@@ -466,6 +480,11 @@ export interface AwardOfferUpdate {
   decision_deadline?: string | null;
 }
 
+export interface CgpaOrSpmValue {
+  cgpa?: number | string | null;
+  spm_a_count?: number | string | boolean | null;
+}
+
 export interface ChatCheckAction {
   kind: "check" | "choose_scholarship";
   scholarship_id?: string | null;
@@ -611,6 +630,24 @@ export interface DocumentReadinessRead {
   readiness_percentage: number | null;
   status: string;
   display: string;
+}
+
+export interface DraftRequiredDocumentPatch {
+  id?: string | null;
+  name: string;
+  description?: string | null;
+  is_mandatory?: boolean;
+  format_instructions?: string | null;
+}
+
+export interface DraftRequirementPatch {
+  type: RequirementType;
+  operator: RequirementOperator;
+  value: boolean | number | string | string[] | CgpaOrSpmValue;
+  is_mandatory?: boolean;
+  is_subjective?: boolean;
+  source_excerpt?: string | null;
+  id?: string | null;
 }
 
 export interface EligibilityCardBlock {
@@ -778,6 +815,17 @@ export interface EvidenceCheckUpdate {
   admin_notes?: string | null;
 }
 
+export interface ExcerptLocationRead {
+  status: string;
+  match_type?: string | null;
+  score?: number | null;
+  start?: number | null;
+  end?: number | null;
+  matched_text?: string | null;
+  context?: string | null;
+  warnings?: string[];
+}
+
 /**
  * Source requirement wording preserved for admin review when no clear threshold exists.
  */
@@ -796,6 +844,7 @@ export interface ExtractedCoverageDetails {
   monthly_allowance?: number | null;
   monthly_stipend?: number | null;
   currency?: string | null;
+  other_benefits?: string[];
   bond_years?: number | null;
   notes?: string | null;
 }
@@ -817,7 +866,7 @@ export interface ExtractedRequiredDocument {
 export interface ExtractedRequirement {
   type: RequirementType;
   operator: RequirementOperator;
-  value: any;
+  value: boolean | number | string | string[] | CgpaOrSpmValue;
   is_mandatory?: boolean;
   is_subjective?: boolean;
   source_excerpt?: string | null;
@@ -993,6 +1042,14 @@ export interface NotificationRead {
 
 export interface NotificationUpdate {
   is_read?: boolean | null;
+}
+
+export interface NumericPrecheckRead {
+  verdict?: EvidenceLabel | null;
+  confidence: number;
+  reason_code: string;
+  qualifiers?: string[];
+  explanation: string;
 }
 
 export interface OAuthCompleteRegistrationRequest {
@@ -1239,6 +1296,18 @@ export interface RequirementUpdate {
   is_subjective?: boolean | null;
 }
 
+export interface RequirementVerificationInsight {
+  requirement_id: string;
+  jev_label?: EvidenceLabel | null;
+  confidence?: number | null;
+  probabilities?: Record<string, number> | null;
+  evidence_excerpt?: string | null;
+  admin_verdict?: EvidenceLabel | null;
+  admin_notes?: string | null;
+  excerpt_location?: ExcerptLocationRead | null;
+  numeric_precheck?: NumericPrecheckRead | null;
+}
+
 export interface ResetPasswordRequest {
   /** Password reset token */
   token: string;
@@ -1280,6 +1349,8 @@ export interface RetrievalIngestRequest {
   title?: string | null;
   programme_key?: string | null;
   application_cycle?: string | null;
+  attachment_urls?: string[];
+  attachment_warnings?: string[];
 }
 
 export interface RetrievalProcessingClaimBase {
@@ -1314,6 +1385,20 @@ export interface RetrievalRead {
   cleaned_snapshot?: string | null;
   id: string;
   retrieved_at: string;
+}
+
+/**
+ * Per-source aggregated retrieval counts for administrator history grouping.
+ */
+export interface RetrievalSourceSummary {
+  source_id: string;
+  source_name: string;
+  base_url: string;
+  is_active: boolean;
+  total_retrievals?: number;
+  success_count?: number;
+  failed_count?: number;
+  latest_retrieved_at?: string | null;
 }
 
 export interface ScholarshipBase {
@@ -1373,6 +1458,14 @@ export interface ScholarshipRead {
   source_id?: string | null;
   created_at: string;
   updated_at: string;
+  approved_version_id?: string | null;
+  application_cycle?: string | null;
+  description?: string | null;
+  coverage_details?: Record<string, any> | null;
+  study_levels?: string[];
+  fields_of_study?: string[];
+  last_checked_at?: string | null;
+  last_reviewed_at?: string | null;
 }
 
 export interface ScholarshipUpdate {
@@ -1694,6 +1787,7 @@ export interface components {
     AdminReviewDecisionRequest: AdminReviewDecisionRequest;
     AdminReviewDecisionResponse: AdminReviewDecisionResponse;
     AdminReviewDetail: AdminReviewDetail;
+    AdminReviewDraftUpdateRequest: AdminReviewDraftUpdateRequest;
     AdminReviewQueueItem: AdminReviewQueueItem;
     ApplicationBase: ApplicationBase;
     ApplicationChecklistRead: ApplicationChecklistRead;
@@ -1713,6 +1807,7 @@ export interface components {
     AwardOfferCreate: AwardOfferCreate;
     AwardOfferRead: AwardOfferRead;
     AwardOfferUpdate: AwardOfferUpdate;
+    CgpaOrSpmValue: CgpaOrSpmValue;
     ChatCheckAction: ChatCheckAction;
     ChatMessageRequest: ChatMessageRequest;
     ChatMessageResponse: ChatMessageResponse;
@@ -1731,6 +1826,8 @@ export interface components {
     DocumentChecklistItemRead: DocumentChecklistItemRead;
     DocumentChecklistItemUpdate: DocumentChecklistItemUpdate;
     DocumentReadinessRead: DocumentReadinessRead;
+    DraftRequiredDocumentPatch: DraftRequiredDocumentPatch;
+    DraftRequirementPatch: DraftRequirementPatch;
     EligibilityCardBlock: EligibilityCardBlock;
     EligibilityEvaluationBatch: EligibilityEvaluationBatch;
     EligibilityEvaluationRequest: EligibilityEvaluationRequest;
@@ -1748,6 +1845,7 @@ export interface components {
     EvidenceCheckRead: EvidenceCheckRead;
     EvidenceCheckUpdate: EvidenceCheckUpdate;
     EvidenceLabel: EvidenceLabel;
+    ExcerptLocationRead: ExcerptLocationRead;
     ExtractedAmbiguousCondition: ExtractedAmbiguousCondition;
     ExtractedCoverageDetails: ExtractedCoverageDetails;
     ExtractedRequiredDocument: ExtractedRequiredDocument;
@@ -1771,6 +1869,7 @@ export interface components {
     NotificationCreate: NotificationCreate;
     NotificationRead: NotificationRead;
     NotificationUpdate: NotificationUpdate;
+    NumericPrecheckRead: NumericPrecheckRead;
     OAuthCompleteRegistrationRequest: OAuthCompleteRegistrationRequest;
     OAuthLinkRequest: OAuthLinkRequest;
     OverallEligibility: OverallEligibility;
@@ -1801,6 +1900,7 @@ export interface components {
     RequirementRead: RequirementRead;
     RequirementType: RequirementType;
     RequirementUpdate: RequirementUpdate;
+    RequirementVerificationInsight: RequirementVerificationInsight;
     ResetPasswordRequest: ResetPasswordRequest;
     RetrievalBase: RetrievalBase;
     RetrievalCreate: RetrievalCreate;
@@ -1809,6 +1909,7 @@ export interface components {
     RetrievalProcessingClaimCreate: RetrievalProcessingClaimCreate;
     RetrievalProcessingClaimRead: RetrievalProcessingClaimRead;
     RetrievalRead: RetrievalRead;
+    RetrievalSourceSummary: RetrievalSourceSummary;
     RetrievalStatus: RetrievalStatus;
     ReviewStatus: ReviewStatus;
     ScholarshipBase: ScholarshipBase;

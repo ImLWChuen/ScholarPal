@@ -3,6 +3,8 @@ import { ApiError } from "../../api/client";
 import {
   evaluateScholarshipEligibility,
   evaluateWhatIfEligibility,
+  getPublishedEligibility,
+  getPublishedScholarship,
   listPublishedScholarships,
 } from "../../api/eligibility";
 import {
@@ -27,6 +29,11 @@ export const profileKeys = {
 
 export const eligibilityKeys = {
   all: ["eligibility"] as const,
+  publishedList: () => [...eligibilityKeys.all, "published-scholarships"] as const,
+  publishedDetail: (scholarshipId: string) =>
+    [...eligibilityKeys.all, "published-scholarship", scholarshipId] as const,
+  publishedBatch: () => [...eligibilityKeys.all, "published-batch"] as const,
+  savedBatch: () => [...eligibilityKeys.all, "saved-batch"] as const,
   scholarship: (scholarshipId: string) =>
     [...eligibilityKeys.all, "scholarship", scholarshipId] as const,
 };
@@ -49,10 +56,29 @@ export function useScholarshipEligibility(scholarshipId: string | undefined, ena
   });
 }
 
-export function usePublishedScholarships() {
+export function usePublishedScholarships(enabled = true) {
   return useQuery({
-    queryKey: [...eligibilityKeys.all, "published-scholarships"],
+    queryKey: eligibilityKeys.publishedList(),
     queryFn: listPublishedScholarships,
+    enabled,
+    retry: false,
+  });
+}
+
+export function usePublishedScholarship(scholarshipId: string | undefined, enabled = true) {
+  return useQuery({
+    queryKey: eligibilityKeys.publishedDetail(scholarshipId ?? ""),
+    queryFn: () => getPublishedScholarship(scholarshipId!),
+    enabled: Boolean(scholarshipId) && enabled,
+    retry: false,
+  });
+}
+
+export function usePublishedEligibility(enabled = true) {
+  return useQuery({
+    queryKey: eligibilityKeys.publishedBatch(),
+    queryFn: getPublishedEligibility,
+    enabled,
     retry: false,
   });
 }

@@ -26,12 +26,9 @@ import {
   useMarkNotificationRead,
   useNotifications,
 } from "../features/notifications/hooks";
-import {
-  getStoredScholarships,
-  INITIAL_SCHOLARSHIPS,
-  MockScholarship,
-} from "../mock/mockData";
+import { usePublishedScholarships } from "../features/profile/hooks";
 import { ApplicationStage } from "../types";
+import { formatStudyLevels, parseScholarshipCoverage } from "../utils/scholarshipCoverage";
 import "../styles/liquid-glass-dashboard.css";
 
 const MYT_TIMEZONE = "Asia/Kuala_Lumpur";
@@ -107,22 +104,11 @@ function parseTimestamp(value: string | null | undefined): number | null {
   return Number.isFinite(ms) ? ms : null;
 }
 
-function safeLoadScholarships(): MockScholarship[] {
-  try {
-    if (typeof localStorage !== "undefined") {
-      return getStoredScholarships();
-    }
-  } catch {
-    // Fallback to static seed scholarships in SSR / restricted storage
-  }
-  return INITIAL_SCHOLARSHIPS;
-}
-
 export function DashboardPage(): React.ReactElement {
   const { isAuthenticated } = useAuth();
   const [eventIdx, setEventIdx] = useState(0);
 
-  const catalogueScholarships = useMemo(() => safeLoadScholarships(), []);
+  const { data: catalogueScholarships = [] } = usePublishedScholarships();
 
   const {
     data: applications = [],
@@ -326,7 +312,7 @@ export function DashboardPage(): React.ReactElement {
     ...catalogueScholarships.map((sch, idx) => ({
       id: `cat-${sch.id}`,
       title: sch.provider,
-      subtitle: `${sch.study_level} · Malaysia`,
+      subtitle: `${formatStudyLevels(sch)} · Malaysia`,
       to: `/scholarships/${sch.id}`,
       thumb: PARTNER_THUMBS[(idx + 1) % PARTNER_THUMBS.length],
     })),
@@ -462,12 +448,13 @@ export function DashboardPage(): React.ReactElement {
 
         <div className="lg-courses-grid">
           {featuredScholarships.map((sch) => {
-            const annualValue =
-              sch.estimated_annual_cost > 0
-                ? `RM ${sch.estimated_annual_cost.toLocaleString()}`
-                : sch.monthly_allowance > 0
-                  ? `RM ${(sch.monthly_allowance * 12).toLocaleString()}`
-                  : sch.coverage_summary;
+            const coverage = parseScholarshipCoverage(sch.coverage_details);
+            const summaryLabel =
+              coverage.monthlyAllowanceLabel ??
+              coverage.tuitionLabel ??
+              coverage.coverageSummary ??
+              sch.description ??
+              "Published opportunity";
 
             return (
               <Link
@@ -476,7 +463,7 @@ export function DashboardPage(): React.ReactElement {
                 className="lg-course-card"
               >
                 <h3 className="lg-course-title">{sch.title}</h3>
-                <p className="lg-course-amount">{annualValue}</p>
+                <p className="lg-course-amount">{summaryLabel}</p>
                 <div className="lg-course-provider-row">
                   <span className="lg-provider-crest" aria-hidden="true">
                     <GraduationCap size={14} />

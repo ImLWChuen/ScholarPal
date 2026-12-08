@@ -1,12 +1,14 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db
-from app.domain.scholarship_discovery.models import Scholarship, published_scholarship_filter
 from app.domain.scholarship_discovery.schemas import ScholarshipRead
+from app.services.scholarship_catalogue import (
+    get_published_catalogue_item,
+    list_published_catalogue,
+)
 
 router = APIRouter()
 
@@ -15,13 +17,23 @@ router = APIRouter()
 async def list_published_scholarships(
     limit: int = Query(default=100, ge=1, le=200),
     db: AsyncSession = Depends(get_db),
-) -> list[Scholarship]:
-    """List published, non-demo scholarships for the public catalogue."""
+) -> list[ScholarshipRead]:
+    """List published, non-demo scholarships with their latest approved specification."""
 
-    result = await db.scalars(
-        select(Scholarship)
-        .where(*published_scholarship_filter(include_demo=False))
-        .order_by(Scholarship.title, Scholarship.id)
-        .limit(limit)
-    )
-    return list(result.all())
+    return await list_published_catalogue(db, limit=limit)
+
+
+@router.get("/{scholarship_id}", response_model=ScholarshipRead)
+async def get_published_scholarship(
+    scholarship_id: str,
+    db: AsyncSession = Depends(get_db),
+) -> ScholarshipRead:
+    """Retrieve a single published, non-demo scholarship with its latest approved specification."""
+
+    item = await get_published_catalogue_item(db, scholarship_id)
+    if item is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Scholarship not found",
+        )
+    return item

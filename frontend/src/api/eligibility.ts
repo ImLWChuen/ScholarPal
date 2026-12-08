@@ -12,6 +12,10 @@ export async function listPublishedScholarships(): Promise<ScholarshipRead[]> {
   return apiClient<ScholarshipRead[]>("/api/v1/scholarships?limit=200");
 }
 
+export async function getPublishedScholarship(scholarshipId: string): Promise<ScholarshipRead> {
+  return apiClient<ScholarshipRead>(`/api/v1/scholarships/${encodeURIComponent(scholarshipId)}`);
+}
+
 export async function evaluateScholarshipEligibility(
   scholarshipId: string
 ): Promise<EligibilityEvaluationResult> {
@@ -33,4 +37,8 @@ export async function evaluateWhatIfEligibility(
 
 export async function getSavedEligibility(): Promise<EligibilityEvaluationBatch> {
   return apiClient<EligibilityEvaluationBatch>("/api/v1/eligibility/saved");
+}
+
+export async function getPublishedEligibility(): Promise<EligibilityEvaluationBatch> {
+  return apiClient<EligibilityEvaluationBatch>("/api/v1/eligibility/published?limit=100");
 }
