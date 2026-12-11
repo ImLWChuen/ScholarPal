@@ -13,6 +13,7 @@ from app.repositories.checklist_repository import (
     ChecklistRepository,
     checklist_repository,
 )
+from app.repositories.comparison_repository import ComparisonRepository, comparison_repository
 from app.repositories.interview_repository import (
     InterviewRepository,
     interview_repository,
@@ -43,6 +44,7 @@ __all__ = [
     "AuditLogRepository",
     "BaseRepository",
     "ChecklistRepository",
+    "ComparisonRepository",
     "InterviewRepository",
     "NotificationRepository",
     "OfferRepository",
@@ -53,6 +55,7 @@ __all__ = [
     "application_repository",
     "audit_log_repository",
     "checklist_repository",
+    "comparison_repository",
     "interview_repository",
     "notification_repository",
     "offer_repository",

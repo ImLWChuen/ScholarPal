@@ -1,0 +1,120 @@
+from __future__ import annotations
+
+from collections.abc import Callable, Coroutine
+from math import isfinite
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
+from pydantic import ValidationError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import get_db, require_student
+from app.domain.comparison.schemas import (
+    ComparisonAddItemRequest,
+    ComparisonBoardReplaceRequest,
+    ComparisonBoardResponse,
+    ComparisonCostInput,
+    ComparisonItemRef,
+    ComparisonItemType,
+    ComparisonMatrixRequest,
+    ComparisonMatrixResponse,
+)
+from app.domain.profile_preparation.models import User
+from app.services.comparison_service import (
+    ComparisonConflictError,
+    ComparisonItemNotFoundError,
+    comparison_service,
+)
+
+
+class ComparisonRoute(APIRoute):
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        handle = super().get_route_handler()
+
+        async def handle_comparison(request: Request) -> Response:
+            try:
+                response = await handle(request)
+            except ComparisonItemNotFoundError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            except ComparisonConflictError as exc:
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "code": exc.code,
+                        "message": exc.message,
+                        "max_items": exc.max_items,
+                        "current_items": [
+                            item.model_dump(mode="json") for item in (exc.current_items or [])
+                        ],
+                    },
+                ) from exc
+            except RequestValidationError as exc:
+                # Validation details may contain the original non-finite JSON number.
+                response = JSONResponse(
+                    status_code=422,
+                    content={
+                        "detail": jsonable_encoder(
+                            exc.errors(),
+                            custom_encoder={float: lambda x: x if isfinite(x) else str(x)},
+                        )
+                    },
+                )
+            response.headers["Cache-Control"] = "no-store"
+            return response
+
+        return handle_comparison
+
+
+router = APIRouter(route_class=ComparisonRoute)
+Student = Annotated[User, Depends(require_student)]
+Database = Annotated[AsyncSession, Depends(get_db)]
+CostQuery = Annotated[ComparisonCostInput, Query()]
+
+
+@router.get("/current", response_model=ComparisonBoardResponse)
+async def get_current(
+    current_user: Student, db: Database, cost: CostQuery
+) -> ComparisonBoardResponse:
+    return await comparison_service.get_current(db, current_user.id, cost)
+
+
+@router.put("/current", response_model=ComparisonBoardResponse)
+async def replace_current(
+    body: ComparisonBoardReplaceRequest, current_user: Student, db: Database
+) -> ComparisonBoardResponse:
+    return await comparison_service.replace_board(db, current_user.id, body)
+
+
+@router.post("/current/items", response_model=ComparisonBoardResponse)
+async def add_item(
+    body: ComparisonAddItemRequest, current_user: Student, db: Database
+) -> ComparisonBoardResponse:
+    return await comparison_service.add_or_replace_item(db, current_user.id, body)
+
+
+@router.delete("/current/items/{item_type}/{item_id}", response_model=ComparisonBoardResponse)
+async def remove_item(
+    item_type: ComparisonItemType,
+    item_id: Annotated[str, Path(min_length=1, max_length=128)],
+    current_user: Student,
+    db: Database,
+    cost: CostQuery,
+) -> ComparisonBoardResponse:
+    try:
+        target = ComparisonItemRef(item_type=item_type, item_id=item_id)
+    except ValidationError as exc:
+        raise RequestValidationError(
+            [{**error, "loc": ("path", "item_id")} for error in exc.errors()]
+        ) from exc
+    return await comparison_service.remove_item(db, current_user.id, target, cost)
+
+
+@router.post("/matrix", response_model=ComparisonMatrixResponse)
+async def build_matrix(
+    body: ComparisonMatrixRequest, current_user: Student, db: Database
+) -> ComparisonMatrixResponse:
+    return await comparison_service.build_matrix(db, current_user.id, body)
