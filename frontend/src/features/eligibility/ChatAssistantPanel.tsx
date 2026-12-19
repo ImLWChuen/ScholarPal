@@ -216,7 +216,7 @@ export const ChatAssistantPanel: React.FC<ChatAssistantPanelProps> = ({ profileM
       ) : !chatEnabled && !statusQuery.isLoading ? (
         <p className="eligibility-muted" style={{ margin: 0 }}>
           The conversational assistant is currently turned off in this environment
-          (<code>CHAT_ENABLED=false</code>). Use the structured What-If builder above — it runs the
+          (<code>CHAT_ENABLED=false</code>). Use the structured What-If builder above; it runs the
           exact same deterministic eligibility rules.
         </p>
       ) : (

@@ -14,6 +14,7 @@ import {
   createProfileChangeProposal,
   deleteMyProfile,
   getMyProfile,
+  updateMySupplementaryProfile,
 } from "../../api/profiles";
 import type {
   EligibilityWhatIfRequest,
@@ -132,6 +133,17 @@ export function useConfirmProfileChange() {
 export function useCancelProfileChange() {
   return useMutation({
     mutationFn: (proposalId: string) => cancelProfileChangeProposal(proposalId),
+  });
+}
+
+export function useUpdateSupplementaryProfile() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (supplementaryData: Record<string, unknown>) =>
+      updateMySupplementaryProfile(supplementaryData),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(profileKeys.me(), updated);
+    },
   });
 }
 

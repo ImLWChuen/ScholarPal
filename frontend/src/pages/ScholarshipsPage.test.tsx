@@ -96,6 +96,8 @@ describe("ScholarshipsPage study level display and filtering", () => {
 
     expect(screen.getByText("Showing 3 of 3 scholarships")).toBeTruthy();
 
+    await user.click(screen.getByRole("button", { name: /Filters/ }));
+
     // Filter to Postgraduate via quick pill
     await user.click(screen.getByRole("button", { name: "Postgraduate (1)" }));
     expect(screen.getByText("Showing 1 of 3 scholarships")).toBeTruthy();
@@ -123,6 +125,7 @@ describe("ScholarshipsPage study level display and filtering", () => {
     renderDirectory();
 
     expect(screen.getByText("Full Coverage")).toBeTruthy();
+    expect(screen.getByText("Full Coverage").className).not.toMatch(/success/);
     expect(screen.getByText("Convertible Loan (PBU)")).toBeTruthy();
     expect(screen.queryByText("Scholarship Coverage: Full")).toBeNull();
     expect(
@@ -140,6 +143,7 @@ describe("ScholarshipsPage study level display and filtering", () => {
       "Search by scholarship title, sponsor, or field of study…"
     );
     await user.clear(searchInput);
+    await user.click(screen.getByRole("button", { name: /Filters/ }));
     await user.click(screen.getByRole("button", { name: "Postgraduate (1)" }));
 
     expect((searchInput as HTMLInputElement).value).toBe("");

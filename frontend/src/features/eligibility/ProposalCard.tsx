@@ -47,7 +47,7 @@ export const ProposalCard: React.FC<ChatProposalCardProps> = ({
         <p className="eligibility-success" style={{ marginTop: "0.5rem" }}>
           {resolvedStatus === "confirmed"
             ? "Profile change confirmed and saved."
-            : "Proposal cancelled — your saved profile was not modified."}
+            : "Proposal cancelled. Your saved profile was not modified."}
         </p>
       ) : (
         <div className="eligibility-actions">

@@ -271,7 +271,7 @@ export const TermsAcceptanceBlock: React.FC<TermsAcceptanceBlockProps> = ({
                     <p>
                       <strong>Profile data collected later for matching:</strong> After
                       registration, you may optionally add academic and demographic details in your
-                      Student Profile—such as study level, citizenship, state of origin, CGPA, field
+                      Student Profile, such as study level, citizenship, state of origin, CGPA, field
                       of study, subject grades, and monthly household income. Household income is
                       optional and remains undisclosed (null) unless you enter it; it is used solely
                       for need-based eligibility matching.

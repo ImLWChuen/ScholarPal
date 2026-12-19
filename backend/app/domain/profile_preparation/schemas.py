@@ -7,6 +7,7 @@ Non-negotiable rule 8: Strict data segregation by student_id.
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from typing import Any
 
@@ -96,6 +97,10 @@ class StudentProfileBase(BaseModel):
         le=4.0,
         description="Cumulative Grade Point Average (0.00 to 4.00 inclusive)",
     )
+    supplementary_data: dict[str, Any] | None = Field(
+        default=None,
+        description=("Supplementary profile details (avatar, contact, disability, qualifications)"),
+    )
 
     @field_validator("cgpa", mode="before")
     @classmethod
@@ -118,6 +123,21 @@ class StudentProfileBase(BaseModel):
         return validate_academic_results_dict(v)
 
 
+_MAX_SUPPLEMENTARY_BYTES = 512 * 1024
+
+
+def _validate_supplementary_data(v: Any, *, allow_none: bool) -> dict[str, Any] | None:
+    if v is None:
+        if allow_none:
+            return None
+        raise ValueError("supplementary_data must be a JSON object")
+    if not isinstance(v, dict):
+        raise ValueError("supplementary_data must be a JSON object")
+    if len(json.dumps(v, ensure_ascii=False).encode("utf-8")) > _MAX_SUPPLEMENTARY_BYTES:
+        raise ValueError("supplementary_data exceeds maximum allowed size (512 KB)")
+    return v
+
+
 class StudentProfileCreate(StudentProfileBase):
     id: str | None = None
 
@@ -136,6 +156,12 @@ class StudentProfileCreateRequest(BaseModel):
     academic_results: dict[str, Any] | AcademicResults | None = None
     household_income: float | None = Field(default=None, ge=0.0)
     cgpa: float | None = Field(default=None, ge=0.0, le=4.0)
+    supplementary_data: dict[str, Any] | None = Field(default=None)
+
+    @field_validator("supplementary_data", mode="before")
+    @classmethod
+    def check_supplementary_size(cls, v: Any) -> dict[str, Any] | None:
+        return _validate_supplementary_data(v, allow_none=True)
 
     @field_validator("cgpa", mode="before")
     @classmethod
@@ -169,6 +195,12 @@ class StudentProfileUpdate(BaseModel):
     academic_results: dict[str, Any] | AcademicResults | None = None
     household_income: float | None = Field(default=None, ge=0.0)
     cgpa: float | None = Field(default=None, ge=0.0, le=4.0)
+    supplementary_data: dict[str, Any] | None = Field(default=None)
+
+    @field_validator("supplementary_data", mode="before")
+    @classmethod
+    def check_supplementary_size(cls, v: Any) -> dict[str, Any] | None:
+        return _validate_supplementary_data(v, allow_none=True)
 
     @field_validator("cgpa", mode="before")
     @classmethod
@@ -189,6 +221,22 @@ class StudentProfileUpdate(BaseModel):
     @classmethod
     def check_results(cls, v: Any) -> dict[str, Any] | None:
         return validate_academic_results_dict(v)
+
+
+class StudentProfileSupplementaryUpdate(BaseModel):
+    """Request schema for persisting non-eligibility supplementary profile data."""
+
+    supplementary_data: dict[str, Any] = Field(
+        default_factory=dict,
+        description=("Supplementary profile details (avatar, contact, disability, qualifications)"),
+    )
+
+    @field_validator("supplementary_data", mode="before")
+    @classmethod
+    def check_supplementary_size(cls, v: Any) -> dict[str, Any]:
+        validated = _validate_supplementary_data(v, allow_none=False)
+        assert validated is not None
+        return validated
 
 
 class StudentProfileRead(StudentProfileBase):

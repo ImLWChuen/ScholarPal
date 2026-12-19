@@ -1739,6 +1739,8 @@ export interface StudentProfileBase {
   household_income?: number | null;
   /** Cumulative Grade Point Average (0.00 to 4.00 inclusive) */
   cgpa?: number | null;
+  /** Supplementary profile details (avatar, contact, disability, qualifications, leadership) */
+  supplementary_data?: Record<string, any> | null;
 }
 
 export interface StudentProfileCreate {
@@ -1776,6 +1778,7 @@ export interface StudentProfileCreateRequest {
   academic_results?: Record<string, any> | AcademicResults | null;
   household_income?: number | null;
   cgpa?: number | null;
+  supplementary_data?: Record<string, any> | null;
 }
 
 export interface StudentProfileRead {
@@ -1795,9 +1798,15 @@ export interface StudentProfileRead {
   household_income?: number | null;
   /** Cumulative Grade Point Average (0.00 to 4.00 inclusive) */
   cgpa?: number | null;
+  /** Supplementary profile details (avatar, contact, disability, qualifications, leadership) */
+  supplementary_data?: Record<string, any> | null;
   id: string;
   created_at?: string | null;
   updated_at?: string | null;
+}
+
+export interface StudentProfileSupplementaryUpdate {
+  supplementary_data: Record<string, any>;
 }
 
 export interface StudentProfileUpdate {

@@ -116,6 +116,34 @@ export const LEADERSHIP_QUICK_PRESETS: { label: string; category: string; roleTi
   },
 ];
 
+export type DisabilityStatus = "None" | "Yes" | "Prefer not to disclose";
+
+export const DISABILITY_STATUS_OPTIONS: { value: DisabilityStatus; label: string }[] = [
+  { value: "None", label: "None" },
+  { value: "Yes", label: "Yes (Disability / OKU)" },
+  { value: "Prefer not to disclose", label: "Prefer not to disclose" },
+];
+
+export const DISABILITY_TYPE_OPTIONS = [
+  "",
+  "Visual Impairment",
+  "Hearing Impairment",
+  "Speech Impairment",
+  "Physical / Mobility",
+  "Learning Disability (e.g. Dyslexia, ADHD)",
+  "Mental Health / Psychosocial",
+  "Multiple Disabilities",
+  "Other",
+] as const;
+
+export const DISABILITY_SEVERITY_OPTIONS = [
+  "",
+  "Mild",
+  "Moderate",
+  "Severe",
+  "Prefer not to state",
+] as const;
+
 export interface SupplementaryProfileData {
   avatarDataUrl: string | null;
   displayNameOverride: string;
@@ -130,6 +158,11 @@ export interface SupplementaryProfileData {
   enrollmentStatus: string;
   preferredDestination: string;
   bondPreference: string;
+  disabilityStatus: DisabilityStatus;
+  disabilityType: string;
+  disabilityTypeCustom: string;
+  disabilitySeverity: string;
+  disabilityNotes: string;
   leadershipSummary: string;
   leadershipItems: LeadershipHighlightItem[];
   academicQualifications: AcademicQualificationItem[];
@@ -150,6 +183,11 @@ export const DEFAULT_SUPPLEMENTARY_PROFILE: SupplementaryProfileData = {
   enrollmentStatus: "Currently Enrolled",
   preferredDestination: "Malaysia & Global",
   bondPreference: "Open to Bond & Non-Bond",
+  disabilityStatus: "None",
+  disabilityType: "",
+  disabilityTypeCustom: "",
+  disabilitySeverity: "",
+  disabilityNotes: "",
   leadershipSummary: "",
   leadershipItems: [],
   academicQualifications: [],
@@ -162,6 +200,84 @@ function storageKey(userId?: string | null): string {
   return `sp_profile_extras_${userId || "default"}`;
 }
 
+export function normalizeSupplementaryProfile(
+  raw: unknown
+): SupplementaryProfileData {
+  if (!raw || typeof raw !== "object") {
+    return { ...DEFAULT_SUPPLEMENTARY_PROFILE };
+  }
+  const parsed = raw as Partial<SupplementaryProfileData>;
+  const rawLead = Array.isArray(parsed.leadershipItems) ? parsed.leadershipItems : [];
+  const normalizedLead: LeadershipHighlightItem[] = rawLead.map((item: unknown) => {
+    const rec = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
+    return {
+      id: String(rec.id || `lead-${Date.now()}`),
+      title: String(rec.title ?? rec.roleTitle ?? ""),
+      organization: String(rec.organization ?? ""),
+      period: String(rec.period ?? ""),
+      formattedDetails: String(rec.formattedDetails ?? rec.category ?? ""),
+    };
+  });
+  const rawQuals = Array.isArray(parsed.academicQualifications)
+    ? parsed.academicQualifications
+    : [];
+  const normalizedQuals: AcademicQualificationItem[] = rawQuals.map((q: unknown) => {
+    const rec = (q && typeof q === "object" ? q : {}) as Record<string, unknown>;
+    return {
+      id: String(rec.id || `qual-${Date.now()}`),
+      level: (rec.level as QualificationLevel) || "Degree",
+      examType: String(rec.examType ?? ""),
+      examTypeCustom: String(rec.examTypeCustom ?? ""),
+      status: (rec.status as QualificationStatus) || "Ongoing",
+      institution: String(rec.institution ?? ""),
+      program: String(rec.program ?? ""),
+      gradeOrCgpa: String(rec.gradeOrCgpa ?? ""),
+      period: String(rec.period ?? ""),
+      subjects: Array.isArray(rec.subjects) ? (rec.subjects as AcademicSubjectGrade[]) : [],
+    };
+  });
+  const rawDisabilityStatus = parsed.disabilityStatus;
+  const disabilityStatus: DisabilityStatus =
+    rawDisabilityStatus === "Yes" || rawDisabilityStatus === "Prefer not to disclose"
+      ? rawDisabilityStatus
+      : "None";
+
+  return {
+    ...DEFAULT_SUPPLEMENTARY_PROFILE,
+    ...parsed,
+    disabilityStatus,
+    disabilityType: String(parsed.disabilityType ?? ""),
+    disabilityTypeCustom: String(parsed.disabilityTypeCustom ?? ""),
+    disabilitySeverity: String(parsed.disabilitySeverity ?? ""),
+    disabilityNotes: String(parsed.disabilityNotes ?? ""),
+    leadershipItems: normalizedLead,
+    academicQualifications: normalizedQuals,
+  };
+}
+
+export function hasNonDefaultSupplementaryData(data: SupplementaryProfileData): boolean {
+  return Boolean(
+    data.avatarDataUrl ||
+      data.displayNameOverride.trim() ||
+      data.phone.trim() ||
+      data.secondaryEmail.trim() ||
+      data.residentialAddress.trim() ||
+      data.dateOfBirth.trim() ||
+      data.institution.trim() ||
+      data.graduationYear.trim() ||
+      data.portfolioUrl.trim() ||
+      data.leadershipSummary.trim() ||
+      data.disabilityStatus !== "None" ||
+      data.disabilityType.trim() ||
+      data.disabilityNotes.trim() ||
+      data.leadershipItems.length > 0 ||
+      data.academicQualifications.length > 0 ||
+      data.enrollmentStatus !== DEFAULT_SUPPLEMENTARY_PROFILE.enrollmentStatus ||
+      data.preferredDestination !== DEFAULT_SUPPLEMENTARY_PROFILE.preferredDestination ||
+      data.bondPreference !== DEFAULT_SUPPLEMENTARY_PROFILE.bondPreference
+  );
+}
+
 export function loadSupplementaryProfile(userId?: string | null): SupplementaryProfileData {
   if (typeof window === "undefined") {
     return { ...DEFAULT_SUPPLEMENTARY_PROFILE };
@@ -169,42 +285,7 @@ export function loadSupplementaryProfile(userId?: string | null): SupplementaryP
   try {
     const raw = window.localStorage.getItem(storageKey(userId));
     if (!raw) return { ...DEFAULT_SUPPLEMENTARY_PROFILE };
-    const parsed = JSON.parse(raw) as Partial<SupplementaryProfileData>;
-    const rawLead = Array.isArray(parsed.leadershipItems) ? parsed.leadershipItems : [];
-    const normalizedLead: LeadershipHighlightItem[] = rawLead.map((item: unknown) => {
-      const rec = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
-      return {
-        id: String(rec.id || `lead-${Date.now()}`),
-        title: String(rec.title ?? rec.roleTitle ?? ""),
-        organization: String(rec.organization ?? ""),
-        period: String(rec.period ?? ""),
-        formattedDetails: String(rec.formattedDetails ?? rec.category ?? ""),
-      };
-    });
-    const rawQuals = Array.isArray(parsed.academicQualifications)
-      ? parsed.academicQualifications
-      : [];
-    const normalizedQuals: AcademicQualificationItem[] = rawQuals.map((q: unknown) => {
-      const rec = (q && typeof q === "object" ? q : {}) as Record<string, unknown>;
-      return {
-        id: String(rec.id || `qual-${Date.now()}`),
-        level: (rec.level as QualificationLevel) || "Degree",
-        examType: String(rec.examType ?? ""),
-        examTypeCustom: String(rec.examTypeCustom ?? ""),
-        status: (rec.status as QualificationStatus) || "Ongoing",
-        institution: String(rec.institution ?? ""),
-        program: String(rec.program ?? ""),
-        gradeOrCgpa: String(rec.gradeOrCgpa ?? ""),
-        period: String(rec.period ?? ""),
-        subjects: Array.isArray(rec.subjects) ? (rec.subjects as AcademicSubjectGrade[]) : [],
-      };
-    });
-    return {
-      ...DEFAULT_SUPPLEMENTARY_PROFILE,
-      ...parsed,
-      leadershipItems: normalizedLead,
-      academicQualifications: normalizedQuals,
-    };
+    return normalizeSupplementaryProfile(JSON.parse(raw));
   } catch {
     return { ...DEFAULT_SUPPLEMENTARY_PROFILE };
   }

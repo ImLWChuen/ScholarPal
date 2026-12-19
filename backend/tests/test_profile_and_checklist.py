@@ -1134,3 +1134,82 @@ async def test_complete_student_workspace_end_to_end_journey(
 
     notifs_after = (await async_client.get("/api/v1/notifications", headers=headers2)).json()
     assert len(notifs_after) >= 1
+
+
+@pytest.mark.asyncio
+async def test_supplementary_profile_persistence_and_rule6_guard(
+    async_client: AsyncClient,
+    async_db: async_sessionmaker[AsyncSession],
+    seeded_student: dict[str, str],
+) -> None:
+    headers = {"Authorization": f"Bearer {seeded_student['token_a']}"}
+    initial_supp = {
+        "displayNameOverride": "LOH WEI CHUEN",
+        "phoneCountryCode": "+60",
+        "phone": "17-519 2880",
+        "disabilityStatus": "Yes",
+        "disabilityType": "Visual Impairment",
+        "disabilitySeverity": "Mild",
+        "disabilityNotes": "JKM OKU registered",
+        "leadershipItems": [{"id": "l1", "title": "Creative Lead", "organization": "CSS USM"}],
+        "academicQualifications": [{"id": "q1", "level": "Degree", "institution": "USM"}],
+    }
+
+    create_res = await async_client.post(
+        "/api/v1/profiles",
+        json={
+            "study_level": "Undergraduate",
+            "cgpa": 3.74,
+            "household_income": 10000,
+            "supplementary_data": initial_supp,
+        },
+        headers=headers,
+    )
+    assert create_res.status_code == 201
+    assert create_res.json()["supplementary_data"] == initial_supp
+
+    # Update supplementary data directly without disturbing eligibility fields
+    updated_supp = {
+        **initial_supp,
+        "residentialAddress": "86, Tingkat Kikik 2, 13600 Perai, Pulau Pinang",
+        "avatarDataUrl": "data:image/jpeg;base64,/9j/4AAQSkZJRg==",
+    }
+    put_res = await async_client.put(
+        "/api/v1/profiles/me/supplementary",
+        json={"supplementary_data": updated_supp},
+        headers=headers,
+    )
+    assert put_res.status_code == 200
+    body = put_res.json()
+    assert body["cgpa"] == 3.74
+    assert body["household_income"] == 10000.0
+    assert body["supplementary_data"] == updated_supp
+
+    # Verify reload from DB via GET /profiles/me
+    get_res = await async_client.get("/api/v1/profiles/me", headers=headers)
+    assert get_res.status_code == 200
+    assert get_res.json()["supplementary_data"] == updated_supp
+
+    # Rule 6 still enforced for direct eligibility mutations on PUT /profiles/me
+    blocked_res = await async_client.put("/api/v1/profiles/me", headers=headers)
+    assert blocked_res.status_code == 409
+
+    # Reject oversized supplementary payloads (> 512 KB)
+    oversized_res = await async_client.put(
+        "/api/v1/profiles/me/supplementary",
+        json={"supplementary_data": {"avatarDataUrl": "a" * (520 * 1024)}},
+        headers=headers,
+    )
+    assert oversized_res.status_code == 422
+
+    # Confirm audit log recorded profile_supplementary_updated
+    async with async_db() as session:
+        logs = (
+            await session.scalars(
+                select(AuditLog).where(
+                    AuditLog.actor_id == seeded_student["user_a_id"],
+                    AuditLog.action == "profile_supplementary_updated",
+                )
+            )
+        ).all()
+        assert len(logs) == 1
