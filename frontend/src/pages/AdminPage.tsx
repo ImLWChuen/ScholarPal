@@ -66,7 +66,7 @@ function isVisibleInFilter(filter: QueueFilter, status: string): boolean {
 }
 
 function formatDateTime(iso: string | null | undefined): string {
-  if (!iso) return "—";
+  if (!iso) return "-";
   const parsed = new Date(iso);
   if (Number.isNaN(parsed.getTime())) return iso;
   return parsed.toLocaleString("en-MY", {
@@ -105,7 +105,7 @@ function VerificationEvidence({ insight }: { insight?: RequirementVerificationIn
     <strong>Evidence verdict · {insight.jev_label ?? "Awaiting verification"}</strong>
     {insight.confidence != null && <span>Confidence {(100 * insight.confidence).toFixed(1)}%</span>}
     {insight.probabilities && <div>{["supported","contradicted","unclear"].map(k =>
-      <span key={k}>{k} {insight.probabilities?.[k] == null ? "—" : `${(100 * insight.probabilities[k]).toFixed(1)}%`}　</span>)}</div>}
+      <span key={k}>{k} {insight.probabilities?.[k] == null ? "-" : `${(100 * insight.probabilities[k]).toFixed(1)}%`}　</span>)}</div>}
   </section>;
 }
 
@@ -728,7 +728,7 @@ export const AdminPage: React.FC = () => {
                         )}
                       </td>
                       <td>
-                        <span className="text-sm font-mono">{ret.http_status_code ?? "—"}</span>
+                        <span className="text-sm font-mono">{ret.http_status_code ?? "-"}</span>
                       </td>
                       <td>
                         <span className="text-sm">{formatDateTime(ret.retrieved_at)}</span>
@@ -739,7 +739,7 @@ export const AdminPage: React.FC = () => {
                             ? ret.error
                             : ret.content_hash
                               ? `sha256:${ret.content_hash.slice(0, 12)}...`
-                              : "—"}
+                              : "-"}
                         </span>
                       </td>
                     </tr>
@@ -979,7 +979,7 @@ export const AdminPage: React.FC = () => {
                                       <strong>{doc.name}</strong>{" "}
                                       {doc.is_mandatory ? "(Mandatory)" : "(Optional)"}
                                       {doc.format_instructions
-                                        ? ` — ${doc.format_instructions}`
+                                        ? `: ${doc.format_instructions}`
                                         : ""}
                                     </li>
                                   ))}
@@ -1043,7 +1043,7 @@ export const AdminPage: React.FC = () => {
                                     {formatDateTime(entry.timestamp)}
                                     {typeof entry.changes?.notes === "string" &&
                                     entry.changes.notes
-                                      ? ` — "${entry.changes.notes}"`
+                                      ? `: "${entry.changes.notes}"`
                                       : ""}
                                   </li>
                                 ))}
@@ -1059,7 +1059,7 @@ export const AdminPage: React.FC = () => {
                   {isClarificationOnly ? (
                     <div className="review-actions-bar" style={{ justifyContent: "space-between", gap: "0.75rem" }}>
                       <span className="text-sm text-muted">
-                        Missing application cycle — re-extract with an open cycle before publishing,
+                        Missing application cycle: re-extract with an open cycle before publishing,
                         or dismiss this clarification if no longer active.
                       </span>
                       <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>

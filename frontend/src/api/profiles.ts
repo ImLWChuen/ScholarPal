@@ -72,6 +72,15 @@ export async function createMyProfile(
   });
 }
 
+export async function updateMySupplementaryProfile(
+  supplementaryData: Record<string, unknown>
+): Promise<StudentProfileRead> {
+  return apiClient<StudentProfileRead>("/api/v1/profiles/me/supplementary", {
+    method: "PUT",
+    body: JSON.stringify({ supplementary_data: supplementaryData }),
+  });
+}
+
 export async function createProfileChangeProposal(
   overrides: SimulationOverrides
 ): Promise<ProfileChangeProposalResponse> {

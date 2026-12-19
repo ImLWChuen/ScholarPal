@@ -32,7 +32,7 @@ const REPORT_CATEGORIES = [
 const QUICK_FAQS = [
   {
     q: "Why does a scholarship say 'Not Disclosed' or 'Needs Clarification'?",
-    a: "ScholarPal evaluates eligibility deterministically. If a required field (such as household income or CGPA) is missing or optional, we never guess—update your Profile or use the Clarification chips on the scholarship page.",
+    a: "ScholarPal evaluates eligibility deterministically. If a required field (such as household income or CGPA) is missing or optional, we never guess. Update your Profile or use the Clarification chips on the scholarship page.",
   },
   {
     q: "Can ScholarPal submit my scholarship application automatically?",

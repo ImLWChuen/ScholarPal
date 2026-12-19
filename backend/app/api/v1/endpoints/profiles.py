@@ -12,6 +12,7 @@ from app.domain.profile_preparation.models import StudentProfile, User
 from app.domain.profile_preparation.schemas import (
     StudentProfileCreateRequest,
     StudentProfileRead,
+    StudentProfileSupplementaryUpdate,
 )
 from app.repositories import profile_repository
 from app.repositories.audit_repository import audit_log_repository
@@ -105,6 +106,30 @@ async def update_my_profile(
             "proposal_endpoint": "/api/v1/eligibility/profile-changes",
         },
     )
+
+
+@router.put("/me/supplementary", response_model=StudentProfileRead)
+async def update_my_supplementary_profile(
+    request: Request,
+    payload: StudentProfileSupplementaryUpdate,
+    current_user: User = Depends(require_student),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Persist non-eligibility supplementary profile data (avatar, contact, disability, etc.)."""
+    profile = await profile_repository.get_or_create(db, user_id=current_user.id)
+    profile.supplementary_data = dict(payload.supplementary_data)
+    await db.commit()
+    await db.refresh(profile)
+    await audit_log_repository.record_event(
+        db,
+        actor_id=current_user.id,
+        action="profile_supplementary_updated",
+        entity_type="student_profile",
+        entity_id=profile.id,
+        changes={"keys": sorted(payload.supplementary_data.keys())},
+        ip_address=get_client_ip(request),
+    )
+    return profile
 
 
 @router.delete("/me")

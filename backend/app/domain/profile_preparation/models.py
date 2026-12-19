@@ -64,6 +64,8 @@ class StudentProfile(Base):
     intended_field: Mapped[str | None] = mapped_column(String, nullable=True)
     # Rule 5: Unknown values stay unknown (NULL), never zero
     household_income: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # Non-eligibility supplementary profile data (avatar, contact, disability, qualifications)
+    supplementary_data: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
