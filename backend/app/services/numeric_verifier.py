@@ -101,6 +101,13 @@ def _claimed_date_value(value: Any) -> date:
         return _date_value(token)
 
 
+_ANNUAL_PERIOD = re.compile(
+    r"\b(?:per\s+annum|per\s+year|annually|yearly|a\s+year|setahun|tahunan)\b"
+    r"|\bp\.a\.(?!\w)|/\s*(?:year|yr|annum)\b",
+    re.I,
+)
+
+
 def verify_numeric_claim(
     *,
     req_type: str,
@@ -141,6 +148,16 @@ def verify_numeric_claim(
 
     def defer():
         return outcome("requires_semantic_verification", "The requirement needs contextual review.")
+
+    if req_type in {"household_income", "household_income_max"} and (
+        annual := _ANNUAL_PERIOD.search(text)
+    ):
+        if annual.group() not in qualifiers:
+            qualifiers.append(annual.group())
+        return outcome(
+            "annual_income_unit_requires_review",
+            "Income threshold uses an annual period while eligibility evaluates RM/month.",
+        )
 
     if req_type == "deadline":
         dates = _DATE.findall(text)

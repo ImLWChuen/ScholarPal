@@ -549,6 +549,7 @@ class AdminReviewDraftUpdateRequest(BaseModel):
     required_documents: list[DraftRequiredDocumentPatch] | None = None
     notes: str | None = Field(default=None, max_length=2000)
     expected_status: VersionStatus | None = None
+    expected_revision: str | None = Field(default=None, min_length=1, max_length=128)
 
     @model_validator(mode="after")
     def validate_patch(self):
@@ -556,7 +557,8 @@ class AdminReviewDraftUpdateRequest(BaseModel):
             raise ValueError("Choose a deadline or clear it.")
         if not self.clear_deadline and not any(
             getattr(self, k) is not None
-            for k in self.model_fields_set - {"expected_status", "clear_deadline"}
+            for k in self.model_fields_set
+            - {"expected_status", "expected_revision", "clear_deadline"}
         ):
             raise ValueError("Supply a draft correction or revision notes.")
         for items in (self.requirements, self.required_documents):
@@ -567,6 +569,7 @@ class AdminReviewDraftUpdateRequest(BaseModel):
 
 
 class AdminReviewDetail(AdminReviewQueueItem):
+    content_revision: str | None = None
     """Detailed version, source snapshot, child criteria, and evidence payload."""
 
     description: str | None = None
@@ -589,6 +592,7 @@ class AdminReviewDecisionRequest(BaseModel):
     decision: AdminReviewDecision
     notes: str | None = Field(default=None, max_length=2000)
     expected_status: VersionStatus | None = None
+    expected_revision: str | None = Field(default=None, min_length=1, max_length=128)
 
     @field_validator("notes", mode="before")
     @classmethod

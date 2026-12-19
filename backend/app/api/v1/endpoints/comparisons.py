@@ -41,19 +41,25 @@ class ComparisonRoute(APIRoute):
             try:
                 response = await handle(request)
             except ComparisonItemNotFoundError as exc:
-                raise HTTPException(status_code=404, detail=str(exc)) from exc
+                response = JSONResponse(status_code=404, content={"detail": str(exc)})
             except ComparisonConflictError as exc:
-                raise HTTPException(
+                response = JSONResponse(
                     status_code=409,
-                    detail={
-                        "code": exc.code,
-                        "message": exc.message,
-                        "max_items": exc.max_items,
-                        "current_items": [
-                            item.model_dump(mode="json") for item in (exc.current_items or [])
-                        ],
+                    content={
+                        "detail": {
+                            "code": exc.code,
+                            "message": exc.message,
+                            "max_items": exc.max_items,
+                            "current_items": [
+                                item.model_dump(mode="json") for item in (exc.current_items or [])
+                            ],
+                        }
                     },
-                ) from exc
+                )
+            except HTTPException as exc:
+                response = JSONResponse(
+                    status_code=exc.status_code, content={"detail": exc.detail}, headers=exc.headers
+                )
             except RequestValidationError as exc:
                 # Validation details may contain the original non-finite JSON number.
                 response = JSONResponse(

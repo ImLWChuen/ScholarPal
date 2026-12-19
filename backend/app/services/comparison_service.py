@@ -352,9 +352,10 @@ class ComparisonService:
         )
 
     async def _load_board(
-        self, db: AsyncSession, student_id: str
+        self, db: AsyncSession, student_id: str, *, lock: bool = True
     ) -> tuple[list[ComparisonItemRef], bool]:
-        await comparison_repository.lock_current_board(db, student_id=student_id)
+        if lock:
+            await comparison_repository.lock_current_board(db, student_id=student_id)
         board = await comparison_repository.get_current_board(db, student_id=student_id)
         refs: list[ComparisonItemRef] = []
         if board is None:
@@ -413,9 +414,13 @@ class ComparisonService:
     async def get_current(
         self, db: AsyncSession, student_id: str, cost: ComparisonCostInput
     ) -> ComparisonBoardResponse:
-        refs, dirty = await self._load_board(db, student_id)
+        refs, dirty = await self._load_board(db, student_id, lock=False)
         resolved = await self._resolve_items(db, student_id, refs)
         kept, pruned = self._prune(refs, resolved)
+        if dirty or pruned:
+            refs, dirty = await self._load_board(db, student_id)
+            resolved = await self._resolve_items(db, student_id, refs)
+            kept, pruned = self._prune(refs, resolved)
         return await self._board_response(
             db, student_id, kept, resolved, cost, pruned=pruned, save=dirty or bool(pruned)
         )
@@ -435,8 +440,33 @@ class ComparisonService:
         incoming = ComparisonItemRef(item_type=request.item_type, item_id=request.item_id)
         refs, dirty = await self._load_board(db, student_id)
         resolved = await self._resolve_items(db, student_id, [incoming, *refs])
-        _require_item(resolved, incoming)
         kept, pruned = self._prune(refs, resolved)
+        try:
+            updated = self._updated_items(request, incoming, kept, resolved)
+        except (ComparisonItemNotFoundError, ComparisonConflictError):
+            if dirty or pruned:
+                await comparison_repository.save_current_board_items(
+                    db, student_id=student_id, items=kept
+                )
+            raise
+        return await self._board_response(
+            db,
+            student_id,
+            updated,
+            resolved,
+            request,
+            pruned=pruned,
+            save=dirty or bool(pruned) or updated != kept,
+        )
+
+    @staticmethod
+    def _updated_items(
+        request: ComparisonAddItemRequest,
+        incoming: ComparisonItemRef,
+        kept: list[ComparisonItemRef],
+        resolved: dict[str, ResolvedItem],
+    ) -> list[ComparisonItemRef]:
+        _require_item(resolved, incoming)
         updated = kept.copy()
         if request.replace_item_type is not None:
             target = ComparisonItemRef(
@@ -468,15 +498,7 @@ class ComparisonService:
                     summaries,
                 )
             updated.append(incoming)
-        return await self._board_response(
-            db,
-            student_id,
-            updated,
-            resolved,
-            request,
-            pruned=pruned,
-            save=dirty or bool(pruned) or updated != kept,
-        )
+        return updated
 
     async def remove_item(
         self,

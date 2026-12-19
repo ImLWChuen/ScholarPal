@@ -23,6 +23,8 @@ from app.domain.eligibility_impact.models import Requirement
 from app.domain.extraction_review.models import EvidenceCheck, ExtractionReview, RequiredDocument
 from app.domain.extraction_review.schemas import (
     EvidenceVerificationHandoff,
+    RequirementOperator,
+    RequirementType,
     StructuredScholarshipExtraction,
 )
 from app.domain.scholarship_discovery.models import Retrieval, ScholarshipVersion, Source
@@ -149,6 +151,7 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
         *,
         retrieval_id: str,
         source: Source | None,
+        source_id: str,
         provider: str,
         retrieval_url: str,
         title: str,
@@ -162,7 +165,7 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
         linked_scholarships = [
             sch
             for sch in await self.repository.get_scholarships_linked_to_retrieval(db, retrieval_id)
-            if sch.provider == provider
+            if sch.provider == provider and sch.source_id == source_id
         ]
         if linked_scholarships:
             candidate_keys = {k for k in (model_programme_key, canonical_key, title_key) if k}
@@ -182,6 +185,7 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
                 if canonical_key:
                     existing_owner = await self.repository.find_scholarship(
                         db,
+                        source_id=source_id,
                         provider=provider,
                         programme_key=canonical_key,
                     )
@@ -201,7 +205,7 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
             elif not is_entry_url and linked_scholarships[0].programme_key:
                 return linked_scholarships[0].programme_key
 
-        source_id = source.id if source is not None else None
+        effective_source_id = source.id if source is not None else source_id
         if canonical_key is None:
             return model_programme_key
 
@@ -211,7 +215,7 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
             programme_key=canonical_key,
             official_portal_url=retrieval_url,
             title=title,
-            source_id=source_id,
+            source_id=effective_source_id,
         )
         if canonical_match is not None:
             return canonical_key
@@ -223,7 +227,7 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
                 programme_key=model_programme_key,
                 official_portal_url=retrieval_url,
                 title=title,
-                source_id=source_id,
+                source_id=effective_source_id,
             )
             if model_match is not None:
                 return model_programme_key
@@ -235,7 +239,7 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
                 programme_key=url_key,
                 official_portal_url=retrieval_url,
                 title=title,
-                source_id=source_id,
+                source_id=effective_source_id,
             )
             if (
                 legacy_match is not None
@@ -291,7 +295,7 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
             StructuredScholarshipExtraction,
         )
 
-        provider = extracted.provider or default_provider
+        provider = (default_provider or "").strip() or extracted.provider
         cycle = resolve_application_cycle(snapshot_text, extracted.application_cycle)
 
         version: ScholarshipVersion | None = None
@@ -317,6 +321,7 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
             source = await self.repository.get_source_by_id(db, source_id)
             programme_key = await self._resolve_programme_key(
                 db,
+                source_id=source_id,
                 retrieval_id=retrieval_id,
                 source=source,
                 provider=provider,
@@ -398,6 +403,37 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
                 created_documents.append(doc)
 
             if extracted.ambiguous_conditions:
+                for condition in extracted.ambiguous_conditions:
+                    value = (
+                        condition.reason
+                        or condition.source_excerpt
+                        or "Ambiguous eligibility condition requires clarification"
+                    )
+                    existing = next(
+                        (
+                            row
+                            for row in created_requirements
+                            if row.type == RequirementType.SUBJECTIVE_REQUIREMENT.value
+                            and row.source_excerpt == condition.source_excerpt
+                            and row.value == value
+                        ),
+                        None,
+                    )
+                    if existing is not None:
+                        existing.is_mandatory = existing.is_subjective = True
+                        continue
+                    requirement = Requirement(
+                        id=f"req_{uuid.uuid4().hex[:12]}",
+                        scholarship_version_id=version.id,
+                        type=RequirementType.SUBJECTIVE_REQUIREMENT.value,
+                        operator=RequirementOperator.EQ.value,
+                        value=value,
+                        is_mandatory=True,
+                        is_subjective=True,
+                        source_excerpt=condition.source_excerpt,
+                    )
+                    db.add(requirement)
+                    created_requirements.append(requirement)
                 clarification = self._build_clarification_record(
                     scholarship_id=scholarship.id,
                     retrieval=retrieval,

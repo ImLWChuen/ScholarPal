@@ -184,7 +184,7 @@ async def test_unavailable_and_baseline(monkeypatch):
         create_evidence_verifier("missing")
 
 
-async def test_version_review(async_db):
+async def test_version_review(async_db, monkeypatch):
     async with async_db() as db:
         url = "https://example.test"
         db.add_all(
@@ -255,3 +255,17 @@ async def test_version_review(async_db):
             assert item.latest_jev_verdict == label
             assert all(c.jev_label == label for c in detail.evidence_checks)
             assert all(row.jev_label == raw for row in rows)
+
+        original = service.verify_handoffs
+
+        async def edit_during_verification(**kwargs):
+            assert not db.in_transaction()
+            async with async_db() as other:
+                req = await other.get(Requirement, "a")
+                req.value = 22
+                await other.commit()
+            return await original(**kwargs)
+
+        monkeypatch.setattr(service, "verify_handoffs", edit_during_verification)
+        checked = await service.verify_version(db, "v", verifier=verifier)
+        assert [row.requirement_id for row in checked] == ["b"]
