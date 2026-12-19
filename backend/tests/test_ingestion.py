@@ -1168,6 +1168,98 @@ async def test_jpa_unreadable_pdf_attachment_flags_version_clarification(async_d
         assert matched is not None
         assert matched.id == "sch-legacy-html"
 
+        # Matching by source_id + programme_key bridges provider display-name variants
+        seeded_alias = Scholarship(
+            id="sch-jpa-provider-alias",
+            source_id="src-jpa-penajaan",
+            title="JPA Alias Programme",
+            provider="Jabatan Perkhidmatan Awam (JPA)",
+            programme_key="jpa-alias-programme",
+            official_portal_url="https://penajaan.jpa.gov.my/alias.html",
+            status="open",
+            freshness=FreshnessStatus.FRESH.value,
+        )
+        db.add(seeded_alias)
+        await db.commit()
+
+        alias_match = await retrieval_repository.find_scholarship(
+            db,
+            provider="JPA Penajaan (eSila)",
+            programme_key="jpa-alias-programme",
+            official_portal_url="https://penajaan.jpa.gov.my/alias.html",
+            title="JPA Alias Programme",
+            source_id="src-jpa-penajaan",
+        )
+        assert alias_match is not None
+        assert alias_match.id == "sch-jpa-provider-alias"
+
+        # Ambiguous source_id + programme_key across multiple provider strings raises explicitly
+        from app.repositories.retrieval_repository import AmbiguousScholarshipMatchError
+
+        second_alias = Scholarship(
+            id="sch-jpa-provider-alias-2",
+            source_id="src-jpa-penajaan",
+            title="JPA Alias Programme Duplicate",
+            provider="JPA Legacy Display Name",
+            programme_key="jpa-alias-programme",
+            official_portal_url="https://penajaan.jpa.gov.my/alias.html",
+            status="open",
+            freshness=FreshnessStatus.FRESH.value,
+        )
+        db.add(second_alias)
+        await db.commit()
+
+        with pytest.raises(AmbiguousScholarshipMatchError):
+            await retrieval_repository.find_scholarship(
+                db,
+                provider="JPA Penajaan (eSila)",
+                programme_key="jpa-alias-programme",
+                official_portal_url="https://penajaan.jpa.gov.my/alias.html",
+                title="JPA Alias Programme",
+                source_id="src-jpa-penajaan",
+            )
+
+        # Replaying an older snapshot (R1 -> V1) after a newer snapshot (R2 -> V2)
+        # attaches the new PDF warning to V1, not V2.
+        v2_snapshot = (
+            "# Program Penajaan Nasional (PPN)\n\n"
+            "2027 intake updated for Malaysian SPM leavers.\n"
+            "Minimum 10A+ in SPM."
+        )
+        _, res_v2 = await ingestion_service.ingest_and_process_retrieval(
+            db,
+            RetrievalIngestRequest(
+                source_id="src-jpa-penajaan",
+                url=jpa_url,
+                status=RetrievalStatus.SUCCESS,
+                http_status_code=200,
+                cleaned_snapshot=v2_snapshot,
+                title="Program Penajaan Nasional (PPN)",
+                programme_key="program-penajaan-nasional-ppn",
+            ),
+        )
+        assert res_v2 is not None and len(res_v2.created_versions) == 1
+        version_v2 = res_v2.created_versions[0]
+        assert version_v2.id != version.id
+
+        _, replay_r1 = await ingestion_service.ingest_and_process_retrieval(
+            db,
+            RetrievalIngestRequest(
+                source_id="src-jpa-penajaan",
+                url=jpa_url,
+                status=RetrievalStatus.SUCCESS,
+                http_status_code=200,
+                cleaned_snapshot=snapshot,
+                title="Program Penajaan Nasional (PPN)",
+                programme_key="program-penajaan-nasional-ppn",
+                attachment_urls=[pdf_url],
+                attachment_warnings=[f"Failed to download PDF ({pdf_url}): HTTP 502 error"],
+            ),
+        )
+        assert replay_r1 is not None and replay_r1.claim_status == "duplicate_skipped"
+        assert len(replay_r1.clarifications) == 1
+        assert replay_r1.clarifications[0].extracted_data["scholarship_version_id"] == version.id
+
 
 @pytest.mark.asyncio
 async def test_list_retrieval_sources_and_filter_history_by_source(async_db, async_client):
@@ -1270,3 +1362,226 @@ async def test_list_retrieval_sources_and_filter_history_by_source(async_db, asy
     khazanah_rows = khazanah_resp.json()
     assert len(khazanah_rows) == 1
     assert khazanah_rows[0]["source_id"] == "src-yayasan-khazanah"
+
+
+@pytest.mark.asyncio
+async def test_find_scholarship_prefers_exact_source_key_over_legacy_variant(async_db):
+    async with async_db() as db:
+        db.add_all(
+            [
+                Source(
+                    id="src-exact",
+                    name="Exact Source",
+                    base_url="https://exact.example.my",
+                    config={"spider_name": "exact"},
+                    schedule="0 2 * * *",
+                    is_active=True,
+                ),
+                Source(
+                    id="src-other",
+                    name="Other Source",
+                    base_url="https://other.example.my",
+                    config={"spider_name": "other"},
+                    schedule="0 2 * * *",
+                    is_active=True,
+                ),
+            ]
+        )
+        db.add_all(
+            [
+                Scholarship(
+                    id="sch-exact-source-alias",
+                    source_id="src-exact",
+                    title="Exact Source Programme",
+                    provider="Alias Provider Name",
+                    programme_key="shared-programme",
+                    official_portal_url="https://exact.example.my/shared-programme",
+                    status="open",
+                    freshness=FreshnessStatus.FRESH.value,
+                ),
+                Scholarship(
+                    id="sch-other-legacy-html",
+                    source_id="src-other",
+                    title="Other Legacy HTML Programme",
+                    provider="Current Provider Name",
+                    programme_key="shared-programme.html",
+                    official_portal_url="https://other.example.my/shared-programme.html",
+                    status="open",
+                    freshness=FreshnessStatus.FRESH.value,
+                ),
+            ]
+        )
+        await db.commit()
+
+        matched = await retrieval_repository.find_scholarship(
+            db,
+            provider="Current Provider Name",
+            programme_key="shared-programme",
+            official_portal_url="https://exact.example.my/shared-programme",
+            title="Exact Source Programme",
+            source_id="src-exact",
+        )
+        assert matched is not None
+        assert matched.id == "sch-exact-source-alias"
+
+
+@pytest.mark.asyncio
+async def test_ingestion_endpoint_returns_409_on_ambiguous_scholarship_match(
+    async_db, async_client
+):
+    from app.core.config import settings
+
+    await _seed_khazanah_source(async_db)
+    async with async_db() as db:
+        db.add_all(
+            [
+                Scholarship(
+                    id="sch-ambig-1",
+                    source_id="src-yayasan-khazanah",
+                    title="Global Ambiguous One",
+                    provider="Alias One",
+                    programme_key="ambiguous-global",
+                    official_portal_url="https://www.yayasankhazanah.com.my/ambiguous-global",
+                    status="open",
+                    freshness=FreshnessStatus.FRESH.value,
+                ),
+                Scholarship(
+                    id="sch-ambig-2",
+                    source_id="src-yayasan-khazanah",
+                    title="Global Ambiguous Two",
+                    provider="Alias Two",
+                    programme_key="ambiguous-global",
+                    official_portal_url="https://www.yayasankhazanah.com.my/ambiguous-global",
+                    status="open",
+                    freshness=FreshnessStatus.FRESH.value,
+                ),
+            ]
+        )
+        await db.commit()
+
+    resp = await async_client.post(
+        "/api/v1/ingestion/retrievals",
+        headers={"X-Ingestion-Token": settings.INGESTION_API_KEY},
+        json={
+            "source_id": "src-yayasan-khazanah",
+            "url": "https://www.yayasankhazanah.com.my/ambiguous-global",
+            "status": "success",
+            "http_status_code": 200,
+            "title": "Global Ambiguous",
+            "programme_key": "ambiguous-global",
+            "cleaned_snapshot": "Global Ambiguous 2027 intake.",
+        },
+    )
+    assert resp.status_code == 409
+    assert "Multiple scholarships share" in resp.json()["detail"]
+
+    # The failed claim must be released so subsequent replays are not stuck pending.
+    async with async_db() as db:
+        claims = (await db.scalars(select(RetrievalProcessingClaim))).all()
+        assert claims == []
+
+
+@pytest.mark.asyncio
+async def test_versionless_duplicate_attachment_warnings_dedupe_by_snapshot_provenance(async_db):
+    await _seed_khazanah_source(async_db)
+    pdf_url = "https://www.yayasankhazanah.com.my/files/brochure.pdf"
+    warning_text = f"Unreadable PDF ({pdf_url}): scanned or image-only PDF"
+    url_a = "https://www.yayasankhazanah.com.my/programmes/versionless-a"
+    url_b = "https://www.yayasankhazanah.com.my/programmes/versionless-b"
+
+    async with async_db() as db:
+        scholarship = Scholarship(
+            id="sch-versionless",
+            source_id="src-yayasan-khazanah",
+            title="Versionless Programme",
+            provider="Yayasan Khazanah",
+            programme_key="versionless-programme",
+            official_portal_url=url_a,
+            status="open",
+            freshness=FreshnessStatus.FRESH.value,
+        )
+        ret_a1 = Retrieval(
+            id="ret-vl-a1",
+            source_id="src-yayasan-khazanah",
+            url=url_a,
+            status=RetrievalStatus.SUCCESS.value,
+            http_status_code=200,
+            cleaned_snapshot="Snapshot A content without cycle.",
+            content_hash=compute_content_hash("Snapshot A content without cycle."),
+        )
+        ret_a2_dup = Retrieval(
+            id="ret-vl-a2",
+            source_id="src-yayasan-khazanah",
+            url=url_a,
+            status=RetrievalStatus.SUCCESS.value,
+            http_status_code=200,
+            cleaned_snapshot="Snapshot A content without cycle.",
+            content_hash=compute_content_hash("Snapshot A content without cycle."),
+        )
+        ret_a3_new_hash = Retrieval(
+            id="ret-vl-a3",
+            source_id="src-yayasan-khazanah",
+            url=url_a,
+            status=RetrievalStatus.SUCCESS.value,
+            http_status_code=200,
+            cleaned_snapshot="Snapshot A revised content without cycle.",
+            content_hash=compute_content_hash("Snapshot A revised content without cycle."),
+        )
+        ret_b_new_url = Retrieval(
+            id="ret-vl-b1",
+            source_id="src-yayasan-khazanah",
+            url=url_b,
+            status=RetrievalStatus.SUCCESS.value,
+            http_status_code=200,
+            cleaned_snapshot="Snapshot A revised content without cycle.",
+            content_hash=compute_content_hash("Snapshot A revised content without cycle."),
+        )
+        db.add_all([scholarship, ret_a1, ret_a2_dup, ret_a3_new_hash, ret_b_new_url])
+        await db.commit()
+
+        created_1 = await ingestion_service._record_duplicate_attachment_warnings(
+            db,
+            retrieval=ret_a1,
+            default_title="Versionless Programme",
+            default_programme_key="versionless-programme",
+            attachment_urls=[pdf_url],
+            attachment_warnings=[warning_text],
+        )
+        assert len(created_1) == 1
+        assert created_1[0].extracted_data["scholarship_version_id"] is None
+        assert created_1[0].extracted_data["content_hash"] == ret_a1.content_hash
+
+        # Same (url, content_hash) and same warning deduplicates.
+        created_dup = await ingestion_service._record_duplicate_attachment_warnings(
+            db,
+            retrieval=ret_a2_dup,
+            default_title="Versionless Programme",
+            default_programme_key="versionless-programme",
+            attachment_urls=[pdf_url],
+            attachment_warnings=[warning_text],
+        )
+        assert created_dup == []
+
+        # Different content_hash with identical warning creates a new review.
+        created_new_hash = await ingestion_service._record_duplicate_attachment_warnings(
+            db,
+            retrieval=ret_a3_new_hash,
+            default_title="Versionless Programme",
+            default_programme_key="versionless-programme",
+            attachment_urls=[pdf_url],
+            attachment_warnings=[warning_text],
+        )
+        assert len(created_new_hash) == 1
+        assert created_new_hash[0].extracted_data["content_hash"] == ret_a3_new_hash.content_hash
+
+        # Different source_url with same content_hash and warning creates a new review.
+        created_new_url = await ingestion_service._record_duplicate_attachment_warnings(
+            db,
+            retrieval=ret_b_new_url,
+            default_title="Versionless Programme",
+            default_programme_key="versionless-programme",
+            attachment_urls=[pdf_url],
+            attachment_warnings=[warning_text],
+        )
+        assert len(created_new_url) == 1
+        assert created_new_url[0].source_url == url_b

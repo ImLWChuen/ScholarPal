@@ -216,6 +216,104 @@ def test_seed_data_sync_backfills_missing_source_config(sync_session: Session):
     assert updated.config["crawl_delay"] == 9
 
 
+def test_seed_data_sync_updates_legacy_portal_urls(sync_session: Session):
+    """Verify re-seeding replaces legacy broken URLs without clobbering custom admin overrides."""
+    expected_ppn_url = (
+        "https://penajaan.jpa.gov.my/info-penajaan/latihan-sebelum-perkhidmatan/"
+        "program-pelajar/program-penajaan-nasional-ppn.html"
+    )
+    expected_khazanah_url = (
+        "https://www.yayasankhazanah.com.my/scholarship-programmes/"
+        "khazanah-global-scholarship-programme"
+    )
+    legacy_ppn = Scholarship(
+        id="sch-jpa-ppn-2026",
+        title="JPA Program Penajaan Nasional (PPN) 2026",
+        provider="Jabatan Perkhidmatan Awam (JPA)",
+        official_portal_url="https://esilav2.jpa.gov.my",
+        status="open",
+        freshness="fresh",
+        is_demo=False,
+    )
+    legacy_khazanah = Scholarship(
+        id="sch-khazanah-global-2026",
+        title="Yayasan Khazanah Global Scholarship Programme 2026",
+        provider="Yayasan Khazanah",
+        official_portal_url="https://www.yayasankhazanah.com.my/scholarships/global",
+        status="open",
+        freshness="fresh",
+        is_demo=False,
+    )
+    sync_session.add_all([legacy_ppn, legacy_khazanah])
+    sync_session.commit()
+
+    seed_data_sync(sync_session)
+
+    updated_ppn = sync_session.get(Scholarship, "sch-jpa-ppn-2026")
+    updated_khazanah = sync_session.get(Scholarship, "sch-khazanah-global-2026")
+    assert updated_ppn is not None
+    assert updated_ppn.official_portal_url == expected_ppn_url
+    assert updated_khazanah is not None
+    assert updated_khazanah.official_portal_url == expected_khazanah_url
+
+    # A custom admin-updated URL must not be overwritten on re-seed.
+    custom_url = "https://penajaan.jpa.gov.my/custom-ppn-override.html"
+    updated_ppn.official_portal_url = custom_url
+    sync_session.commit()
+
+    seed_data_sync(sync_session)
+    assert sync_session.get(Scholarship, "sch-jpa-ppn-2026").official_portal_url == custom_url
+
+
+def test_seed_data_sync_preserves_conflicting_rows_without_crashing(sync_session: Session):
+    """Verify re-seeding detects global (provider, key) conflicts even with null source_id."""
+    seed_data_sync(sync_session)
+    khazanah = sync_session.get(Scholarship, "sch-khazanah-global-2026")
+    jpa = sync_session.get(Scholarship, "sch-jpa-ppn-2026")
+    assert khazanah is not None and jpa is not None
+    assert khazanah.programme_key == "khazanah-global-scholarship-programme"
+    assert jpa.programme_key == "program-penajaan-nasional-ppn"
+
+    # Simulate legacy unkeyed Khazanah row with source_id=None alongside an existing crawled twin.
+    khazanah.source_id = None
+    khazanah.programme_key = None
+    jpa.programme_key = None
+    sync_session.flush()
+
+    crawled_khazanah = Scholarship(
+        id="sch_crawled_khazanah_global",
+        source_id="src-yayasan-khazanah",
+        title="Khazanah Global Scholarship Programme",
+        provider="Yayasan Khazanah",
+        programme_key="khazanah-global-scholarship-programme",
+        official_portal_url=khazanah.official_portal_url,
+        status="open",
+        freshness="fresh",
+        is_demo=False,
+    )
+    crawled_jpa = Scholarship(
+        id="sch_crawled_jpa_ppn",
+        source_id="src-jpa-penajaan",
+        title="Program Penajaan Nasional (PPN)",
+        provider="JPA Penajaan (eSila)",
+        programme_key="program-penajaan-nasional-ppn",
+        official_portal_url=jpa.official_portal_url,
+        status="open",
+        freshness="fresh",
+        is_demo=False,
+    )
+    sync_session.add_all([crawled_khazanah, crawled_jpa])
+    sync_session.commit()
+
+    # Re-seeding must not raise IntegrityError and must preserve both existing records intact.
+    seed_data_sync(sync_session)
+
+    assert sync_session.get(Scholarship, "sch_crawled_khazanah_global") is not None
+    assert sync_session.get(Scholarship, "sch_crawled_jpa_ppn") is not None
+    assert sync_session.get(Scholarship, "sch-khazanah-global-2026").programme_key is None
+    assert sync_session.get(Scholarship, "sch-jpa-ppn-2026").programme_key is None
+
+
 def test_seed_dev_admin_user_from_env_and_skip_in_production(
     sync_session: Session, monkeypatch: pytest.MonkeyPatch
 ):

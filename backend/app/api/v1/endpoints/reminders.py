@@ -5,12 +5,12 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db, require_student
-from app.domain.audit_notifications.models import Reminder
+from app.domain.audit_notifications.models import AuditLog, Reminder
 from app.domain.audit_notifications.schemas import ReminderCreateRequest, ReminderRead
 from app.domain.profile_preparation.models import User
 from app.domain.scholarship_discovery.models import Scholarship
@@ -158,6 +158,15 @@ async def create_reminder(
         is_sent=False,
     )
     try:
+        if reminder_key is not None:
+            await db.execute(
+                delete(AuditLog).where(
+                    AuditLog.actor_id == current_user.id,
+                    AuditLog.action == "reminder_cancelled",
+                    AuditLog.entity_type == "reminder_key",
+                    AuditLog.entity_id == reminder_key,
+                )
+            )
         return await reminder_repository.create(db, reminder)
     except IntegrityError as exc:
         await db.rollback()
@@ -174,10 +183,23 @@ async def cancel_reminder(
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """Cancel/delete a reminder scoped to the authenticated student."""
-    deleted = await reminder_repository.delete_scoped(db, id=id, user_id=current_user.id)
-    if not deleted:
+    existing = await reminder_repository.get_by_id_scoped(db, id=id, user_id=current_user.id)
+    if not existing:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Reminder not found",
         )
+    if existing.reminder_key:
+        db.add(
+            AuditLog(
+                id=f"aud_{uuid.uuid4().hex[:16]}",
+                actor_id=current_user.id,
+                action="reminder_cancelled",
+                entity_type="reminder_key",
+                entity_id=existing.reminder_key,
+                changes={"reminder_id": existing.id, "reminder_type": existing.reminder_type},
+            )
+        )
+    await db.delete(existing)
+    await db.commit()
     return {"message": "Reminder cancelled successfully"}

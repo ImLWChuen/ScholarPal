@@ -258,3 +258,21 @@ export async function listRetrievalHistory(params?: {
   search.set("limit", String(params?.limit ?? 15));
   return apiClient<RetrievalHistoryItemDto[]>(`/api/v1/ingestion/retrievals?${search.toString()}`);
 }
+
+export async function dismissAdminClarification(
+  clarificationId: string,
+  notes?: string
+): Promise<{
+  clarification_id: string;
+  previous_status: string;
+  review_status: string;
+  audit_log_id: string;
+  decided_at: string;
+  notes: string;
+}> {
+  const qs = notes?.trim() ? `?notes=${encodeURIComponent(notes.trim())}` : "";
+  return apiClient(
+    `/api/v1/admin/reviews/clarifications/${encodeURIComponent(clarificationId)}/dismiss${qs}`,
+    { method: "POST" }
+  );
+}

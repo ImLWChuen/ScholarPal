@@ -420,6 +420,7 @@ class IngestionService(BaseService[RetrievalRepository]):
             extracted_data={
                 "retrieval_id": retrieval.id,
                 "source_id": retrieval.source_id,
+                "content_hash": retrieval.content_hash,
                 "scholarship_version_id": version_id,
                 "attachment_urls": list(attachment_urls or []),
                 "attachment_warnings": list(attachment_warnings),
@@ -456,12 +457,33 @@ class IngestionService(BaseService[RetrievalRepository]):
             programme_key=programme_key,
             official_portal_url=retrieval.url,
             title=default_title,
+            source_id=retrieval.source_id,
         )
         if scholarship is None:
             return []
 
-        latest_version = await self.repository.get_latest_version(db, scholarship.id)
-        target_version_id = latest_version.id if latest_version is not None else None
+        matching_version = (
+            (
+                await db.execute(
+                    select(ScholarshipVersion)
+                    .join(Retrieval, ScholarshipVersion.retrieval_id == Retrieval.id)
+                    .where(
+                        ScholarshipVersion.scholarship_id == scholarship.id,
+                        Retrieval.source_id == retrieval.source_id,
+                        Retrieval.url == retrieval.url,
+                        Retrieval.content_hash == retrieval.content_hash,
+                    )
+                    .order_by(
+                        ScholarshipVersion.version_number.desc(),
+                        ScholarshipVersion.created_at.desc(),
+                    )
+                    .limit(1)
+                )
+            )
+            .scalars()
+            .first()
+        )
+        target_version_id = matching_version.id if matching_version is not None else None
 
         existing_reviews = (
             await db.execute(
@@ -478,7 +500,13 @@ class IngestionService(BaseService[RetrievalRepository]):
                 and data.get("scholarship_version_id") == target_version_id
                 and data.get("attachment_warnings") == warnings_list
             ):
-                return []
+                if target_version_id is not None:
+                    return []
+                if (
+                    existing.source_url == retrieval.url
+                    and data.get("content_hash") == retrieval.content_hash
+                ):
+                    return []
 
         clarification = self._build_attachment_warning_clarification(
             retrieval=retrieval,

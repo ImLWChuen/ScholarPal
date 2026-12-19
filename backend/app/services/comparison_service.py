@@ -200,6 +200,8 @@ def _matrix_option(item: ResolvedItem, cost: ComparisonCostInput) -> ComparisonM
         if offer
         else _bond_years(terms.get("bond_years")),
         bond_notes=_clean_text(terms.get("notes")),
+        funding_duration=_clean_text(terms.get("duration") or terms.get("funding_duration")),
+        renewal_terms=_clean_text(terms.get("renewal_terms") or terms.get("renewal_conditions")),
         other_benefits=(
             [label for value in benefits if (label := _clean_text(value))]
             if isinstance(benefits, list)

@@ -23,7 +23,10 @@ import {
 import { useApplications } from "../features/applications/hooks";
 import { useInterviews } from "../features/applications/interviewHooks";
 import { useAuth } from "../features/auth/AuthContext";
-import { useNotifications } from "../features/notifications/hooks";
+import {
+  useMarkNotificationRead,
+  useNotifications,
+} from "../features/notifications/hooks";
 import { usePublishedScholarships } from "../features/profile/hooks";
 import {
   loadSupplementaryProfile,
@@ -40,9 +43,9 @@ interface NavItem {
 const STUDENT_NAV_ITEMS: NavItem[] = [
   { id: "home", to: "/dashboard", label: "Home", icon: LayoutGrid },
   { id: "documents", to: "/applications#checklists", label: "Documents", icon: FileText },
-  { id: "shortlist", to: "/comparison", label: "Shortlist", icon: BookmarkCheck },
+  { id: "shortlist", to: "/comparison", label: "Compare", icon: BookmarkCheck },
   { id: "applications", to: "/applications", label: "Applications", icon: FolderKanban },
-  { id: "meet", to: "/interviews", label: "Meet", icon: Video },
+  { id: "meet", to: "/interviews", label: "Interviews", icon: Video },
   { id: "scholarships", to: "/scholarships", label: "Scholarships", icon: GraduationCap },
   { id: "eligibility", to: "/eligibility", label: "Eligibility", icon: CheckCircle2 },
   { id: "report", to: "/report", label: "Report", icon: Flag },
@@ -288,27 +291,35 @@ export const Navbar: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const { user, isAuthenticated, logout } = useAuth();
-  const { data: apiNotifications = [] } = useNotifications(isAuthenticated);
+  const isAdmin = user?.role === "administrator";
+  const studentEnabled = isAuthenticated && !isAdmin;
+  const { data: apiNotifications = [] } = useNotifications(studentEnabled);
+  const markNotificationRead = useMarkNotificationRead();
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerAccountOpen, setDrawerAccountOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState(() => searchParams.get("q") || "");
+  const [drawerExtras, setDrawerExtras] = useState(() => loadSupplementaryProfile(user?.id));
 
   const hamburgerRef = useRef<HTMLButtonElement | null>(null);
   const drawerCloseRef = useRef<HTMLButtonElement | null>(null);
   const notifRef = useRef<HTMLDivElement | null>(null);
   const wasDrawerOpenRef = useRef(false);
 
-  const isAdmin = user?.role === "administrator";
-  const studentEnabled = isAuthenticated && !isAdmin;
   const { data: liveApplications = [] } = useApplications(studentEnabled);
   const { data: liveInterviews = [] } = useInterviews(studentEnabled);
   const { data: publishedScholarships = [] } = usePublishedScholarships(studentEnabled);
   const navItems = isAdmin ? ADMIN_NAV_ITEMS : STUDENT_NAV_ITEMS;
-  const drawerExtras = loadSupplementaryProfile(user?.id);
   const effectiveName = drawerExtras.displayNameOverride.trim() || user?.full_name || "ScholarPal User";
+  const drawerAvatarUrl = drawerExtras.avatarDataUrl;
   const initials = getUserInitials(effectiveName, drawerExtras.emailOverride.trim() || user?.email);
+
+  useEffect(() => {
+    const sync = () => setDrawerExtras(loadSupplementaryProfile(user?.id));
+    sync();
+    return subscribeProfileMediaChanges(sync);
+  }, [user?.id]);
 
   useEffect(() => {
     setDrawerOpen(false);
@@ -365,12 +376,13 @@ export const Navbar: React.FC = () => {
 
   const notifications = React.useMemo(() => {
     if (!isAuthenticated || isAdmin) return [];
-    const items: { id: string; title: string; desc: string; to: string }[] = [];
+    const items: { id: string; apiId?: string; title: string; desc: string; to: string }[] = [];
 
     for (const n of apiNotifications) {
       if (!n.is_read) {
         items.push({
           id: `api-${n.id}`,
+          apiId: n.id,
           title: n.title,
           desc: n.content,
           to: n.link && n.link.startsWith("/") ? n.link : "/dashboard",
@@ -494,50 +506,62 @@ export const Navbar: React.FC = () => {
 
         <div className="lg-topbar-right">
           {isAuthenticated && user ? (
-            <div className="sp-notif-wrap" ref={notifRef}>
-              <button
-                type="button"
-                className="lg-icon-orb"
-                onClick={() => setNotifOpen((prev) => !prev)}
-                aria-label={`View notifications (${notifications.length})`}
-                aria-expanded={notifOpen}
-                aria-haspopup="menu"
-              >
-                <Bell size={17} aria-hidden="true" />
-                {notifications.length > 0 && (
-                  <span className="lg-orb-badge" aria-hidden="true">
-                    {notifications.length}
-                  </span>
-                )}
-              </button>
-
-              {notifOpen && (
-                <div className="lg-dropdown-glass" role="menu" aria-label="Notifications">
-                  <div className="sp-notif-header">
-                    <span>Notifications</span>
-                    <span>{notifications.length}</span>
-                  </div>
-                  {notifications.length === 0 ? (
-                    <p className="sp-notif-empty">No new notifications right now.</p>
-                  ) : (
-                    <div className="sp-notif-list">
-                      {notifications.map((n) => (
-                        <Link
-                          key={n.id}
-                          to={n.to}
-                          className="sp-notif-item"
-                          role="menuitem"
-                          onClick={() => setNotifOpen(false)}
-                        >
-                          <span className="sp-notif-item-title">{n.title}</span>
-                          <span className="sp-notif-item-desc">{n.desc}</span>
-                        </Link>
-                      ))}
-                    </div>
+            !isAdmin ? (
+              <div className="sp-notif-wrap" ref={notifRef}>
+                <button
+                  type="button"
+                  className="lg-icon-orb"
+                  onClick={() => setNotifOpen((prev) => !prev)}
+                  aria-label={`View notifications (${notifications.length})`}
+                  aria-expanded={notifOpen}
+                  aria-haspopup="menu"
+                >
+                  <Bell size={17} aria-hidden="true" />
+                  {notifications.length > 0 && (
+                    <span className="lg-orb-badge" aria-hidden="true">
+                      {notifications.length}
+                    </span>
                   )}
-                </div>
-              )}
-            </div>
+                </button>
+
+                {notifOpen && (
+                  <div className="lg-dropdown-glass" role="menu" aria-label="Notifications">
+                    <div className="sp-notif-header">
+                      <span>Notifications</span>
+                      <span>{notifications.length}</span>
+                    </div>
+                    {notifications.length === 0 ? (
+                      <p className="sp-notif-empty">No new notifications right now.</p>
+                    ) : (
+                      <div className="sp-notif-list">
+                        {notifications.map((n) => (
+                          <Link
+                            key={n.id}
+                            to={n.to}
+                            className="sp-notif-item"
+                            role="menuitem"
+                            onClick={() => {
+                              if (n.apiId) {
+                                markNotificationRead.mutate({ id: n.apiId, isRead: true });
+                              }
+                              setNotifOpen(false);
+                            }}
+                          >
+                            <span className="sp-notif-item-title">{n.title}</span>
+                            <span className="sp-notif-item-desc">{n.desc}</span>
+                          </Link>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <Link to="/admin" className="lg-stage-chip">
+                <ShieldCheck size={14} aria-hidden="true" />
+                <span>Admin Console</span>
+              </Link>
+            )
           ) : (
             <nav className="sp-guest-nav" aria-label="Guest navigation">
               <Link to="/scholarships" className="sp-guest-link">
@@ -616,7 +640,11 @@ export const Navbar: React.FC = () => {
                   aria-haspopup="menu"
                 >
                   <span className="lg-profile-avatar" aria-hidden="true">
-                    {initials}
+                    {drawerAvatarUrl ? (
+                      <img src={drawerAvatarUrl} alt="" className="lg-profile-avatar-img" />
+                    ) : (
+                      initials
+                    )}
                   </span>
                   <span className="lg-profile-meta">
                     <span className="lg-profile-name">{effectiveName}</span>

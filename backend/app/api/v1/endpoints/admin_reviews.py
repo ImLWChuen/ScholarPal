@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db, require_admin
+from app.core.rate_limiter import get_client_ip
 from app.domain.extraction_review.schemas import (
     AdminReviewDecisionRequest,
     AdminReviewDecisionResponse,
@@ -122,7 +123,7 @@ async def decide_admin_review(
     Record an auditable administrator decision (`approve`, `reject`, or `defer`).
     Rejects stale or conflicting transitions with 409 Conflict.
     """
-    client_ip = request.client.host if request.client else None
+    client_ip = get_client_ip(request)
     try:
         result = await review_repository.apply_decision(
             db,
@@ -159,3 +160,26 @@ async def decide_admin_review(
             status_code=status.HTTP_409_CONFLICT,
             detail=str(exc),
         ) from exc
+
+
+@router.post("/clarifications/{clarification_id}/dismiss")
+async def dismiss_versionless_clarification(
+    clarification_id: str,
+    request: Request,
+    notes: str | None = Query(default=None),
+    current_admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Dismiss a versionless clarification record (e.g., missing application cycle)."""
+    try:
+        return await review_repository.dismiss_clarification(
+            db,
+            clarification_id=clarification_id,
+            admin_id=current_admin.id,
+            notes=notes,
+            ip_address=get_client_ip(request),
+        )
+    except ReviewNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except StaleReviewDecisionError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc

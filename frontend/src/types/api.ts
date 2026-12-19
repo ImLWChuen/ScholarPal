@@ -444,6 +444,7 @@ export interface AwardOfferBase {
   application_id: string;
   offer_amount?: number | null;
   currency?: string;
+  coverage_terms?: Record<string, any> | null;
   bond_duration_years?: number | null;
   decision?: string;
   decision_deadline?: string | null;
@@ -453,6 +454,7 @@ export interface AwardOfferCreate {
   application_id: string;
   offer_amount?: number | null;
   currency?: string;
+  coverage_terms?: Record<string, any> | null;
   bond_duration_years?: number | null;
   decision?: string;
   decision_deadline?: string | null;
@@ -463,6 +465,7 @@ export interface AwardOfferRead {
   application_id: string;
   offer_amount?: number | null;
   currency?: string;
+  coverage_terms?: Record<string, any> | null;
   bond_duration_years?: number | null;
   decision?: string;
   decision_deadline?: string | null;
@@ -475,6 +478,7 @@ export interface AwardOfferRead {
 export interface AwardOfferUpdate {
   offer_amount?: number | null;
   currency?: string | null;
+  coverage_terms?: Record<string, any> | null;
   bond_duration_years?: number | null;
   decision?: string | null;
   decision_deadline?: string | null;
@@ -483,6 +487,13 @@ export interface AwardOfferUpdate {
 export interface CgpaOrSpmValue {
   cgpa?: number | string | null;
   spm_a_count?: number | string | boolean | null;
+}
+
+export interface ChangePasswordRequest {
+  /** Current account password */
+  current_password: string;
+  /** New account password */
+  new_password: string;
 }
 
 export interface ChatCheckAction {
@@ -537,6 +548,104 @@ export interface ClarificationBlock {
   options?: Record<string, string>[];
 }
 
+export interface ComparisonAddItemRequest {
+  estimated_annual_cost?: number | null;
+  cost_currency?: string;
+  item_type: "scholarship" | "award_offer";
+  item_id: string;
+  replace_item_type?: "scholarship" | "award_offer" | null;
+  replace_item_id?: string | null;
+}
+
+export interface ComparisonBoardReplaceRequest {
+  estimated_annual_cost?: number | null;
+  cost_currency?: string;
+  items?: ComparisonItemRef[];
+}
+
+export interface ComparisonBoardResponse {
+  board_id: string;
+  max_items?: number;
+  items?: ComparisonItemRef[];
+  pruned_items?: ComparisonItemRef[];
+  matrix: ComparisonMatrixResponse;
+}
+
+export interface ComparisonConflictDetail {
+  code: string;
+  message: string;
+  max_items: number;
+  current_items?: ComparisonSlotSummary[];
+}
+
+export interface ComparisonConflictResponse {
+  detail: ComparisonConflictDetail;
+}
+
+export interface ComparisonEligibilitySummary {
+  overall_status: OverallEligibility;
+  satisfied_count: number;
+  unmet_count: number;
+  unresolved_count: number;
+  total_requirements: number;
+}
+
+export interface ComparisonErrorResponse {
+  detail: string;
+}
+
+export interface ComparisonItemRef {
+  item_type: "scholarship" | "award_offer";
+  item_id: string;
+}
+
+export interface ComparisonMatrixOption {
+  item_type: "scholarship" | "award_offer";
+  item_id: string;
+  scholarship_id: string;
+  application_id?: string | null;
+  offer_id?: string | null;
+  title: string;
+  provider: string;
+  application_cycle?: string | null;
+  deadline?: string | null;
+  official_portal_url?: string | null;
+  freshness?: FreshnessStatus | null;
+  offer_decision?: string | null;
+  currency?: string | null;
+  tuition_coverage?: string | null;
+  monthly_allowance?: number | null;
+  estimated_annual_support?: number | null;
+  support_basis?: "allowance_only" | "offer_amount" | "not_disclosed";
+  estimated_annual_cost?: number | null;
+  cost_currency?: string | null;
+  estimated_funding_gap?: number | null;
+  funding_gap_note?: string | null;
+  bond_duration_years?: number | null;
+  bond_notes?: string | null;
+  funding_duration?: string | null;
+  renewal_terms?: string | null;
+  other_benefits?: string[];
+  coverage_summary?: string | null;
+  eligibility?: ComparisonEligibilitySummary | null;
+  readiness?: DocumentReadinessRead | null;
+}
+
+export interface ComparisonMatrixRequest {
+  estimated_annual_cost?: number | null;
+  cost_currency?: string;
+  items: ComparisonItemRef[];
+}
+
+export interface ComparisonMatrixResponse {
+  max_items?: number;
+  count: number;
+  estimated_annual_cost?: number | null;
+  cost_currency?: string | null;
+  has_student_profile: boolean;
+  options?: ComparisonMatrixOption[];
+}
+
 export interface ComparisonSetBase {
   student_id: string;
   name: string;
@@ -562,6 +671,13 @@ export interface ComparisonSetRead {
 export interface ComparisonSetUpdate {
   name?: string | null;
   scholarship_ids?: string[] | null;
+}
+
+export interface ComparisonSlotSummary {
+  item_type: "scholarship" | "award_offer";
+  item_id: string;
+  title: string;
+  provider: string;
 }
 
 export interface DocumentChecklistItemBase {
@@ -1697,6 +1813,36 @@ export interface StudentProfileUpdate {
   cgpa?: number | null;
 }
 
+export interface SupportReportAdminUpdate {
+  status?: string | null;
+  admin_notes?: string | null;
+}
+
+export interface SupportReportCreateRequest {
+  category: string;
+  subject: string;
+  description: string;
+  scholarship_id?: string | null;
+}
+
+export interface SupportReportRead {
+  id: string;
+  user_id: string;
+  scholarship_id?: string | null;
+  scholarship_title?: string | null;
+  category: string;
+  subject: string;
+  description: string;
+  status: string;
+  admin_notes?: string | null;
+  resolved_by?: string | null;
+  resolved_at?: string | null;
+  reporter_name?: string | null;
+  reporter_email?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface TextBlock {
   type?: string;
   text: string;
@@ -1808,6 +1954,7 @@ export interface components {
     AwardOfferRead: AwardOfferRead;
     AwardOfferUpdate: AwardOfferUpdate;
     CgpaOrSpmValue: CgpaOrSpmValue;
+    ChangePasswordRequest: ChangePasswordRequest;
     ChatCheckAction: ChatCheckAction;
     ChatMessageRequest: ChatMessageRequest;
     ChatMessageResponse: ChatMessageResponse;
@@ -1816,10 +1963,22 @@ export interface components {
     ChatStatusResponse: ChatStatusResponse;
     ChatWhatIfAction: ChatWhatIfAction;
     ClarificationBlock: ClarificationBlock;
+    ComparisonAddItemRequest: ComparisonAddItemRequest;
+    ComparisonBoardReplaceRequest: ComparisonBoardReplaceRequest;
+    ComparisonBoardResponse: ComparisonBoardResponse;
+    ComparisonConflictDetail: ComparisonConflictDetail;
+    ComparisonConflictResponse: ComparisonConflictResponse;
+    ComparisonEligibilitySummary: ComparisonEligibilitySummary;
+    ComparisonErrorResponse: ComparisonErrorResponse;
+    ComparisonItemRef: ComparisonItemRef;
+    ComparisonMatrixOption: ComparisonMatrixOption;
+    ComparisonMatrixRequest: ComparisonMatrixRequest;
+    ComparisonMatrixResponse: ComparisonMatrixResponse;
     ComparisonSetBase: ComparisonSetBase;
     ComparisonSetCreate: ComparisonSetCreate;
     ComparisonSetRead: ComparisonSetRead;
     ComparisonSetUpdate: ComparisonSetUpdate;
+    ComparisonSlotSummary: ComparisonSlotSummary;
     DocumentChecklistItemBase: DocumentChecklistItemBase;
     DocumentChecklistItemCreate: DocumentChecklistItemCreate;
     DocumentChecklistItemCreateRequest: DocumentChecklistItemCreateRequest;
@@ -1935,6 +2094,9 @@ export interface components {
     StudentProfileRead: StudentProfileRead;
     StudentProfileUpdate: StudentProfileUpdate;
     StudyLevel: StudyLevel;
+    SupportReportAdminUpdate: SupportReportAdminUpdate;
+    SupportReportCreateRequest: SupportReportCreateRequest;
+    SupportReportRead: SupportReportRead;
     TextBlock: TextBlock;
     TokenResponse: TokenResponse;
     UnresolvedReason: UnresolvedReason;

@@ -28,19 +28,13 @@ export const TermsOfServicePage: React.FC = () => {
           <h1 className="signin-heading">Terms of Service</h1>
           <p className="legal-meta">Effective date: 2 December 2026 · Version 2026-12-02</p>
 
-          <div className="legal-review-flag">
-            <strong>Team review before publication:</strong> Confirm legal operator name, governing
-            jurisdiction, contact email, retention periods, and third-party processing disclosures
-            marked below before public release.
-          </div>
-
           <section className="legal-section">
             <h2>1. What ScholarPal provides</h2>
             <p>
-              ScholarPal provides a scholarship discovery catalogue, deterministic eligibility
+              ScholarPal (developed by CAT304 Group 2, School of Computer Sciences, Universiti Sains
+              Malaysia) provides a scholarship discovery catalogue, deterministic eligibility
               estimates, document readiness checklists, interview conflict checks, and award offer
-              comparison tools for students.{" "}
-              <em>[Team review: Confirm legal operator/entity name before publication.]</em>
+              comparison tools for students.
             </p>
           </section>
 
@@ -78,8 +72,11 @@ export const TermsOfServicePage: React.FC = () => {
               <Link to="/privacy" className="signin-register-link">
                 Privacy Policy
               </Link>
-              . Questions about these Terms may be directed to:{" "}
-              <em>[Team review: Insert verified support/legal contact email and retention policy]</em>.
+              . Questions about these Terms may be directed to the ScholarPal project team via{" "}
+              <a href="mailto:support@scholarpal.my" className="signin-register-link">
+                support@scholarpal.my
+              </a>
+              .
             </p>
           </section>
         </article>

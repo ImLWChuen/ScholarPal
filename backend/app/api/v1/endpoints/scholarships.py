@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.exceptions import RequestValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db
@@ -16,11 +17,29 @@ router = APIRouter()
 @router.get("", response_model=list[ScholarshipRead])
 async def list_published_scholarships(
     limit: int = Query(default=100, ge=1, le=200),
+    study_level: str | None = Query(
+        default=None,
+        description=(
+            "Optional study level filter (Secondary, Pre-University, Undergraduate, Postgraduate)."
+        ),
+    ),
     db: AsyncSession = Depends(get_db),
 ) -> list[ScholarshipRead]:
     """List published, non-demo scholarships with their latest approved specification."""
 
-    return await list_published_catalogue(db, limit=limit)
+    try:
+        return await list_published_catalogue(db, limit=limit, study_level=study_level)
+    except ValueError as exc:
+        raise RequestValidationError(
+            [
+                {
+                    "type": "value_error",
+                    "loc": ("query", "study_level"),
+                    "msg": str(exc),
+                    "input": study_level,
+                }
+            ]
+        ) from exc
 
 
 @router.get("/{scholarship_id}", response_model=ScholarshipRead)

@@ -107,3 +107,9 @@ export async function cancelProfileChangeProposal(
     { method: "POST" }
   );
 }
+
+export async function deleteMyProfile(): Promise<{ message: string }> {
+  return apiClient<{ message: string }>("/api/v1/profiles/me", {
+    method: "DELETE",
+  });
+}

@@ -115,7 +115,7 @@ export const router = createBrowserRouter([
       {
         path: "comparison",
         element: (
-          <ProtectedRoute>
+          <ProtectedRoute requiredRole="student">
             <ComparisonPage />
           </ProtectedRoute>
         ),

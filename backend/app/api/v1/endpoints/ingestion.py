@@ -13,6 +13,7 @@ from app.domain.scholarship_discovery.schemas import (
     RetrievalSourceSummary,
     RetrievalStatus,
 )
+from app.repositories.retrieval_repository import AmbiguousScholarshipMatchError
 from app.services.ingestion import (
     SnapshotHashMismatchError,
     SourceNotFoundError,
@@ -44,6 +45,11 @@ async def record_retrieval(
     except SnapshotHashMismatchError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
+    except AmbiguousScholarshipMatchError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
             detail=str(exc),
         ) from exc
 

@@ -1249,10 +1249,19 @@ async def test_pr36_provider_scoping_canonical_ownership_and_cycle_phrases(async
         from app.repositories.retrieval_repository import retrieval_repository
 
         assert (
+            await db.scalar(
+                select(Scholarship).where(
+                    Scholarship.source_id == "src-bank-negara-malaysia",
+                    Scholarship.provider == "Other Foundation",
+                )
+            )
+            is None
+        )
+        assert (
             await retrieval_repository.find_scholarship(
                 db,
-                source_id="src-bank-negara-malaysia",
-                provider="Other Foundation",
+                source_id="src-different-provider",
+                provider="Bank Negara Malaysia",
                 programme_key="kijang-undergraduate-scholarship",
             )
             is None

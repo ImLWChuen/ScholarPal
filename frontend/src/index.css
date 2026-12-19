@@ -11,23 +11,23 @@
   --sp-font-sans: "Montserrat", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --sp-font-auth: var(--sp-font-sans);
 
-  --primary: #1e40af;
-  --primary-hover: #1d4ed8;
-  --primary-light: #eff6ff;
-  --secondary: #475569;
-  --secondary-hover: #334155;
+  --primary: #0c0b08;
+  --primary-hover: #232018;
+  --primary-light: #fff4c6;
+  --secondary: #4e493f;
+  --secondary-hover: #2d2922;
   --success: #15803d;
   --success-bg: #f0fdf4;
   --warning: #b45309;
   --warning-bg: #fffbeb;
   --danger: #b91c1c;
   --danger-bg: #fef2f2;
-  --bg-color: #f8fafc;
-  --surface-color: #ffffff;
-  --text-main: #0f172a;
-  --text-muted: #64748b;
-  --border-color: #e2e8f0;
-  --radius: 8px;
+  --bg-color: #f5f4f1;
+  --surface-color: #f9f8f5;
+  --text-main: #0c0b08;
+  --text-muted: #5c574e;
+  --border-color: #dfd8ca;
+  --radius: 12px;
   --font-family: var(--sp-font-sans);
 }
 
@@ -585,13 +585,13 @@ a {
 }
 
 .metric-icon.bg-blue {
-  background: #dbeafe;
-  color: #1e40af;
+  background: rgba(253, 196, 8, 0.22);
+  color: #0c0b08;
 }
 
 .metric-icon.bg-purple {
-  background: #f3e8ff;
-  color: #7e22ce;
+  background: rgba(12, 11, 8, 0.08);
+  color: #0c0b08;
 }
 
 .metric-icon.bg-amber {

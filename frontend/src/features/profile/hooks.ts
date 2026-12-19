@@ -12,6 +12,7 @@ import {
   confirmProfileChangeProposal,
   createMyProfile,
   createProfileChangeProposal,
+  deleteMyProfile,
   getMyProfile,
 } from "../../api/profiles";
 import type {
@@ -20,6 +21,8 @@ import type {
   StudentProfileCreateRequest,
 } from "../../types/api";
 import { applicationKeys } from "../applications/hooks";
+import { taskKeys } from "../applications/taskHooks";
+import { comparisonKeys } from "../comparison/hooks";
 import { notificationKeys } from "../notifications/hooks";
 
 export const profileKeys = {
@@ -120,6 +123,8 @@ export function useConfirmProfileChange() {
       queryClient.invalidateQueries({ queryKey: eligibilityKeys.all });
       queryClient.invalidateQueries({ queryKey: applicationKeys.all });
       queryClient.invalidateQueries({ queryKey: notificationKeys.all });
+      queryClient.invalidateQueries({ queryKey: taskKeys.all });
+      queryClient.invalidateQueries({ queryKey: comparisonKeys.all });
     },
   });
 }
@@ -127,5 +132,18 @@ export function useConfirmProfileChange() {
 export function useCancelProfileChange() {
   return useMutation({
     mutationFn: (proposalId: string) => cancelProfileChangeProposal(proposalId),
+  });
+}
+
+export function useDeleteMyProfile() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => deleteMyProfile(),
+    onSuccess: () => {
+      queryClient.setQueryData(profileKeys.me(), null);
+      queryClient.invalidateQueries({ queryKey: profileKeys.all });
+      queryClient.invalidateQueries({ queryKey: eligibilityKeys.all });
+      queryClient.invalidateQueries({ queryKey: comparisonKeys.all });
+    },
   });
 }

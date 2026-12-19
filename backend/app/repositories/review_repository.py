@@ -900,6 +900,75 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
             await db.rollback()
             raise
 
+    async def dismiss_clarification(
+        self,
+        db: AsyncSession,
+        *,
+        clarification_id: str,
+        admin_id: str,
+        notes: str | None = None,
+        ip_address: str | None = None,
+    ) -> dict[str, Any]:
+        """Resolve or dismiss a versionless missing-cycle clarification item with audit logging."""
+        clarification = await db.get(ExtractionReview, clarification_id)
+        if clarification is None or not _is_versionless_clarification(clarification):
+            raise ReviewNotFoundError(
+                f"Versionless clarification '{clarification_id}' does not exist."
+            )
+        if clarification.review_status != "needs_clarification":
+            raise StaleReviewDecisionError(
+                f"Clarification '{clarification_id}' is already '{clarification.review_status}'."
+            )
+        decided_at = datetime.now(UTC)
+        previous_status = clarification.review_status
+        cleaned_notes = (notes or "Dismissed by administrator").strip()
+        try:
+            result = await db.execute(
+                update(ExtractionReview)
+                .where(
+                    ExtractionReview.id == clarification_id,
+                    ExtractionReview.review_status == "needs_clarification",
+                )
+                .values(
+                    review_status="rejected",
+                    reviewed_by=admin_id,
+                    reviewed_at=decided_at,
+                    admin_notes=cleaned_notes,
+                )
+            )
+            if result.rowcount != 1:
+                raise StaleReviewDecisionError(
+                    f"Clarification '{clarification_id}' was already resolved by another request."
+                )
+            audit_entry = await audit_log_repository.record_event(
+                db,
+                actor_id=admin_id,
+                action="admin_dismiss_clarification",
+                entity_type="extraction_review",
+                entity_id=clarification_id,
+                changes={
+                    "previous_status": previous_status,
+                    "new_status": "rejected",
+                    "notes": cleaned_notes,
+                },
+                ip_address=ip_address,
+                timestamp=decided_at,
+                commit=False,
+            )
+            await db.commit()
+            db.expire(clarification)
+            return {
+                "clarification_id": clarification_id,
+                "previous_status": previous_status,
+                "review_status": "rejected",
+                "audit_log_id": audit_entry.id,
+                "decided_at": decided_at.isoformat(),
+                "notes": cleaned_notes,
+            }
+        except Exception:
+            await db.rollback()
+            raise
+
     async def get_published_scholarship(
         self,
         db: AsyncSession,

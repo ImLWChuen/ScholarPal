@@ -205,16 +205,17 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
             elif not is_entry_url and linked_scholarships[0].programme_key:
                 return linked_scholarships[0].programme_key
 
+        effective_source_id = source.id if source is not None else source_id
         if canonical_key is None:
             return model_programme_key
 
         canonical_match = await self.repository.find_scholarship(
             db,
-            source_id=source_id,
             provider=provider,
             programme_key=canonical_key,
             official_portal_url=retrieval_url,
             title=title,
+            source_id=effective_source_id,
         )
         if canonical_match is not None:
             return canonical_key
@@ -222,11 +223,11 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
         if model_programme_key:
             model_match = await self.repository.find_scholarship(
                 db,
-                source_id=source_id,
                 provider=provider,
                 programme_key=model_programme_key,
                 official_portal_url=retrieval_url,
                 title=title,
+                source_id=effective_source_id,
             )
             if model_match is not None:
                 return model_programme_key
@@ -234,11 +235,11 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
         if is_entry_url and url_key and url_key != canonical_key:
             legacy_match = await self.repository.find_scholarship(
                 db,
-                source_id=source_id,
                 provider=provider,
                 programme_key=url_key,
                 official_portal_url=retrieval_url,
                 title=title,
+                source_id=effective_source_id,
             )
             if (
                 legacy_match is not None

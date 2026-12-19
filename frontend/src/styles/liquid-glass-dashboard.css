@@ -2772,3 +2772,522 @@
   font-size: 0.78rem;
   font-weight: 700;
 }
+
+
+/* ==========================================================================
+   8. Unified Liquid Glass Standardization Layer for All Workspace Pages
+   Overrides legacy blue wireframe primitives inside the Liquid Glass shell
+   ========================================================================== */
+
+.lg-workspace-canvas {
+  --primary: #0c0b08;
+  --primary-hover: #26231d;
+  --primary-light: rgba(253, 196, 8, 0.16);
+  --surface-color: rgba(249, 248, 245, 0.84);
+  --text-main: var(--sp-ink);
+  --text-muted: #5c574e;
+  --border-color: rgba(202, 200, 194, 0.62);
+  --radius: 14px;
+}
+
+/* Buttons inside Liquid Glass shell & modals */
+.lg-workspace-canvas .btn,
+.lg-modal-card .btn,
+.lg-crop-modal .btn {
+  font-family: var(--sp-font-sans);
+  border-radius: 12px;
+  font-weight: 600;
+  transition: transform 150ms ease, box-shadow 150ms ease, background 150ms ease, border-color 150ms ease;
+}
+
+.lg-workspace-canvas .btn-primary,
+.lg-modal-card .btn-primary {
+  background: var(--lg-surface-gold);
+  color: var(--sp-ink);
+  border: 1px solid rgba(251, 250, 247, 0.7);
+  box-shadow: var(--lg-shadow-gold);
+  font-weight: 700;
+}
+
+.lg-workspace-canvas .btn-primary:hover:not(:disabled),
+.lg-modal-card .btn-primary:hover:not(:disabled) {
+  background: var(--sp-gold-hover);
+  transform: translateY(-1px);
+}
+
+.lg-workspace-canvas .btn-secondary,
+.lg-modal-card .btn-secondary {
+  background: var(--lg-surface-ink);
+  color: #f9f8f5;
+  border: 1px solid rgba(251, 250, 247, 0.2);
+  box-shadow: var(--lg-shadow-card);
+}
+
+.lg-workspace-canvas .btn-secondary:hover:not(:disabled),
+.lg-modal-card .btn-secondary:hover:not(:disabled) {
+  background: #232018;
+  transform: translateY(-1px);
+}
+
+.lg-workspace-canvas .btn-outline,
+.lg-modal-card .btn-outline {
+  background: var(--lg-surface-elevated);
+  color: var(--sp-ink);
+  border: 1px solid var(--lg-border-warm);
+  backdrop-filter: var(--lg-blur-subtle);
+  -webkit-backdrop-filter: var(--lg-blur-subtle);
+  box-shadow: var(--lg-shadow-card);
+}
+
+.lg-workspace-canvas .btn-outline:hover:not(:disabled),
+.lg-modal-card .btn-outline:hover:not(:disabled) {
+  background: var(--lg-surface-pastel-yellow);
+  border-color: rgba(253, 196, 8, 0.65);
+  transform: translateY(-1px);
+}
+
+.lg-workspace-canvas .btn-danger,
+.lg-modal-card .btn-danger {
+  background: rgba(220, 38, 38, 0.12);
+  color: #b91c1c;
+  border: 1px solid rgba(220, 38, 38, 0.35);
+}
+
+.lg-workspace-canvas .btn-danger:hover:not(:disabled),
+.lg-modal-card .btn-danger:hover:not(:disabled) {
+  background: #dc2626;
+  color: #f9f8f5;
+}
+
+/* Glass Cards & Containers */
+.lg-workspace-canvas .card,
+.lg-workspace-canvas .filter-bar-card,
+.lg-workspace-canvas .scholarship-card,
+.lg-workspace-canvas .detail-header-card,
+.lg-workspace-canvas .interview-item-card,
+.lg-workspace-canvas .comparison-selectors-card,
+.lg-workspace-canvas .review-card,
+.lg-workspace-canvas .proposal-card,
+.lg-workspace-canvas .eligibility-column > .card,
+.lg-workspace-canvas .eligibility-result-card,
+.lg-workspace-canvas .proposal-preview {
+  background: var(--lg-surface-elevated);
+  backdrop-filter: var(--lg-blur);
+  -webkit-backdrop-filter: var(--lg-blur);
+  border: 1px solid var(--lg-border-light);
+  box-shadow: var(--lg-shadow-card);
+  border-radius: 22px;
+  color: var(--sp-ink);
+}
+
+.lg-workspace-canvas .scholarship-card:hover,
+.lg-workspace-canvas .interview-item-card:hover,
+.lg-workspace-canvas .kanban-card:hover {
+  box-shadow: var(--lg-shadow-card-hover);
+  border-color: rgba(253, 196, 8, 0.62);
+}
+
+.lg-workspace-canvas .card-header {
+  border-bottom: 1px solid rgba(202, 200, 194, 0.45);
+  background: transparent;
+}
+
+.lg-workspace-canvas .card-title,
+.lg-workspace-canvas .page-header h1,
+.lg-workspace-canvas .scholarship-title,
+.lg-workspace-canvas .eligibility-page-header h1 {
+  color: var(--sp-ink);
+  font-family: var(--sp-font-sans);
+  letter-spacing: -0.02em;
+}
+
+.lg-workspace-canvas .card-subtitle,
+.lg-workspace-canvas .page-header p {
+  color: #5c574e;
+}
+
+/* Inputs & Selects */
+.lg-workspace-canvas .input-field,
+.lg-workspace-canvas .eligibility-select,
+.lg-workspace-canvas select.input-field,
+.lg-workspace-canvas textarea.input-field,
+.lg-modal-card .input-field {
+  border-radius: 12px;
+  border: 1px solid var(--lg-border-warm);
+  background: rgba(249, 248, 245, 0.9);
+  color: var(--sp-ink);
+  font-family: var(--sp-font-sans);
+}
+
+.lg-workspace-canvas .input-field:focus,
+.lg-workspace-canvas .eligibility-select:focus,
+.lg-modal-card .input-field:focus {
+  outline: none;
+  background: #f9f8f5;
+  border-color: var(--sp-gold);
+  box-shadow: 0 0 0 3px rgba(253, 196, 8, 0.24);
+}
+
+/* Tabs & Filter Pills (replace royal blue with Gold / Ink Liquid Glass) */
+.lg-workspace-canvas .detail-tabs,
+.lg-subtabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  padding: 0.35rem;
+  border-radius: 16px;
+  background: var(--lg-surface-pill);
+  border: 1px solid var(--lg-border-light);
+  margin-bottom: 1.15rem;
+}
+
+.lg-workspace-canvas .detail-tab,
+.lg-subtab {
+  border: 1px solid transparent;
+  border-radius: 12px;
+  padding: 0.52rem 1rem;
+  background: transparent;
+  color: #4e493f;
+  font-family: var(--sp-font-sans);
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  transition: background 150ms ease, color 150ms ease, box-shadow 150ms ease;
+}
+
+.lg-workspace-canvas .detail-tab:hover,
+.lg-subtab:hover {
+  background: rgba(249, 248, 245, 0.72);
+  color: var(--sp-ink);
+}
+
+.lg-workspace-canvas .detail-tab.active,
+.lg-subtab.active {
+  background: var(--lg-surface-gold);
+  color: var(--sp-ink);
+  border-color: rgba(251, 250, 247, 0.8);
+  box-shadow: var(--lg-shadow-gold);
+  font-weight: 700;
+}
+
+.lg-workspace-canvas .review-filter-pill,
+.lg-workspace-canvas .selector-chip,
+.lg-workspace-canvas .btn-compare {
+  border-radius: 999px;
+  border: 1px solid var(--lg-border-warm);
+  background: rgba(249, 248, 245, 0.86);
+  color: var(--sp-ink);
+  font-family: var(--sp-font-sans);
+  font-weight: 600;
+  transition: all 150ms ease;
+}
+
+.lg-workspace-canvas .review-filter-pill.active,
+.lg-workspace-canvas .selector-chip.selected,
+.lg-workspace-canvas .btn-compare.selected {
+  background: var(--lg-surface-gold);
+  color: var(--sp-ink);
+  border-color: rgba(253, 196, 8, 0.9);
+  box-shadow: 0 6px 14px -6px rgba(180, 132, 0, 0.35);
+}
+
+.lg-workspace-canvas .interview-round-name,
+.lg-workspace-canvas .source-url-link,
+.lg-workspace-canvas .portal-link {
+  color: #8a6200;
+  font-weight: 700;
+}
+
+.lg-workspace-canvas .source-url-link:hover,
+.lg-workspace-canvas .portal-link:hover {
+  color: var(--sp-ink);
+  text-decoration: underline;
+}
+
+/* Badges, Callouts & Readiness Bar */
+.lg-workspace-canvas .badge-info {
+  background: rgba(253, 196, 8, 0.22);
+  color: #6b4e00;
+  border: 1px solid rgba(253, 196, 8, 0.55);
+}
+
+.lg-workspace-canvas .badge-neutral {
+  background: rgba(236, 235, 232, 0.82);
+  color: #4a463e;
+  border: 1px solid rgba(202, 200, 194, 0.65);
+}
+
+.lg-workspace-canvas .alert-banner,
+.lg-workspace-canvas .info-callout {
+  border-radius: 16px;
+  backdrop-filter: var(--lg-blur-subtle);
+  -webkit-backdrop-filter: var(--lg-blur-subtle);
+}
+
+.lg-workspace-canvas .alert-banner.info-banner,
+.lg-workspace-canvas .info-callout,
+.lg-workspace-canvas .diff-highlight {
+  background: rgba(255, 246, 208, 0.72);
+  border: 1px solid rgba(253, 196, 8, 0.55);
+  border-left: 4px solid var(--sp-gold);
+  color: var(--sp-ink);
+}
+
+.lg-workspace-canvas .readiness-track {
+  background: rgba(214, 212, 206, 0.62);
+  border-radius: 999px;
+}
+
+.lg-workspace-canvas .readiness-fill.in-progress {
+  background: var(--lg-surface-gold);
+}
+
+/* Kanban Columns & Cards */
+.lg-workspace-canvas .kanban-column {
+  background: var(--lg-surface);
+  backdrop-filter: var(--lg-blur-subtle);
+  -webkit-backdrop-filter: var(--lg-blur-subtle);
+  border: 1px solid var(--lg-border-light);
+  border-radius: 20px;
+  box-shadow: var(--lg-shadow-card);
+}
+
+.lg-workspace-canvas .kanban-card {
+  background: var(--lg-surface-elevated);
+  border: 1px solid var(--lg-border-light);
+  border-radius: 16px;
+  box-shadow: 0 6px 16px -8px rgba(15, 23, 42, 0.14);
+}
+
+/* Tables (Comparison Matrix & Admin Sources) */
+.lg-workspace-canvas .matrix-table,
+.lg-workspace-canvas .sources-table {
+  background: transparent;
+  border-collapse: separate;
+  border-spacing: 0;
+  width: 100%;
+}
+
+.lg-workspace-canvas .matrix-table th,
+.lg-workspace-canvas .sources-table th {
+  background: rgba(236, 235, 232, 0.72);
+  color: var(--sp-ink);
+  font-weight: 700;
+  border-bottom: 1px solid rgba(202, 200, 194, 0.7);
+}
+
+.lg-workspace-canvas .matrix-table td,
+.lg-workspace-canvas .sources-table td {
+  border-bottom: 1px solid rgba(202, 200, 194, 0.45);
+  background: rgba(249, 248, 245, 0.55);
+}
+
+.lg-workspace-canvas .requirement-list li,
+.lg-workspace-canvas .eligibility-unchanged {
+  background: rgba(249, 248, 245, 0.8);
+  border-color: var(--lg-border-light);
+  border-radius: 14px;
+}
+
+.lg-workspace-canvas .btn-portal-official {
+  background: var(--lg-surface-ink);
+  color: #f9f8f5;
+  border-radius: 12px;
+  border: 1px solid rgba(251, 250, 247, 0.22);
+  box-shadow: var(--lg-shadow-card);
+}
+
+.lg-workspace-canvas .btn-portal-official:hover {
+  background: #232018;
+  transform: translateY(-1px);
+}
+
+/* Shared Liquid Glass Modal Overlay */
+.lg-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 125;
+  background: rgba(12, 11, 8, 0.48);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+}
+
+.lg-modal-card {
+  width: min(560px, 100%);
+  max-height: min(88vh, 780px);
+  overflow-y: auto;
+  border-radius: 24px;
+  padding: 1.4rem 1.55rem;
+  background: rgba(249, 248, 245, 0.96);
+  backdrop-filter: var(--lg-blur-heavy);
+  -webkit-backdrop-filter: var(--lg-blur-heavy);
+  border: 1px solid var(--lg-border-light);
+  box-shadow: var(--lg-shadow-panel);
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  color: var(--sp-ink);
+}
+
+.lg-modal-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid rgba(202, 200, 194, 0.55);
+}
+
+.lg-modal-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+  padding-top: 0.5rem;
+}
+
+/* Tasks, Checklists & Reminders Rows */
+.lg-item-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.lg-task-row,
+.lg-reminder-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.85rem;
+  padding: 0.85rem 1rem;
+  border-radius: 16px;
+  background: rgba(249, 248, 245, 0.82);
+  border: 1px solid var(--lg-border-light);
+  box-shadow: 0 4px 12px -6px rgba(15, 23, 42, 0.1);
+}
+
+.lg-task-row.is-done {
+  opacity: 0.72;
+}
+
+.lg-task-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.7rem;
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.lg-task-check input[type="checkbox"] {
+  width: 17px;
+  height: 17px;
+  margin-top: 3px;
+  accent-color: var(--sp-gold);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.lg-offer-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.85rem;
+}
+
+@media (max-width: 640px) {
+  .lg-offer-form-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Conversational Eligibility Assistant (Liquid Glass Chat) */
+.lg-chat-panel {
+  border-radius: 22px;
+  padding: 1.25rem 1.35rem;
+  background: var(--lg-surface-elevated);
+  backdrop-filter: var(--lg-blur);
+  -webkit-backdrop-filter: var(--lg-blur);
+  border: 1px solid var(--lg-border-light);
+  box-shadow: var(--lg-shadow-card);
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.lg-chat-messages {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  max-height: 460px;
+  overflow-y: auto;
+  padding-right: 0.25rem;
+}
+
+.lg-chat-bubble {
+  border-radius: 16px;
+  padding: 0.8rem 1rem;
+  font-size: 0.86rem;
+  line-height: 1.5;
+  max-width: 92%;
+}
+
+.lg-chat-bubble.is-user {
+  align-self: flex-end;
+  background: var(--lg-surface-ink);
+  color: #f9f8f5;
+  border-bottom-right-radius: 6px;
+}
+
+.lg-chat-bubble.is-assistant {
+  align-self: flex-start;
+  background: rgba(249, 248, 245, 0.88);
+  border: 1px solid var(--lg-border-light);
+  color: var(--sp-ink);
+  border-bottom-left-radius: 6px;
+  width: 100%;
+  max-width: 100%;
+}
+
+.lg-chat-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-top: 0.55rem;
+}
+
+.lg-chat-chip {
+  border-radius: 999px;
+  padding: 0.35rem 0.75rem;
+  border: 1px solid rgba(253, 196, 8, 0.65);
+  background: rgba(255, 244, 198, 0.75);
+  color: var(--sp-ink);
+  font-family: var(--sp-font-sans);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 140ms ease, transform 140ms ease;
+}
+
+.lg-chat-chip:hover:not(:disabled) {
+  background: var(--sp-gold);
+  transform: translateY(-1px);
+}
+
+.lg-chat-composer {
+  display: flex;
+  gap: 0.55rem;
+  align-items: center;
+}
+
+.lg-chat-composer input {
+  flex: 1;
+  min-width: 0;
+}

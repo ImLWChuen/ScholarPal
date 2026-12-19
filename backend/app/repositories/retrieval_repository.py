@@ -73,6 +73,10 @@ def is_source_entry_url(source: Source | None, url: str) -> bool:
     return any(candidate in entry_urls for candidate in _url_variants(url))
 
 
+class AmbiguousScholarshipMatchError(ValueError):
+    """Raised when multiple scholarships share (source_id, programme_key) across providers."""
+
+
 class RetrievalRepository(BaseRepository[Retrieval]):
     """Repository for Source lookup, Retrieval history, processing claims, and versions."""
 
@@ -285,13 +289,15 @@ class RetrievalRepository(BaseRepository[Retrieval]):
         db: AsyncSession,
         *,
         provider: str,
-        source_id: str | None = None,
         programme_key: str | None = None,
         official_portal_url: str | None = None,
         title: str | None = None,
+        source_id: str | None = None,
     ) -> Scholarship | None:
         """
         Match a Scholarship using stable provider + programme_key first,
+        then source_id + programme_key (bridging provider display-name variants),
+        then provider-scoped legacy .html/.htm key variants,
         then portal URL (only adopting a legacy unkeyed row when title also matches).
         """
         scoped = select(Scholarship)
@@ -305,6 +311,20 @@ class RetrievalRepository(BaseRepository[Retrieval]):
             matched = (await db.execute(stmt)).scalars().first()
             if matched is not None:
                 return matched
+
+            if source_id:
+                source_stmt = select(Scholarship).where(
+                    Scholarship.source_id == source_id,
+                    Scholarship.programme_key == programme_key,
+                )
+                source_matches = list((await db.execute(source_stmt)).scalars().all())
+                if len(source_matches) == 1:
+                    return source_matches[0]
+                if len(source_matches) > 1:
+                    raise AmbiguousScholarshipMatchError(
+                        f"Multiple scholarships share source_id='{source_id}' and "
+                        f"programme_key='{programme_key}' under different provider names."
+                    )
 
             legacy_key_variants = _programme_key_legacy_variants(programme_key)
             if legacy_key_variants:
@@ -374,11 +394,11 @@ class RetrievalRepository(BaseRepository[Retrieval]):
         """Atomically resolve or create a Scholarship record for (provider, programme_key)."""
         existing = await self.find_scholarship(
             db,
-            source_id=source_id,
             provider=provider,
             programme_key=programme_key,
             official_portal_url=official_portal_url,
             title=title,
+            source_id=source_id,
         )
         if existing is not None:
             return existing
@@ -403,11 +423,11 @@ class RetrievalRepository(BaseRepository[Retrieval]):
         except IntegrityError:
             matched = await self.find_scholarship(
                 db,
-                source_id=source_id,
                 provider=provider,
                 programme_key=programme_key,
                 official_portal_url=official_portal_url,
                 title=title,
+                source_id=source_id,
             )
             if matched is not None:
                 return matched

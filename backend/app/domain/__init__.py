@@ -11,6 +11,7 @@ from app.domain.audit_notifications.models import (
     AuditLog,
     Notification,
     Reminder,
+    SupportReport,
 )
 from app.domain.comparison.models import ComparisonSet
 from app.domain.eligibility_impact.models import (
@@ -73,6 +74,7 @@ __all__ = [
     "Reminder",
     "Notification",
     "AuditLog",
+    "SupportReport",
     "ComparisonSet",
     # Shared Enums
     "UserRole",

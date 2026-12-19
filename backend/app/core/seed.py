@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from uuid import NAMESPACE_DNS, uuid5
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from app.core.config import settings
 from app.core.db import AsyncSessionLocal
@@ -133,13 +133,27 @@ SAMPLE_SOURCES = [
     },
 ]
 
+_LEGACY_PORTAL_URL_REPLACEMENTS: dict[str, tuple[str, str]] = {
+    "sch-khazanah-global-2026": (
+        "https://www.yayasankhazanah.com.my/scholarships/global",
+        "https://www.yayasankhazanah.com.my/scholarship-programmes/"
+        "khazanah-global-scholarship-programme",
+    ),
+    "sch-jpa-ppn-2026": (
+        "https://esilav2.jpa.gov.my",
+        "https://penajaan.jpa.gov.my/info-penajaan/latihan-sebelum-perkhidmatan/"
+        "program-pelajar/program-penajaan-nasional-ppn.html",
+    ),
+}
+
 SAMPLE_SCHOLARSHIPS = [
     {
         "id": "sch-khazanah-global-2026",
         "source_id": "src-yayasan-khazanah",
         "title": "Yayasan Khazanah Global Scholarship Programme 2026",
         "provider": "Yayasan Khazanah",
-        "official_portal_url": "https://www.yayasankhazanah.com.my/scholarships/global",
+        "programme_key": "khazanah-global-scholarship-programme",
+        "official_portal_url": _LEGACY_PORTAL_URL_REPLACEMENTS["sch-khazanah-global-2026"][1],
         "deadline": datetime(2026, 6, 30, 23, 59, 59, tzinfo=UTC),
         "status": "open",
         "freshness": "fresh",
@@ -150,7 +164,8 @@ SAMPLE_SCHOLARSHIPS = [
         "source_id": "src-jpa-penajaan",
         "title": "JPA Program Penajaan Nasional (PPN) 2026",
         "provider": "Jabatan Perkhidmatan Awam (JPA)",
-        "official_portal_url": "https://esilav2.jpa.gov.my",
+        "programme_key": "program-penajaan-nasional-ppn",
+        "official_portal_url": _LEGACY_PORTAL_URL_REPLACEMENTS["sch-jpa-ppn-2026"][1],
         "deadline": datetime(2026, 7, 15, 23, 59, 59, tzinfo=UTC),
         "status": "open",
         "freshness": "fresh",
@@ -177,7 +192,21 @@ SAMPLE_VERSIONS = [
         "version_number": 1,
         "title": "Yayasan Khazanah Global Scholarship Programme 2026",
         "description": "Full scholarship for premier undergraduate degrees abroad.",
-        "coverage_details": {"tuition": "Full", "living_allowance": True, "airfare": True},
+        "coverage_details": {
+            "currency": "MYR",
+            "tuition": "Full",
+            "monthly_allowance": 3500,
+            "living_allowance": True,
+            "airfare": True,
+            "bond_years": 5,
+            "duration": "Up to 4 years (full undergraduate degree)",
+            "renewal_terms": "Maintain Second Class Upper / CGPA 3.50+ each academic year",
+            "notes": "Service bond with Khazanah Nasional or designated GLCs upon graduation.",
+            "other_benefits": ["Return airfare", "Leadership development programme", "Mentorship"],
+            "summary": (
+                "Full overseas tuition, living stipend, return flights, and leadership training."
+            ),
+        },
         "deadline": datetime(2026, 6, 30, 23, 59, 59, tzinfo=UTC),
         "status": VersionStatus.APPROVED.value,
         "approved_by": "admin-demo-001",
@@ -190,8 +219,49 @@ SAMPLE_VERSIONS = [
         "version_number": 1,
         "title": "JPA Program Penajaan Nasional (PPN) 2026",
         "description": "Federal civil service sponsorship for top SPM scorers.",
-        "coverage_details": {"tuition": "Full", "stipend": "Monthly", "book_allowance": True},
+        "coverage_details": {
+            "currency": "MYR",
+            "tuition": "Full",
+            "monthly_allowance": 2200,
+            "stipend": "Monthly",
+            "book_allowance": True,
+            "bond_years": 6,
+            "duration": "Pre-university + Undergraduate duration (4–5 years)",
+            "renewal_terms": "Maintain CGPA 3.30+ and good academic standing each semester",
+            "notes": "Convertible loan / civil service bond per JPA sponsorship agreement.",
+            "other_benefits": ["Book allowance", "Thesis allowance", "Return airfare (overseas)"],
+            "summary": "Federal tuition coverage with monthly stipend and academic allowances.",
+        },
         "deadline": datetime(2026, 7, 15, 23, 59, 59, tzinfo=UTC),
+        "status": VersionStatus.APPROVED.value,
+        "approved_by": "admin-demo-001",
+        "approved_at": datetime.now(UTC),
+    },
+    {
+        "id": "ver-petronas-pesp-2026-v1",
+        "scholarship_id": "sch-petronas-pesp-2026",
+        "application_cycle": "2026",
+        "version_number": 1,
+        "title": "Petronas Education Sponsorship Programme (PESP) 2026",
+        "description": (
+            "Education sponsorship for high-achieving Malaysian students in STEM "
+            "and energy-related fields."
+        ),
+        "coverage_details": {
+            "currency": "MYR",
+            "tuition": "Full tuition at UTP or approved partner universities",
+            "monthly_allowance": 1500,
+            "bond_years": 4,
+            "duration": "Foundation + Undergraduate degree (up to 5 years)",
+            "renewal_terms": "Maintain minimum CGPA 3.00 each semester with satisfactory conduct",
+            "notes": "Service bond with PETRONAS upon graduation.",
+            "other_benefits": ["Laptop grant", "Book allowance", "Industrial internship placement"],
+            "summary": (
+                "Full tuition, monthly subsistence allowance, laptop grant, "
+                "and PETRONAS career track."
+            ),
+        },
+        "deadline": datetime(2026, 5, 31, 23, 59, 59, tzinfo=UTC),
         "status": VersionStatus.APPROVED.value,
         "approved_by": "admin-demo-001",
         "approved_at": datetime.now(UTC),
@@ -453,6 +523,67 @@ def _sync_source_record(
     return False
 
 
+def _sync_scholarship_record(
+    session: AsyncSession | Session,
+    existing: Scholarship | None,
+    item: dict[str, Any],
+    *,
+    can_backfill_programme_key: bool = True,
+) -> bool:
+    """Insert a new Scholarship, replace known legacy URLs, and backfill canonical programme_key."""
+    if existing is None:
+        session.add(Scholarship(**item))
+        return True
+
+    replacement = _LEGACY_PORTAL_URL_REPLACEMENTS.get(existing.id)
+    if replacement is not None and existing.official_portal_url == replacement[0]:
+        existing.official_portal_url = replacement[1]
+    target_key = item.get("programme_key")
+    if can_backfill_programme_key and target_key and not existing.programme_key:
+        existing.programme_key = target_key
+    return False
+
+
+def _prepare_programme_key_conflict_query(existing: Scholarship, item: dict[str, Any]):
+    """Build a conflict query checking global (provider, key) and (source_id, key) ownership."""
+    target_key = item.get("programme_key")
+    if not target_key or existing.programme_key:
+        return None
+    target_source_id = existing.source_id or item.get("source_id")
+    owner_filters = [Scholarship.provider == existing.provider]
+    if target_source_id:
+        owner_filters.append(Scholarship.source_id == target_source_id)
+    return (
+        select(Scholarship.id)
+        .where(
+            Scholarship.programme_key == target_key,
+            Scholarship.id != existing.id,
+            or_(*owner_filters),
+        )
+        .limit(1)
+    )
+
+
+async def _can_backfill_programme_key_async(
+    session: AsyncSession,
+    existing: Scholarship,
+    item: dict[str, Any],
+) -> bool:
+    """Return True iff assigning item's programme_key causes no global or source conflict."""
+    stmt = _prepare_programme_key_conflict_query(existing, item)
+    return stmt is not None and (await session.scalar(stmt)) is None
+
+
+def _can_backfill_programme_key_sync(
+    session: Session,
+    existing: Scholarship,
+    item: dict[str, Any],
+) -> bool:
+    """Sync equivalent of _can_backfill_programme_key_async for SQLite test seeding."""
+    stmt = _prepare_programme_key_conflict_query(existing, item)
+    return stmt is not None and session.scalar(stmt) is None
+
+
 async def seed_data(session: AsyncSession | None = None) -> None:
     """Inserts baseline seed data and test fixtures into existing tables."""
     if session is not None:
@@ -496,9 +627,19 @@ async def _seed_with_async_session(session: AsyncSession) -> None:
     all_scholarships = SAMPLE_SCHOLARSHIPS + FIXTURE_SCHOLARSHIPS
     for item in all_scholarships:
         item.setdefault("is_demo", item.get("status") == "demo")
-        existing = await session.execute(select(Scholarship).where(Scholarship.id == item["id"]))
-        if not existing.scalars().first():
-            session.add(Scholarship(**item))
+        existing = (
+            (await session.execute(select(Scholarship).where(Scholarship.id == item["id"])))
+            .scalars()
+            .first()
+        )
+        can_backfill = (
+            await _can_backfill_programme_key_async(session, existing, item)
+            if existing is not None
+            else True
+        )
+        if _sync_scholarship_record(
+            session, existing, item, can_backfill_programme_key=can_backfill
+        ):
             logger.info(f"Seeded scholarship: {item['title']} (status: {item.get('status')})")
     await session.flush()
 
@@ -642,12 +783,22 @@ def seed_data_sync(session: Session) -> None:
     # 3. Scholarships
     all_scholarships = SAMPLE_SCHOLARSHIPS + FIXTURE_SCHOLARSHIPS
     for item in all_scholarships:
-        if (
-            not session.execute(select(Scholarship).where(Scholarship.id == item["id"]))
+        payload = dict(item)
+        if payload.get("status") == "demo" and "is_demo" not in payload:
+            payload["is_demo"] = True
+        existing = (
+            session.execute(select(Scholarship).where(Scholarship.id == payload["id"]))
             .scalars()
             .first()
-        ):
-            session.add(Scholarship(**item))
+        )
+        can_backfill = (
+            _can_backfill_programme_key_sync(session, existing, payload)
+            if existing is not None
+            else True
+        )
+        _sync_scholarship_record(
+            session, existing, payload, can_backfill_programme_key=can_backfill
+        )
     session.flush()
 
     # 4. Scholarship Versions
