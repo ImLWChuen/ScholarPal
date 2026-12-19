@@ -354,6 +354,24 @@ describe("Scholarship detail backend integration", () => {
     expect(contractedNegatedTuition.tuitionIsFull).toBe(false);
     expect(contractedNegatedTuition.coverageTier).toBeNull();
 
+    const pctPartial = parseScholarshipCoverage({
+      tuition: "80% (not 100%)",
+    });
+    expect(pctPartial.tuitionIsFull).toBe(false);
+    expect(pctPartial.coverageTier).toBe("partial");
+    expect(pctPartial.coverageTierLabel).toBe("Partial Coverage");
+
+    const notOnlySummary = parseScholarshipCoverage({
+      summary: "The scholarship covers not only full tuition but also accommodation.",
+    });
+    expect(notOnlySummary.coverageTier).toBe("full");
+
+    const notOnlyTuition = parseScholarshipCoverage({
+      tuition: "Covers not only full tuition but also accommodation",
+    });
+    expect(notOnlyTuition.tuitionIsFull).toBe(true);
+    expect(notOnlyTuition.coverageTier).toBe("full");
+
     const empty = parseScholarshipCoverage(null);
     expect(empty.coverageTier).toBeNull();
     expect(empty.coverageTierLabel).toBeNull();

@@ -297,6 +297,7 @@ class RetrievalRepository(BaseRepository[Retrieval]):
         """
         Match a Scholarship using stable provider + programme_key first,
         then source_id + programme_key (bridging provider display-name variants),
+        then provider-scoped legacy .html/.htm key variants,
         then portal URL (only adopting a legacy unkeyed row when title also matches).
         """
         if programme_key:
@@ -307,6 +308,20 @@ class RetrievalRepository(BaseRepository[Retrieval]):
             matched = (await db.execute(stmt)).scalars().first()
             if matched is not None:
                 return matched
+
+            if source_id:
+                source_stmt = select(Scholarship).where(
+                    Scholarship.source_id == source_id,
+                    Scholarship.programme_key == programme_key,
+                )
+                source_matches = list((await db.execute(source_stmt)).scalars().all())
+                if len(source_matches) == 1:
+                    return source_matches[0]
+                if len(source_matches) > 1:
+                    raise AmbiguousScholarshipMatchError(
+                        f"Multiple scholarships share source_id='{source_id}' and "
+                        f"programme_key='{programme_key}' under different provider names."
+                    )
 
             legacy_key_variants = _programme_key_legacy_variants(programme_key)
             if legacy_key_variants:
@@ -322,20 +337,6 @@ class RetrievalRepository(BaseRepository[Retrieval]):
                     for candidate in variant_matches:
                         if candidate.official_portal_url in url_set:
                             return candidate
-
-            if source_id:
-                source_stmt = select(Scholarship).where(
-                    Scholarship.source_id == source_id,
-                    Scholarship.programme_key == programme_key,
-                )
-                source_matches = list((await db.execute(source_stmt)).scalars().all())
-                if len(source_matches) == 1:
-                    return source_matches[0]
-                if len(source_matches) > 1:
-                    raise AmbiguousScholarshipMatchError(
-                        f"Multiple scholarships share source_id='{source_id}' and "
-                        f"programme_key='{programme_key}' under different provider names."
-                    )
 
             if official_portal_url and title:
                 legacy_stmt = select(Scholarship).where(

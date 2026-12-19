@@ -315,3 +315,91 @@ def test_base_spider_start_helpers_yield_requests_with_errback():
 
     async_reqs = asyncio.run(collect_start())
     assert [req.url for req in async_reqs] == spider.start_urls
+
+
+def test_backend_sync_pipeline_does_not_spool_409_and_skips_non_retryable_on_replay(
+    tmp_path: Path,
+):
+    spider = YayasanKhazanahSpider(source_id="src-yayasan-khazanah")
+    fixture_html = (FIXTURES_DIR / "yayasan_khazanah_global.html").read_text(encoding="utf-8")
+    raw_item = next(spider.parse_programme(_html_response(GLOBAL_DETAIL_URL, fixture_html)))
+    cleaned = ContentCleaningPipeline().process_item(raw_item)
+
+    # 1. Live 409 Conflict is treated as non-retryable and never spooled.
+    def conflict_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(409, json={"detail": "ambiguous scholarship match"})
+
+    spool_file = tmp_path / "sync_spool.jsonl"
+    live_syncer = BackendSyncPipeline(
+        ingestion_url="http://testserver/api/v1/ingestion/retrievals",
+        http_client=httpx.Client(transport=httpx.MockTransport(conflict_handler)),
+        spool_path=spool_file,
+        max_retries=2,
+        retry_backoff_seconds=0.0,
+        crawler=_DummyCrawler(),
+    )
+    live_syncer.process_item(cleaned)
+    assert live_syncer.failed_deliveries == 1
+    assert not spool_file.exists()
+
+    # 2. Spool replay drops a 409 record and continues to replay subsequent valid records.
+    conflict_rec = {
+        "source_id": "src-1",
+        "url": "https://example.test/conflict",
+        "status": "success",
+    }
+    valid_rec = {
+        "source_id": "src-1",
+        "url": "https://example.test/valid",
+        "status": "success",
+    }
+    spool_file.write_text(
+        json.dumps(conflict_rec) + "\n" + json.dumps(valid_rec) + "\n",
+        encoding="utf-8",
+    )
+    seen_urls: list[str] = []
+
+    def mixed_replay_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        seen_urls.append(body["url"])
+        if body["url"].endswith("/conflict"):
+            return httpx.Response(409, json={"detail": "ambiguous"})
+        return httpx.Response(201, json={"id": "ret-ok"})
+
+    replay_syncer = BackendSyncPipeline(
+        ingestion_url="http://testserver/api/v1/ingestion/retrievals",
+        http_client=httpx.Client(transport=httpx.MockTransport(mixed_replay_handler)),
+        spool_path=spool_file,
+        max_retries=0,
+        retry_backoff_seconds=0.0,
+        crawler=_DummyCrawler(),
+    )
+    replayed, remaining = replay_syncer.replay_spool()
+    assert replayed == 1
+    assert remaining == 0
+    assert replay_syncer.failed_deliveries == 1
+    assert seen_urls == ["https://example.test/conflict", "https://example.test/valid"]
+    assert not spool_file.exists()
+
+    # 3. Spool replay halts and retains records on 401 auth errors to avoid mass dropping.
+    spool_file.write_text(
+        json.dumps(conflict_rec) + "\n" + json.dumps(valid_rec) + "\n",
+        encoding="utf-8",
+    )
+
+    def auth_error_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(401, json={"detail": "missing token"})
+
+    auth_syncer = BackendSyncPipeline(
+        ingestion_url="http://testserver/api/v1/ingestion/retrievals",
+        http_client=httpx.Client(transport=httpx.MockTransport(auth_error_handler)),
+        spool_path=spool_file,
+        max_retries=0,
+        retry_backoff_seconds=0.0,
+        crawler=_DummyCrawler(),
+    )
+    auth_replayed, auth_remaining = auth_syncer.replay_spool()
+    assert auth_replayed == 0
+    assert auth_remaining == 2
+    assert auth_syncer.failed_deliveries == 1
+    assert spool_file.exists()
