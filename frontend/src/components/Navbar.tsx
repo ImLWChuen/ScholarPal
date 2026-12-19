@@ -27,9 +27,12 @@ import {
   useMarkNotificationRead,
   useNotifications,
 } from "../features/notifications/hooks";
-import { usePublishedScholarships } from "../features/profile/hooks";
+import { useMyProfile, usePublishedScholarships } from "../features/profile/hooks";
 import {
+  hasUnsyncedSupplementaryProfile,
   loadSupplementaryProfile,
+  normalizeSupplementaryProfile,
+  saveSupplementaryProfile,
   subscribeProfileMediaChanges,
 } from "../utils/profileMedia";
 
@@ -230,7 +233,7 @@ export const SidebarNav: React.FC = () => {
             onClick={() => setAccountMenuOpen((prev) => !prev)}
             aria-expanded={accountMenuOpen}
             aria-haspopup="menu"
-            title={collapsed ? `${effectiveName} — Account` : undefined}
+            title={collapsed ? `${effectiveName} (Account)` : undefined}
           >
             <span className="lg-profile-avatar" aria-hidden="true">
               {avatarUrl ? (
@@ -310,10 +313,32 @@ export const Navbar: React.FC = () => {
   const { data: liveApplications = [] } = useApplications(studentEnabled);
   const { data: liveInterviews = [] } = useInterviews(studentEnabled);
   const { data: publishedScholarships = [] } = usePublishedScholarships(studentEnabled);
+  const { data: myProfile } = useMyProfile(studentEnabled);
   const navItems = isAdmin ? ADMIN_NAV_ITEMS : STUDENT_NAV_ITEMS;
   const effectiveName = drawerExtras.displayNameOverride.trim() || user?.full_name || "ScholarPal User";
   const drawerAvatarUrl = drawerExtras.avatarDataUrl;
   const initials = getUserInitials(effectiveName, drawerExtras.emailOverride.trim() || user?.email);
+
+  useEffect(() => {
+    if (!myProfile || !user?.id || myProfile.user_id !== user.id) {
+      return;
+    }
+    if (hasUnsyncedSupplementaryProfile(user.id)) {
+      return;
+    }
+    const rawServer = myProfile.supplementary_data;
+    if (
+      rawServer &&
+      typeof rawServer === "object" &&
+      Object.keys(rawServer as Record<string, unknown>).length > 0
+    ) {
+      const normalized = normalizeSupplementaryProfile(rawServer);
+      const current = loadSupplementaryProfile(user.id);
+      if (JSON.stringify(normalized) !== JSON.stringify(current)) {
+        saveSupplementaryProfile(user.id, normalized);
+      }
+    }
+  }, [myProfile, user?.id]);
 
   useEffect(() => {
     const sync = () => setDrawerExtras(loadSupplementaryProfile(user?.id));

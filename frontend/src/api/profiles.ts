@@ -8,6 +8,7 @@ import type {
   SimulationOverrides,
   StudentProfileCreateRequest,
   StudentProfileRead,
+  StudentProfileSupplementaryUpdate,
 } from "../types/api";
 
 export interface ParsedApiError {
@@ -68,6 +69,15 @@ export async function createMyProfile(
 ): Promise<StudentProfileRead> {
   return apiClient<StudentProfileRead>("/api/v1/profiles", {
     method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateMySupplementaryProfile(
+  payload: StudentProfileSupplementaryUpdate
+): Promise<StudentProfileRead> {
+  return apiClient<StudentProfileRead>("/api/v1/profiles/me/supplementary", {
+    method: "PUT",
     body: JSON.stringify(payload),
   });
 }

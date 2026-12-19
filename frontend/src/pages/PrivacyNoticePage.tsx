@@ -75,7 +75,7 @@ export const PrivacyNoticePage: React.FC = () => {
               </p>
               <p>
                 <strong>Profile data collected later for matching:</strong> After registration, you
-                may optionally add academic and demographic details in your Student Profile—such as
+                may optionally add academic and demographic details in your Student Profile, such as
                 study level, citizenship, state of origin, CGPA, field of study, subject grades, and
                 monthly household income. Household income is optional and remains undisclosed
                 (null) unless you enter it; it is used solely for need-based eligibility matching.
@@ -158,7 +158,7 @@ export const PrivacyNoticePage: React.FC = () => {
               <p>
                 <strong>Data profil yang dikumpul kemudian untuk padanan:</strong> Selepas
                 pendaftaran, anda boleh memilih untuk menambah butiran akademik dan demografi dalam
-                Profil Pelajar—seperti tahap pengajian, kewarganegaraan, negeri asal, PNGK (CGPA),
+                Profil Pelajar, seperti tahap pengajian, kewarganegaraan, negeri asal, PNGK (CGPA),
                 bidang pengajian, gred subjek, dan pendapatan bulanan isi rumah. Pendapatan isi
                 rumah adalah pilihan dan kekal tidak didedahkan (null) melainkan anda
                 memasukkannya; ia digunakan semata-mata untuk padanan kelayakan berasaskan keperluan.

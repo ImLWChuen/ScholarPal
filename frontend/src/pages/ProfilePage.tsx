@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
+  Accessibility,
   AlertCircle,
   Award,
   Camera,
@@ -18,6 +19,7 @@ import {
 import { Link } from "react-router-dom";
 import { parseProfileApiError, ParsedApiError } from "../api/profiles";
 import { ChangePasswordModal } from "../components/ChangePasswordModal";
+import { PhotoCropModal } from "../components/PhotoCropModal";
 import { getUserInitials } from "../components/Navbar";
 import { ProposalCard } from "../components/ProposalCard";
 import { Button, ModalPortal } from "../components/ui";
@@ -29,6 +31,7 @@ import {
   useCreateProfileChangeProposal,
   useDeleteMyProfile,
   useMyProfile,
+  useUpdateSupplementaryProfile,
 } from "../features/profile/hooks";
 import { StudyLevel } from "../types";
 import type {
@@ -40,13 +43,24 @@ import type {
 } from "../types/api";
 import {
   AcademicQualificationItem,
+  clearUnsyncedSupplementaryProfile,
+  DEFAULT_SUPPLEMENTARY_PROFILE,
+  DISABILITY_SEVERITY_OPTIONS,
+  DISABILITY_STATUS_OPTIONS,
+  DISABILITY_TYPE_OPTIONS,
+  DisabilityStatus,
   EXAM_TYPE_OPTIONS_BY_LEVEL,
+  hasNonDefaultSupplementaryData,
+  hasUnsyncedSupplementaryProfile,
   LeadershipHighlightItem,
   loadSupplementaryProfile,
+  loadUnsyncedSupplementaryProfile,
+  normalizeSupplementaryProfile,
   QUALIFICATION_LEVELS,
   QualificationLevel,
   QualificationStatus,
   saveSupplementaryProfile,
+  saveUnsyncedSupplementaryProfile,
   SupplementaryProfileData,
 } from "../utils/profileMedia";
 import type { ResumeFieldKey } from "../utils/resumeParser";
@@ -448,45 +462,6 @@ async function readFileAsDataUrl(file: File): Promise<string> {
   });
 }
 
-async function renderCroppedAvatarDataUrl(
-  src: string,
-  zoom: number,
-  offsetXPercent: number,
-  offsetYPercent: number
-): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.onerror = () => reject(new Error("Invalid image format."));
-    img.onload = () => {
-      const size = 256;
-      const canvas = document.createElement("canvas");
-      canvas.width = size;
-      canvas.height = size;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) {
-        resolve(src);
-        return;
-      }
-
-      const baseScale = Math.max(size / img.width, size / img.height);
-      const scale = baseScale * zoom;
-      const drawW = img.width * scale;
-      const drawH = img.height * scale;
-
-      const overflowX = Math.max(0, drawW - size);
-      const overflowY = Math.max(0, drawH - size);
-      const dx = -((offsetXPercent / 100) * overflowX);
-      const dy = -((offsetYPercent / 100) * overflowY);
-
-      ctx.fillStyle = "#f7f5f0";
-      ctx.fillRect(0, 0, size, size);
-      ctx.drawImage(img, dx, dy, drawW, drawH);
-      resolve(canvas.toDataURL("image/jpeg", 0.88));
-    };
-    img.src = src;
-  });
-}
-
 export const ProfilePage: React.FC = () => {
   const { user } = useAuth();
   const {
@@ -502,6 +477,8 @@ export const ProfilePage: React.FC = () => {
   const confirmProposalMutation = useConfirmProfileChange();
   const cancelProposalMutation = useCancelProfileChange();
   const deleteProfileMutation = useDeleteMyProfile();
+  const updateSupplementaryMutation = useUpdateSupplementaryProfile();
+  const migratedUserRef = useRef<string | null>(null);
 
   const [pendingExtrasForProposal, setPendingExtrasForProposal] =
     useState<SupplementaryProfileData | null>(null);
@@ -544,25 +521,73 @@ export const ProfilePage: React.FC = () => {
   const [importOpen, setImportOpen] = useState(false);
 
   const [cropSrc, setCropSrc] = useState<string | null>(null);
-  const [cropZoom, setCropZoom] = useState(1.1);
-  const [cropOffsetX, setCropOffsetX] = useState(50);
-  const [cropOffsetY, setCropOffsetY] = useState(50);
+  const [hasUnsyncedExtras, setHasUnsyncedExtras] = useState<boolean>(() =>
+    hasUnsyncedSupplementaryProfile(user?.id)
+  );
 
   const isFirstTimeSetup = profile === null;
   const initials = getUserInitials(effectiveFullName, effectiveEmail);
   const { firstName, lastName } = splitFullName(effectiveFullName);
 
   useEffect(() => {
-    const loaded = loadSupplementaryProfile(user?.id);
+    const unsynced = loadUnsyncedSupplementaryProfile(user?.id);
+    const loaded = unsynced ?? loadSupplementaryProfile(user?.id);
+    setHasUnsyncedExtras(Boolean(unsynced));
     setExtras(loaded);
     setExtrasDraft(loaded);
   }, [user?.id]);
 
+  // Hydrate supplementary profile data from PostgreSQL and auto-migrate existing browser data once
+  useEffect(() => {
+    if (!profile || !user?.id || profile.user_id !== user.id) return;
+
+    const unsynced = loadUnsyncedSupplementaryProfile(user.id);
+    if (unsynced) {
+      setHasUnsyncedExtras(true);
+      setExtras(unsynced);
+      if (!isEditing) {
+        setExtrasDraft(unsynced);
+      }
+      return;
+    }
+
+    const rawServer = profile.supplementary_data;
+    const hasServerData =
+      Boolean(rawServer) &&
+      typeof rawServer === "object" &&
+      Object.keys(rawServer as Record<string, unknown>).length > 0;
+
+    if (hasServerData) {
+      const normalized = normalizeSupplementaryProfile(rawServer);
+      setExtras(normalized);
+      if (!isEditing) {
+        setExtrasDraft(normalized);
+      }
+      saveSupplementaryProfile(user.id, normalized);
+      return;
+    }
+
+    const migrationKey = `${user.id}:${profile.id}`;
+    if (migratedUserRef.current === migrationKey) return;
+    migratedUserRef.current = migrationKey;
+
+    const localData = loadSupplementaryProfile(user.id);
+    if (hasNonDefaultSupplementaryData(localData)) {
+      updateSupplementaryMutation.mutate({
+        supplementary_data: localData as unknown as Record<string, unknown>,
+        expected_user_id: user.id,
+        expected_profile_id: profile.id,
+        expected_supplementary_hash: profile.supplementary_hash ?? undefined,
+      });
+    }
+  }, [profile, user?.id, isEditing]);
+
   useEffect(() => {
     if (!isEditing && profile !== undefined) {
+      if (profile && user?.id && profile.user_id !== user.id) return;
       setDraft(buildDraftFromProfile(profile, effectiveFullName, effectiveEmail));
     }
-  }, [profile, isEditing, effectiveFullName, effectiveEmail]);
+  }, [profile, user?.id, isEditing, effectiveFullName, effectiveEmail]);
 
   const handlePhotoSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -575,35 +600,75 @@ export const ProfilePage: React.FC = () => {
     try {
       const dataUrl = await readFileAsDataUrl(file);
       setCropSrc(dataUrl);
-      setCropZoom(1.1);
-      setCropOffsetX(50);
-      setCropOffsetY(50);
       setValidationError(null);
     } catch {
       setValidationError("Could not process the selected image. Please try another photo.");
     }
   };
 
-  const handleApplyCroppedPhoto = async () => {
-    if (!cropSrc) return;
-    try {
-      const croppedUrl = await renderCroppedAvatarDataUrl(
-        cropSrc,
-        cropZoom,
-        cropOffsetX,
-        cropOffsetY
-      );
-      const updated: SupplementaryProfileData = {
-        ...(isEditing ? extrasDraft : extras),
+  const handleApplyCroppedPhoto = async (croppedUrl: string) => {
+    setCropSrc(null);
+    setApiError(null);
+
+    // During initial profile setup, retain the photo locally until the profile is created via POST
+    if (isFirstTimeSetup || !profile) {
+      const nextLocal: SupplementaryProfileData = {
+        ...extrasDraft,
         avatarDataUrl: croppedUrl,
       };
-      setExtras(updated);
-      setExtrasDraft(updated);
-      saveSupplementaryProfile(user?.id, updated);
-      setCropSrc(null);
-      setStatusMsg("Profile picture cropped and updated.");
-    } catch {
-      setValidationError("Could not crop the image. Please try another photo.");
+      setExtrasDraft(nextLocal);
+      setExtras((prev) => ({ ...prev, avatarDataUrl: croppedUrl }));
+      saveSupplementaryProfile(user?.id, { ...extras, avatarDataUrl: croppedUrl });
+      setStatusMsg("Photo ready. Save your profile below to persist it to your account.");
+      return;
+    }
+
+    // For existing profiles, commit ONLY the photo via merge=true so unsaved draft fields are not uploaded
+    const nextSavedExtras: SupplementaryProfileData = {
+      ...extras,
+      avatarDataUrl: croppedUrl,
+    };
+    setExtras(nextSavedExtras);
+    setExtrasDraft((prev) => ({ ...prev, avatarDataUrl: croppedUrl }));
+    saveSupplementaryProfile(user?.id, nextSavedExtras);
+
+    try {
+      await updateSupplementaryMutation.mutateAsync({
+        supplementary_data: { avatarDataUrl: croppedUrl },
+        merge: true,
+        expected_user_id: user?.id,
+        expected_profile_id: profile.id,
+        expected_supplementary_hash: profile.supplementary_hash ?? undefined,
+      });
+      setStatusMsg("Profile picture cropped and saved to your account.");
+    } catch (err) {
+      setApiError(parseProfileApiError(err));
+    }
+  };
+
+  const handleRetrySyncSupplementary = async () => {
+    if (!profile || !user?.id) return;
+    const unsynced = loadUnsyncedSupplementaryProfile(user.id);
+    if (!unsynced) {
+      setHasUnsyncedExtras(false);
+      return;
+    }
+    setApiError(null);
+    try {
+      await updateSupplementaryMutation.mutateAsync({
+        supplementary_data: unsynced as unknown as Record<string, unknown>,
+        expected_user_id: user.id,
+        expected_profile_id: profile.id,
+        expected_supplementary_hash: profile.supplementary_hash ?? undefined,
+      });
+      clearUnsyncedSupplementaryProfile(user.id);
+      saveSupplementaryProfile(user.id, unsynced);
+      setHasUnsyncedExtras(false);
+      setExtras(unsynced);
+      setExtrasDraft(unsynced);
+      setStatusMsg("Unsynchronized profile details have now been saved to your account.");
+    } catch (err) {
+      setApiError(parseProfileApiError(err));
     }
   };
 
@@ -1038,10 +1103,13 @@ export const ProfilePage: React.FC = () => {
         intended_field: parsed.intended_field,
         household_income: parsed.household_income,
         academic_results: parsed.academic_results,
+        supplementary_data: nextExtras as unknown as Record<string, unknown>,
       };
 
       try {
         await createProfileMutation.mutateAsync(payload);
+        clearUnsyncedSupplementaryProfile(user?.id);
+        setHasUnsyncedExtras(false);
         setExtras(nextExtras);
         setExtrasDraft(nextExtras);
         saveSupplementaryProfile(user?.id, nextExtras);
@@ -1067,11 +1135,25 @@ export const ProfilePage: React.FC = () => {
 
     const overrides = buildOverridesForProposal(parsed, profile);
     if (Object.keys(overrides).length === 0) {
-      setExtras(nextExtras);
-      setExtrasDraft(nextExtras);
-      saveSupplementaryProfile(user?.id, nextExtras);
-      setStatusMsg("Saved your profile, leadership highlights, and academic qualifications.");
-      setIsEditing(false);
+      try {
+        await updateSupplementaryMutation.mutateAsync({
+          supplementary_data: nextExtras as unknown as Record<string, unknown>,
+          expected_user_id: user?.id,
+          expected_profile_id: profile.id,
+          expected_supplementary_hash: profile.supplementary_hash ?? undefined,
+        });
+        clearUnsyncedSupplementaryProfile(user?.id);
+        setHasUnsyncedExtras(false);
+        setExtras(nextExtras);
+        setExtrasDraft(nextExtras);
+        saveSupplementaryProfile(user?.id, nextExtras);
+        setStatusMsg(
+          "Saved your profile, disability details, leadership highlights, and academic qualifications."
+        );
+        setIsEditing(false);
+      } catch (err) {
+        setApiError(parseProfileApiError(err));
+      }
       return;
     }
 
@@ -1090,7 +1172,7 @@ export const ProfilePage: React.FC = () => {
     setApiError(null);
     try {
       const res = await confirmProposalMutation.mutateAsync(activeProposal.proposal_id);
-      let storageWarning = false;
+      let supplementaryWarning = false;
       if (pendingExtrasForProposal) {
         const latestStored = loadSupplementaryProfile(user?.id);
         const mergedExtras: SupplementaryProfileData = {
@@ -1100,22 +1182,35 @@ export const ProfilePage: React.FC = () => {
               ? latestStored.avatarDataUrl
               : pendingExtrasForProposal.avatarDataUrl,
         };
-        const savedOk = saveSupplementaryProfile(user?.id, mergedExtras);
-        if (savedOk) {
+        try {
+          await updateSupplementaryMutation.mutateAsync({
+            supplementary_data: mergedExtras as unknown as Record<string, unknown>,
+            expected_user_id: user?.id,
+            expected_profile_id: profile?.id,
+            expected_supplementary_hash: profile?.supplementary_hash ?? undefined,
+          });
+          clearUnsyncedSupplementaryProfile(user?.id);
+          setHasUnsyncedExtras(false);
+          saveSupplementaryProfile(user?.id, mergedExtras);
           setExtras(mergedExtras);
           setExtrasDraft(mergedExtras);
           setPendingExtrasForProposal(null);
-        } else {
-          storageWarning = true;
+        } catch {
+          saveUnsyncedSupplementaryProfile(user?.id, mergedExtras);
+          setHasUnsyncedExtras(true);
+          setExtras(mergedExtras);
+          setExtrasDraft(mergedExtras);
+          setPendingExtrasForProposal(null);
+          supplementaryWarning = true;
         }
       }
       setActiveProposal(null);
       setIsEditing(false);
       setLastReassessment(res);
       setStatusMsg(
-        storageWarning
-          ? "Eligibility profile updates confirmed and saved, but supplementary browser-only details could not be written to local storage."
-          : "Eligibility profile updates confirmed and saved."
+        supplementaryWarning
+          ? "Eligibility profile updates confirmed and saved, but supplementary details are kept locally pending retry."
+          : "All profile updates confirmed and saved to your account."
       );
     } catch (err) {
       setProposalError(parseProfileApiError(err));
@@ -1173,7 +1268,8 @@ export const ProfilePage: React.FC = () => {
   const isBusy =
     createProfileMutation.isPending ||
     createProposalMutation.isPending ||
-    confirmProposalMutation.isPending;
+    confirmProposalMutation.isPending ||
+    updateSupplementaryMutation.isPending;
 
   return (
     <form className="lg-about-wrapper" onSubmit={handleSave}>
@@ -1196,90 +1292,11 @@ export const ProfilePage: React.FC = () => {
 
       {/* Profile Picture Crop & Resize Modal */}
       {cropSrc && (
-        <div
-          className="lg-crop-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Crop and resize profile picture"
-        >
-          <div className="lg-crop-modal">
-            <div className="lg-about-topbar">
-              <h2 className="lg-about-card-title">Crop &amp; Resize Photo</h2>
-              <button
-                type="button"
-                className="lg-collapse-btn"
-                onClick={() => setCropSrc(null)}
-                aria-label="Close photo cropper"
-              >
-                <X size={16} aria-hidden="true" />
-              </button>
-            </div>
-
-            <div className="lg-crop-stage">
-              <img
-                src={cropSrc}
-                alt="Crop preview"
-                className="lg-crop-preview-img"
-                style={{
-                  objectPosition: `${cropOffsetX}% ${cropOffsetY}%`,
-                  transform: `scale(${cropZoom})`,
-                  transformOrigin: `${cropOffsetX}% ${cropOffsetY}%`,
-                }}
-              />
-            </div>
-
-            <div className="lg-crop-sliders">
-              <label className="lg-crop-slider-row">
-                <span className="lg-about-label">Zoom ({cropZoom.toFixed(2)}×)</span>
-                <input
-                  type="range"
-                  min={1}
-                  max={2.5}
-                  step={0.05}
-                  value={cropZoom}
-                  onChange={(e) => setCropZoom(Number(e.target.value))}
-                />
-              </label>
-              <label className="lg-crop-slider-row">
-                <span className="lg-about-label">Horizontal Position</span>
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  value={cropOffsetX}
-                  onChange={(e) => setCropOffsetX(Number(e.target.value))}
-                />
-              </label>
-              <label className="lg-crop-slider-row">
-                <span className="lg-about-label">Vertical Position</span>
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  value={cropOffsetY}
-                  onChange={(e) => setCropOffsetY(Number(e.target.value))}
-                />
-              </label>
-            </div>
-
-            <div className="lg-about-actions">
-              <button
-                type="button"
-                className="lg-btn-secondary-glass"
-                onClick={() => setCropSrc(null)}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="lg-btn-primary-gold"
-                onClick={() => void handleApplyCroppedPhoto()}
-              >
-                Apply Photo
-              </button>
-            </div>
-          </div>
-        </div>
+        <PhotoCropModal
+          src={cropSrc}
+          onCancel={() => setCropSrc(null)}
+          onApply={handleApplyCroppedPhoto}
+        />
       )}
 
       {/* Top Row: "About Me" + Upload Resume & Edit Profile Controls */}
@@ -1348,6 +1365,28 @@ export const ProfilePage: React.FC = () => {
               left blank.
             </span>
           </span>
+        </div>
+      )}
+
+      {hasUnsyncedExtras && profile && (
+        <div className="lg-about-banner is-error" role="status">
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+            <AlertCircle size={17} aria-hidden="true" />
+            <span>
+              Some supplementary profile edits are saved locally and have not synced to the server
+              yet.
+            </span>
+          </span>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={updateSupplementaryMutation.isPending}
+            onClick={() => void handleRetrySyncSupplementary()}
+          >
+            <RotateCcw size={14} style={{ marginRight: 6 }} />
+            {updateSupplementaryMutation.isPending ? "Syncing..." : "Retry Sync"}
+          </Button>
         </div>
       )}
 
@@ -1476,7 +1515,7 @@ export const ProfilePage: React.FC = () => {
                 />
               ) : (
                 <span className={`lg-about-value ${!lastName ? "is-muted" : ""}`}>
-                  {lastName || "—"}
+                  {lastName || "-"}
                 </span>
               )}
             </div>
@@ -1826,10 +1865,10 @@ export const ProfilePage: React.FC = () => {
               </div>
               {showEditMode ? (
                 <div className="lg-about-readonly-box" title="Account login email is managed by authentication">
-                  {effectiveEmail || "—"} (Login credential — read-only)
+                  {effectiveEmail || "-"} (Login credential, read-only)
                 </div>
               ) : (
-                <span className="lg-about-value">{effectiveEmail || "—"}</span>
+                <span className="lg-about-value">{effectiveEmail || "-"}</span>
               )}
             </div>
 
@@ -1974,7 +2013,7 @@ export const ProfilePage: React.FC = () => {
                     }}
                   >
                     <option value="__custom__" disabled>
-                      Custom amount (RM {draft.householdIncomeDraft || "—"})
+                      Custom amount (RM {draft.householdIncomeDraft || "-"})
                     </option>
                     {HOUSEHOLD_INCOME_OPTIONS.map((opt) => (
                       <option key={opt.value || "undisclosed"} value={opt.value}>
@@ -2111,6 +2150,210 @@ export const ProfilePage: React.FC = () => {
           </div>
         </section>
       </div>
+
+      {/* SEPARATE CARD 2B: Disability & Accessibility */}
+      <section className="lg-about-card" aria-label="Disability and accessibility information">
+        <div className="lg-section-card-header">
+          <div>
+            <h2
+              className="lg-about-card-title"
+              style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 2 }}
+            >
+              <Accessibility size={18} aria-hidden="true" />
+              <span>Disability &amp; Accessibility</span>
+            </h2>
+            <p className="lg-about-card-sub" style={{ margin: 0 }}>
+              Optional: supports OKU &amp; inclusive scholarship eligibility and accommodations
+            </p>
+          </div>
+        </div>
+
+        <div className="lg-about-fields-grid">
+          <div className={`lg-about-field ${(showEditMode ? extrasDraft.disabilityStatus : extras.disabilityStatus) !== "Yes" ? "is-full" : ""}`}>
+            <div className="lg-field-label-row">
+              <label className="lg-about-label" htmlFor="sp-disability-status">
+                Disability / OKU Status
+              </label>
+              <FieldRequirementTag required={false} show={showEditMode} />
+            </div>
+            {showEditMode ? (
+              <select
+                id="sp-disability-status"
+                className="lg-about-select"
+                value={extrasDraft.disabilityStatus}
+                onChange={(e) => {
+                  const nextStatus = e.target.value as DisabilityStatus;
+                  setExtrasDraft((p) => ({
+                    ...p,
+                    disabilityStatus: nextStatus,
+                    ...(nextStatus !== "Yes"
+                      ? {
+                          disabilityType: "",
+                          disabilityTypeCustom: "",
+                          disabilitySeverity: "",
+                          disabilityNotes: "",
+                        }
+                      : {}),
+                  }));
+                }}
+              >
+                {DISABILITY_STATUS_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span
+                className={`lg-about-value ${
+                  extras.disabilityStatus === "None" ? "is-muted" : ""
+                }`}
+              >
+                {DISABILITY_STATUS_OPTIONS.find((opt) => opt.value === extras.disabilityStatus)
+                  ?.label ?? extras.disabilityStatus}
+              </span>
+            )}
+          </div>
+
+          {(showEditMode ? extrasDraft.disabilityStatus : extras.disabilityStatus) === "Yes" && (
+            <>
+              <div className="lg-about-field">
+                <div className="lg-field-label-row">
+                  <label className="lg-about-label" htmlFor="sp-disability-type">
+                    Type of Disability
+                  </label>
+                  <FieldRequirementTag required={false} show={showEditMode} />
+                </div>
+                {showEditMode ? (
+                  <select
+                    id="sp-disability-type"
+                    className="lg-about-select"
+                    value={extrasDraft.disabilityType}
+                    onChange={(e) => {
+                      const nextType = e.target.value;
+                      setExtrasDraft((p) => ({
+                        ...p,
+                        disabilityType: nextType,
+                        disabilityTypeCustom: nextType === "Other" ? p.disabilityTypeCustom : "",
+                      }));
+                    }}
+                  >
+                    <option value="">Select disability type…</option>
+                    {DISABILITY_TYPE_OPTIONS.filter(Boolean).map((opt) => (
+                      <option key={opt} value={opt}>
+                        {opt}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <span
+                    className={`lg-about-value ${
+                      !extras.disabilityType ? "is-muted" : ""
+                    }`}
+                  >
+                    {extras.disabilityType === "Other"
+                      ? extras.disabilityTypeCustom.trim() || "Other"
+                      : extras.disabilityType || "Not specified"}
+                  </span>
+                )}
+              </div>
+
+              {showEditMode && extrasDraft.disabilityType === "Other" && (
+                <div className="lg-about-field is-full">
+                  <div className="lg-field-label-row">
+                    <label className="lg-about-label" htmlFor="sp-disability-type-custom">
+                      Please specify disability type
+                    </label>
+                    <FieldRequirementTag required={false} show={showEditMode} />
+                  </div>
+                  <input
+                    id="sp-disability-type-custom"
+                    className="lg-about-input"
+                    value={extrasDraft.disabilityTypeCustom}
+                    onChange={(e) =>
+                      setExtrasDraft((p) => ({
+                        ...p,
+                        disabilityTypeCustom: e.target.value,
+                      }))
+                    }
+                    placeholder="e.g. Chronic health condition, autism spectrum"
+                  />
+                </div>
+              )}
+
+              <div className="lg-about-field">
+                <div className="lg-field-label-row">
+                  <label className="lg-about-label" htmlFor="sp-disability-severity">
+                    Severity
+                  </label>
+                  <FieldRequirementTag required={false} show={showEditMode} />
+                </div>
+                {showEditMode ? (
+                  <select
+                    id="sp-disability-severity"
+                    className="lg-about-select"
+                    value={extrasDraft.disabilitySeverity}
+                    onChange={(e) =>
+                      setExtrasDraft((p) => ({
+                        ...p,
+                        disabilitySeverity: e.target.value,
+                      }))
+                    }
+                  >
+                    <option value="">Select severity…</option>
+                    {DISABILITY_SEVERITY_OPTIONS.filter(Boolean).map((opt) => (
+                      <option key={opt} value={opt}>
+                        {opt}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <span
+                    className={`lg-about-value ${
+                      !extras.disabilitySeverity ? "is-muted" : ""
+                    }`}
+                  >
+                    {extras.disabilitySeverity || "Not specified"}
+                  </span>
+                )}
+              </div>
+
+              <div className="lg-about-field is-full">
+                <div className="lg-field-label-row">
+                  <label className="lg-about-label" htmlFor="sp-disability-notes">
+                    Notes &amp; Accommodations
+                  </label>
+                  <FieldRequirementTag required={false} show={showEditMode} />
+                </div>
+                {showEditMode ? (
+                  <textarea
+                    id="sp-disability-notes"
+                    rows={2}
+                    className="lg-rich-textarea"
+                    style={{ minHeight: 68 }}
+                    value={extrasDraft.disabilityNotes}
+                    onChange={(e) =>
+                      setExtrasDraft((p) => ({
+                        ...p,
+                        disabilityNotes: e.target.value,
+                      }))
+                    }
+                    placeholder="Optional: JKM OKU registration number, assistive needs, or relevant notes for scholarship applications…"
+                  />
+                ) : (
+                  <span
+                    className={`lg-about-value ${
+                      !extras.disabilityNotes ? "is-muted" : ""
+                    }`}
+                  >
+                    {extras.disabilityNotes || "No additional notes"}
+                  </span>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      </section>
 
       {/* SEPARATE CARD 3: Co-Curricular & Leadership Highlights (Text fields + Simple Formatting) */}
       <section className="lg-about-card" aria-label="Co-curricular and leadership highlights">
@@ -2646,30 +2889,29 @@ export const ProfilePage: React.FC = () => {
               Profile Data &amp; Privacy Controls
             </h3>
             <p className="lg-about-card-sub">
-              Use the full proposal editor or delete your stored student profile record at any time.
+              Update your account password or delete your stored student profile record at any time.
             </p>
           </div>
-          <div style={{ display: "flex", gap: "0.55rem", flexWrap: "wrap" }}>
-            <Button
+          <div style={{ display: "flex", gap: "0.6rem", alignItems: "center" }}>
+            <button
               type="button"
-              variant="outline"
-              size="sm"
+              className="sp-profile-icon-btn"
               onClick={() => setChangePasswordOpen(true)}
+              title="Change Password"
+              aria-label="Change Password"
             >
-              <KeyRound size={14} style={{ marginRight: 5 }} /> Change Password
-            </Button>
-            <Link to="/profile/changes" className="btn btn-outline btn-sm">
-              Advanced Profile-Change Editor
-            </Link>
-            <Button
+              <KeyRound size={18} aria-hidden="true" />
+            </button>
+            <button
               type="button"
-              variant="danger"
-              size="sm"
+              className="sp-profile-icon-btn is-danger"
               onClick={() => setConfirmDeleteOpen(true)}
               disabled={deleteProfileMutation.isPending}
+              title="Delete Saved Profile"
+              aria-label="Delete Saved Profile"
             >
-              <Trash2 size={14} style={{ marginRight: 5 }} /> Delete Saved Profile
-            </Button>
+              <Trash2 size={18} aria-hidden="true" />
+            </button>
           </div>
         </section>
       )}
@@ -2723,6 +2965,11 @@ export const ProfilePage: React.FC = () => {
                 onClick={async () => {
                   try {
                     await deleteProfileMutation.mutateAsync();
+                    clearUnsyncedSupplementaryProfile(user?.id);
+                    setHasUnsyncedExtras(false);
+                    saveSupplementaryProfile(user?.id, DEFAULT_SUPPLEMENTARY_PROFILE);
+                    setExtras(DEFAULT_SUPPLEMENTARY_PROFILE);
+                    setExtrasDraft(DEFAULT_SUPPLEMENTARY_PROFILE);
                     setConfirmDeleteOpen(false);
                     setActiveProposal(null);
                     setPendingExtrasForProposal(null);

@@ -1134,3 +1134,169 @@ async def test_complete_student_workspace_end_to_end_journey(
 
     notifs_after = (await async_client.get("/api/v1/notifications", headers=headers2)).json()
     assert len(notifs_after) >= 1
+
+
+@pytest.mark.asyncio
+async def test_supplementary_profile_persistence_and_rule6_guard(
+    async_client: AsyncClient,
+    async_db: async_sessionmaker[AsyncSession],
+    seeded_student: dict[str, str],
+) -> None:
+    headers = {"Authorization": f"Bearer {seeded_student['token_a']}"}
+    initial_supp = {
+        "displayNameOverride": "LOH WEI CHUEN",
+        "phoneCountryCode": "+60",
+        "phone": "17-519 2880",
+        "disabilityStatus": "Yes",
+        "disabilityType": "Visual Impairment",
+        "disabilitySeverity": "Mild",
+        "disabilityNotes": "JKM OKU registered",
+        "leadershipItems": [{"id": "l1", "title": "Creative Lead", "organization": "CSS USM"}],
+        "academicQualifications": [{"id": "q1", "level": "Degree", "institution": "USM"}],
+    }
+
+    # Supplementary PUT must NOT silently recreate a nonexistent/deleted profile
+    missing_res = await async_client.put(
+        "/api/v1/profiles/me/supplementary",
+        json={"supplementary_data": initial_supp},
+        headers=headers,
+    )
+    assert missing_res.status_code == 404
+
+    create_res = await async_client.post(
+        "/api/v1/profiles",
+        json={
+            "study_level": "Undergraduate",
+            "cgpa": 3.74,
+            "household_income": 10000,
+            "supplementary_data": initial_supp,
+        },
+        headers=headers,
+    )
+    assert create_res.status_code == 201
+    created_body = create_res.json()
+    assert created_body["supplementary_data"] == initial_supp
+    profile_id = created_body["id"]
+    initial_hash = created_body["supplementary_hash"]
+
+    # Cross-account guard rejects mismatched expected_user_id
+    acct_err = await async_client.put(
+        "/api/v1/profiles/me/supplementary",
+        json={
+            "supplementary_data": initial_supp,
+            "expected_user_id": seeded_student["user_b_id"],
+        },
+        headers=headers,
+    )
+    assert acct_err.status_code == 409
+    assert acct_err.json()["detail"]["code"] == "account_mismatch"
+
+    # Profile-instance guard rejects mismatched expected_profile_id
+    inst_err = await async_client.put(
+        "/api/v1/profiles/me/supplementary",
+        json={
+            "supplementary_data": initial_supp,
+            "expected_profile_id": "prof_replaced_other",
+        },
+        headers=headers,
+    )
+    assert inst_err.status_code == 409
+    assert inst_err.json()["detail"]["code"] == "profile_instance_mismatch"
+
+    # Photo-only merge updates avatarDataUrl without disturbing existing fields
+    merge_res = await async_client.put(
+        "/api/v1/profiles/me/supplementary",
+        json={
+            "supplementary_data": {"avatarDataUrl": "data:image/jpeg;base64,/9j/4AAQSkZJRg=="},
+            "merge": True,
+            "expected_user_id": seeded_student["user_a_id"],
+            "expected_profile_id": profile_id,
+            "expected_supplementary_hash": initial_hash,
+        },
+        headers=headers,
+    )
+    assert merge_res.status_code == 200
+    merged_body = merge_res.json()
+    assert merged_body["supplementary_data"]["avatarDataUrl"] == (
+        "data:image/jpeg;base64,/9j/4AAQSkZJRg=="
+    )
+    assert merged_body["supplementary_data"]["disabilityNotes"] == "JKM OKU registered"
+    merged_hash = merged_body["supplementary_hash"]
+    assert merged_hash != initial_hash
+
+    # Optimistic concurrency rejects stale hash
+    stale_err = await async_client.put(
+        "/api/v1/profiles/me/supplementary",
+        json={
+            "supplementary_data": initial_supp,
+            "expected_supplementary_hash": initial_hash,
+        },
+        headers=headers,
+    )
+    assert stale_err.status_code == 409
+    assert stale_err.json()["detail"]["code"] == "supplementary_conflict"
+
+    # Supplementary save does NOT invalidate a pending eligibility change proposal
+    prop_res = await async_client.post(
+        "/api/v1/eligibility/profile-changes",
+        json={"overrides": {"cgpa": 3.85}},
+        headers=headers,
+    )
+    assert prop_res.status_code == 201
+    proposal_id = prop_res.json()["proposal_id"]
+
+    updated_supp = {
+        **merged_body["supplementary_data"],
+        "residentialAddress": "86, Tingkat Kikik 2, 13600 Perai, Pulau Pinang",
+    }
+    put_res = await async_client.put(
+        "/api/v1/profiles/me/supplementary",
+        json={
+            "supplementary_data": updated_supp,
+            "expected_user_id": seeded_student["user_a_id"],
+            "expected_profile_id": profile_id,
+            "expected_supplementary_hash": merged_hash,
+        },
+        headers=headers,
+    )
+    assert put_res.status_code == 200
+    body = put_res.json()
+    assert body["cgpa"] == 3.74
+    assert body["household_income"] == 10000.0
+    assert body["supplementary_data"] == updated_supp
+
+    confirm_res = await async_client.post(
+        f"/api/v1/eligibility/profile-changes/{proposal_id}/confirm",
+        headers=headers,
+    )
+    assert confirm_res.status_code == 200
+
+    # Verify reload from DB via GET /profiles/me
+    get_res = await async_client.get("/api/v1/profiles/me", headers=headers)
+    assert get_res.status_code == 200
+    assert get_res.json()["cgpa"] == 3.85
+    assert get_res.json()["supplementary_data"] == updated_supp
+
+    # Rule 6 still enforced for direct eligibility mutations on PUT /profiles/me
+    blocked_res = await async_client.put("/api/v1/profiles/me", headers=headers)
+    assert blocked_res.status_code == 409
+
+    # Reject oversized supplementary payloads (> 512 KB)
+    oversized_res = await async_client.put(
+        "/api/v1/profiles/me/supplementary",
+        json={"supplementary_data": {"avatarDataUrl": "a" * (520 * 1024)}},
+        headers=headers,
+    )
+    assert oversized_res.status_code == 422
+
+    # Confirm audit log recorded both supplementary updates atomically
+    async with async_db() as session:
+        logs = (
+            await session.scalars(
+                select(AuditLog).where(
+                    AuditLog.actor_id == seeded_student["user_a_id"],
+                    AuditLog.action == "profile_supplementary_updated",
+                )
+            )
+        ).all()
+        assert len(logs) == 2

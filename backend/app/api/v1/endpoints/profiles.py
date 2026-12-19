@@ -12,6 +12,9 @@ from app.domain.profile_preparation.models import StudentProfile, User
 from app.domain.profile_preparation.schemas import (
     StudentProfileCreateRequest,
     StudentProfileRead,
+    StudentProfileSupplementaryUpdate,
+    _validate_supplementary_data,
+    compute_supplementary_hash,
 )
 from app.repositories import profile_repository
 from app.repositories.audit_repository import audit_log_repository
@@ -105,6 +108,95 @@ async def update_my_profile(
             "proposal_endpoint": "/api/v1/eligibility/profile-changes",
         },
     )
+
+
+@router.put("/me/supplementary", response_model=StudentProfileRead)
+async def update_my_supplementary_profile(
+    request: Request,
+    payload: StudentProfileSupplementaryUpdate,
+    current_user: User = Depends(require_student),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Persist non-eligibility supplementary profile data (avatar, contact, disability, etc.)."""
+    if payload.expected_user_id is not None and payload.expected_user_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "account_mismatch",
+                "message": "Your signed-in account changed. Reload before saving profile details.",
+            },
+        )
+
+    profile = await profile_repository.get_by_user_id(db, user_id=current_user.id)
+    if profile is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={
+                "code": "profile_not_found",
+                "message": (
+                    "Profile not found. Create your student profile before saving "
+                    "supplementary details."
+                ),
+            },
+        )
+
+    if payload.expected_profile_id is not None and payload.expected_profile_id != profile.id:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "profile_instance_mismatch",
+                "message": (
+                    "Your profile was recreated or replaced. Reload to view the latest record."
+                ),
+            },
+        )
+
+    current_hash = compute_supplementary_hash(profile.supplementary_data)
+    if (
+        payload.expected_supplementary_hash is not None
+        and payload.expected_supplementary_hash != current_hash
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "supplementary_conflict",
+                "message": (
+                    "Your profile was updated from another session or device. "
+                    "Reload before saving so newer details are not overwritten."
+                ),
+            },
+        )
+
+    if payload.merge:
+        merged = {**(profile.supplementary_data or {}), **payload.supplementary_data}
+        try:
+            next_data = _validate_supplementary_data(merged, allow_none=False)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=str(exc),
+            ) from exc
+        assert next_data is not None
+    else:
+        next_data = dict(payload.supplementary_data)
+
+    profile.supplementary_data = next_data
+    await audit_log_repository.record_event(
+        db,
+        actor_id=current_user.id,
+        action="profile_supplementary_updated",
+        entity_type="student_profile",
+        entity_id=profile.id,
+        changes={
+            "keys": sorted(payload.supplementary_data.keys()),
+            "merge": payload.merge,
+        },
+        ip_address=get_client_ip(request),
+        commit=False,
+    )
+    await db.commit()
+    await db.refresh(profile)
+    return profile
 
 
 @router.delete("/me")

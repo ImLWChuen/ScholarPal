@@ -804,8 +804,8 @@ export const ApplicationsPage: React.FC = () => {
                       <option key={app.id} value={app.id}>
                         {app.scholarship_title || app.scholarship_id}
                         {app.scholarship_deadline
-                          ? ` — Closes ${formatDate(app.scholarship_deadline) ?? "TBA"}`
-                          : " — Deadline TBA"}
+                          ? ` · Closes ${formatDate(app.scholarship_deadline) ?? "TBA"}`
+                          : " · Deadline TBA"}
                       </option>
                     ))}
                   </select>

@@ -267,7 +267,7 @@ export function DashboardPage(): React.ReactElement {
       ? dashboardMetrics.upcomingInterviews.map(({ item, scheduledMs }) => ({
           id: item.id,
           title: `${item.scholarship_title || "Scholarship Interview"}${
-            item.round_name ? ` — ${item.round_name}` : ""
+            item.round_name ? ` (${item.round_name})` : ""
           }`,
           meta: `Malaysia | ${
             scheduledMs ? `${interviewFormat.format(new Date(scheduledMs))} MYT` : "TBA"

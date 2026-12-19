@@ -1,5 +1,7 @@
+import { useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError } from "../../api/client";
+import { useAuth } from "../auth/AuthContext";
 import {
   evaluateScholarshipEligibility,
   evaluateWhatIfEligibility,
@@ -14,11 +16,13 @@ import {
   createProfileChangeProposal,
   deleteMyProfile,
   getMyProfile,
+  updateMySupplementaryProfile,
 } from "../../api/profiles";
 import type {
   EligibilityWhatIfRequest,
   SimulationOverrides,
   StudentProfileCreateRequest,
+  StudentProfileSupplementaryUpdate,
 } from "../../types/api";
 import { applicationKeys } from "../applications/hooks";
 import { taskKeys } from "../applications/taskHooks";
@@ -135,6 +139,35 @@ export function useCancelProfileChange() {
   });
 }
 
+export function useUpdateSupplementaryProfile() {
+  const queryClient = useQueryClient();
+  const { user } = useAuth();
+  const activeUserIdRef = useRef<string | null>(user?.id ?? null);
+  activeUserIdRef.current = user?.id ?? null;
+
+  return useMutation({
+    mutationFn: (payload: StudentProfileSupplementaryUpdate) => {
+      const requestPayload: StudentProfileSupplementaryUpdate = {
+        ...payload,
+        expected_user_id: payload.expected_user_id ?? activeUserIdRef.current,
+      };
+      return updateMySupplementaryProfile(requestPayload);
+    },
+    onSuccess: (updated, variables) => {
+      const currentUserId = activeUserIdRef.current;
+      const expectedUserId = variables.expected_user_id ?? currentUserId;
+      // Guard against late responses from a previous account populating the new session's cache
+      if (!currentUserId || updated.user_id !== currentUserId) {
+        return;
+      }
+      if (expectedUserId && updated.user_id !== expectedUserId) {
+        return;
+      }
+      queryClient.setQueryData(profileKeys.me(), updated);
+    },
+  });
+}
+
 export function useDeleteMyProfile() {
   const queryClient = useQueryClient();
   return useMutation({
@@ -142,7 +175,7 @@ export function useDeleteMyProfile() {
     onSuccess: () => {
       queryClient.setQueryData(profileKeys.me(), null);
       queryClient.invalidateQueries({ queryKey: profileKeys.all });
-      queryClient.invalidateQueries({ queryKey: eligibilityKeys.all });
+      queryClient.removeQueries({ queryKey: eligibilityKeys.all });
       queryClient.invalidateQueries({ queryKey: comparisonKeys.all });
     },
   });
