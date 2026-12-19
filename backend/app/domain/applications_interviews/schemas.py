@@ -291,20 +291,21 @@ class AwardOfferBase(BaseModel):
 
     application_id: str
     offer_amount: float | None = Field(default=None, ge=0.0)
-    currency: str = Field(default="MYR", min_length=3, max_length=3)
+    currency: str = "MYR"
     coverage_terms: dict[str, Any] | None = None
     bond_duration_years: int | None = Field(default=None, ge=0)
     decision: str = "pending"  # pending, accepted, declined
     decision_deadline: datetime | None = None
 
+
+class AwardOfferCreate(AwardOfferBase):
+    id: str | None = None
+    currency: str = Field(default="MYR", min_length=3, max_length=3)
+
     @field_validator("currency", mode="before")
     @classmethod
     def validate_currency(cls, v: Any) -> Any:
         return _normalize_currency_code(v)
-
-
-class AwardOfferCreate(AwardOfferBase):
-    id: str | None = None
 
 
 class AwardOfferUpdate(BaseModel):

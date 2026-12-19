@@ -205,8 +205,7 @@ SAMPLE_VERSIONS = [
             "notes": "Service bond with Khazanah Nasional or designated GLCs upon graduation.",
             "other_benefits": ["Return airfare", "Leadership development programme", "Mentorship"],
             "summary": (
-                "Full overseas tuition, living stipend, return flights, "
-                "and leadership training."
+                "Full overseas tuition, living stipend, return flights, and leadership training."
             ),
         },
         "deadline": datetime(2026, 6, 30, 23, 59, 59, tzinfo=UTC),

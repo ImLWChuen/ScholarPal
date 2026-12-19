@@ -21,7 +21,7 @@ from app.domain.applications_interviews.models import (
     ApplicationStage,
     Interview,
 )
-from app.domain.audit_notifications.models import Notification, Reminder
+from app.domain.audit_notifications.models import AuditLog, Notification, Reminder
 from app.domain.scholarship_discovery.models import Scholarship
 from app.repositories.base import with_row_lock
 from app.services.scholarship_catalogue import (
@@ -72,6 +72,19 @@ async def _create_reminder_idempotent(
         )
     ).scalar_one_or_none()
     if existing is not None:
+        return False
+
+    cancelled = (
+        await db.execute(
+            select(AuditLog.id).where(
+                AuditLog.actor_id == user_id,
+                AuditLog.action == "reminder_cancelled",
+                AuditLog.entity_type == "reminder_key",
+                AuditLog.entity_id == reminder_key,
+            )
+        )
+    ).scalar_one_or_none()
+    if cancelled is not None:
         return False
 
     reminder = Reminder(

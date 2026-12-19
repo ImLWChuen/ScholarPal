@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   AlertCircle,
@@ -24,7 +24,7 @@ import {
 import { parseProfileApiError } from "../api/profiles";
 import { ReadinessBar } from "../components/ReadinessBar";
 import { CoverageTierBadge } from "../components/StatusBadges";
-import { Badge, Button, Card, Input } from "../components/ui";
+import { Badge, Button, Card, Input, ModalPortal } from "../components/ui";
 import { useApplications } from "../features/applications/hooks";
 import { useAuth } from "../features/auth/AuthContext";
 import {
@@ -55,6 +55,33 @@ const MYT_DATE = new Intl.DateTimeFormat("en-MY", {
   year: "numeric",
 });
 
+const MYT_DATE_INPUT = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Asia/Kuala_Lumpur",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+function isoToMytDateInput(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return "";
+  return MYT_DATE_INPUT.format(new Date(ms));
+}
+
+const MANAGED_COVERAGE_TERM_KEYS = new Set([
+  "tuition",
+  "monthly_allowance",
+  "monthly_stipend",
+  "duration",
+  "funding_duration",
+  "renewal_terms",
+  "renewal_conditions",
+  "notes",
+  "summary",
+  "other_benefits",
+]);
+
 interface OfferFormState {
   editingId: string | null;
   applicationId: string;
@@ -70,6 +97,9 @@ interface OfferFormState {
   summary: string;
   decision: string;
   decisionDeadline: string;
+  originalDecisionDeadlineIso: string | null;
+  originalDecisionDeadlineDate: string;
+  originalCoverageTerms: Record<string, unknown> | null;
 }
 
 const EMPTY_OFFER_FORM: OfferFormState = {
@@ -87,6 +117,9 @@ const EMPTY_OFFER_FORM: OfferFormState = {
   summary: "",
   decision: "pending",
   decisionDeadline: "",
+  originalDecisionDeadlineIso: null,
+  originalDecisionDeadlineDate: "",
+  originalCoverageTerms: null,
 };
 
 function formatCurrency(amount: number | null | undefined, currency?: string | null): string {
@@ -155,6 +188,7 @@ export const ComparisonPage: React.FC = () => {
   const [limitConflict, setLimitConflict] = useState<ComparisonConflictDetail | null>(null);
 
   // Personal Award Offer modal state
+  const offerFormSessionRef = useRef(0);
   const [offerModalOpen, setOfferModalOpen] = useState(false);
   const [offerForm, setOfferForm] = useState<OfferFormState>(EMPTY_OFFER_FORM);
   const [offerFormError, setOfferFormError] = useState<string | null>(null);
@@ -345,6 +379,7 @@ export const ComparisonPage: React.FC = () => {
   };
 
   const openCreateOfferModal = () => {
+    offerFormSessionRef.current += 1;
     setOfferFormError(null);
     setOfferForm({
       ...EMPTY_OFFER_FORM,
@@ -354,11 +389,26 @@ export const ComparisonPage: React.FC = () => {
   };
 
   const openEditOfferModal = (offer: AwardOfferRead) => {
+    offerFormSessionRef.current += 1;
     setOfferFormError(null);
     const terms = (offer.coverage_terms ?? {}) as Record<string, unknown>;
     const benefits = Array.isArray(terms.other_benefits)
       ? terms.other_benefits.map(String).join(", ")
       : "";
+    const rawMonthly = terms.monthly_allowance ?? terms.monthly_stipend;
+    const rawDuration =
+      typeof terms.duration === "string"
+        ? terms.duration
+        : typeof terms.funding_duration === "string"
+          ? terms.funding_duration
+          : "";
+    const rawRenewal =
+      typeof terms.renewal_terms === "string"
+        ? terms.renewal_terms
+        : typeof terms.renewal_conditions === "string"
+          ? terms.renewal_conditions
+          : "";
+    const mytDate = isoToMytDateInput(offer.decision_deadline);
     setOfferForm({
       editingId: offer.id,
       applicationId: offer.application_id,
@@ -369,11 +419,9 @@ export const ComparisonPage: React.FC = () => {
       currency: offer.currency || "MYR",
       tuition: typeof terms.tuition === "string" ? terms.tuition : "",
       monthlyAllowance:
-        terms.monthly_allowance !== null && terms.monthly_allowance !== undefined
-          ? String(terms.monthly_allowance)
-          : "",
-      duration: typeof terms.duration === "string" ? terms.duration : "",
-      renewalTerms: typeof terms.renewal_terms === "string" ? terms.renewal_terms : "",
+        rawMonthly !== null && rawMonthly !== undefined ? String(rawMonthly) : "",
+      duration: rawDuration,
+      renewalTerms: rawRenewal,
       bondYears:
         offer.bond_duration_years !== null && offer.bond_duration_years !== undefined
           ? String(offer.bond_duration_years)
@@ -382,7 +430,10 @@ export const ComparisonPage: React.FC = () => {
       otherBenefits: benefits,
       summary: typeof terms.summary === "string" ? terms.summary : "",
       decision: offer.decision || "pending",
-      decisionDeadline: offer.decision_deadline ? offer.decision_deadline.slice(0, 10) : "",
+      decisionDeadline: mytDate,
+      originalDecisionDeadlineIso: offer.decision_deadline ?? null,
+      originalDecisionDeadlineDate: mytDate,
+      originalCoverageTerms: offer.coverage_terms ? { ...offer.coverage_terms } : null,
     });
     setOfferModalOpen(true);
   };
@@ -390,6 +441,7 @@ export const ComparisonPage: React.FC = () => {
   const handleSaveOffer = async (e: React.FormEvent) => {
     e.preventDefault();
     setOfferFormError(null);
+    const sessionAtSubmit = offerFormSessionRef.current;
 
     if (!offerForm.editingId && !offerForm.applicationId) {
       setOfferFormError("Select a tracked application to attach this personal award offer to.");
@@ -422,6 +474,13 @@ export const ComparisonPage: React.FC = () => {
       .filter(Boolean);
 
     const coverageTerms: Record<string, unknown> = {};
+    if (offerForm.originalCoverageTerms) {
+      for (const [k, v] of Object.entries(offerForm.originalCoverageTerms)) {
+        if (!MANAGED_COVERAGE_TERM_KEYS.has(k)) {
+          coverageTerms[k] = v;
+        }
+      }
+    }
     if (offerForm.tuition.trim()) coverageTerms.tuition = offerForm.tuition.trim();
     if (monthlyNum !== null) coverageTerms.monthly_allowance = monthlyNum;
     if (offerForm.duration.trim()) coverageTerms.duration = offerForm.duration.trim();
@@ -430,9 +489,15 @@ export const ComparisonPage: React.FC = () => {
     if (offerForm.summary.trim()) coverageTerms.summary = offerForm.summary.trim();
     if (benefitsList.length > 0) coverageTerms.other_benefits = benefitsList;
 
-    const decisionDeadlineIso = offerForm.decisionDeadline.trim()
-      ? new Date(`${offerForm.decisionDeadline.trim()}T23:59:59+08:00`).toISOString()
-      : null;
+    const trimmedDeadline = offerForm.decisionDeadline.trim();
+    const decisionDeadlineIso =
+      trimmedDeadline &&
+      trimmedDeadline === offerForm.originalDecisionDeadlineDate &&
+      offerForm.originalDecisionDeadlineIso
+        ? offerForm.originalDecisionDeadlineIso
+        : trimmedDeadline
+          ? new Date(`${trimmedDeadline}T23:59:59+08:00`).toISOString()
+          : null;
 
     try {
       if (offerForm.editingId) {
@@ -472,9 +537,13 @@ export const ComparisonPage: React.FC = () => {
           }
         }
       }
-      setOfferModalOpen(false);
+      if (offerFormSessionRef.current === sessionAtSubmit) {
+        setOfferModalOpen(false);
+      }
     } catch (err) {
-      setOfferFormError(parseProfileApiError(err).message);
+      if (offerFormSessionRef.current === sessionAtSubmit) {
+        setOfferFormError(parseProfileApiError(err).message);
+      }
     }
   };
 
@@ -575,7 +644,7 @@ export const ComparisonPage: React.FC = () => {
               label="Estimated Annual Cost"
               type="number"
               min="0"
-              step="100"
+              step="0.01"
               placeholder="e.g. 30000"
               value={costInput}
               onChange={(e) => setCostInput(e.target.value)}
@@ -1075,6 +1144,7 @@ export const ComparisonPage: React.FC = () => {
 
       {/* 3-Slot Limit Replacement Modal (HTTP 409 comparison_limit_reached) */}
       {limitConflict && pendingItemToAdd && (
+        <ModalPortal>
         <div
           className="lg-modal-backdrop"
           role="presentation"
@@ -1145,10 +1215,12 @@ export const ComparisonPage: React.FC = () => {
             </div>
           </div>
         </div>
+        </ModalPortal>
       )}
 
       {/* Personal Award Offer Modal */}
       {offerModalOpen && (
+        <ModalPortal>
         <div
           className="lg-modal-backdrop"
           role="presentation"
@@ -1218,7 +1290,7 @@ export const ComparisonPage: React.FC = () => {
                   label="Annual Offer Amount"
                   type="number"
                   min="0"
-                  step="100"
+                  step="0.01"
                   placeholder="Leave blank if undisclosed"
                   value={offerForm.offerAmount}
                   onChange={(e) =>
@@ -1255,7 +1327,7 @@ export const ComparisonPage: React.FC = () => {
                   label="Monthly Allowance"
                   type="number"
                   min="0"
-                  step="50"
+                  step="0.01"
                   placeholder="Optional monthly stipend"
                   value={offerForm.monthlyAllowance}
                   onChange={(e) =>
@@ -1353,6 +1425,7 @@ export const ComparisonPage: React.FC = () => {
             </form>
           </div>
         </div>
+        </ModalPortal>
       )}
     </div>
   );

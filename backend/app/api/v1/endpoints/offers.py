@@ -105,13 +105,22 @@ async def update_offer(
     Update award offer by ID scoped to current student.
     Returns 404 if offer does not exist or belongs to another student.
     """
+    existing = await offer_repository.get_by_id_scoped(db, id=id, user_id=current_user.id)
+    if not existing:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Offer not found",
+        )
     update_payload = offer_in.model_dump(exclude_unset=True)
     if "decision" in update_payload and update_payload["decision"] is not None:
         normalized_decision = str(update_payload["decision"]).strip().lower()
+        existing_decision = (existing.decision or "pending").strip().lower()
         update_payload["decision"] = normalized_decision
-        update_payload["decision_date"] = (
-            datetime.now(UTC) if normalized_decision in {"accepted", "declined"} else None
-        )
+        if normalized_decision in {"accepted", "declined"}:
+            if normalized_decision != existing_decision or existing.decision_date is None:
+                update_payload["decision_date"] = datetime.now(UTC)
+        else:
+            update_payload["decision_date"] = None
     updated = await offer_repository.update_scoped(
         db, id=id, user_id=current_user.id, update_data=update_payload
     )

@@ -131,8 +131,10 @@ function DraftEditor({detail,busy,cancel,save}: {
       const requirements = rules.map(({key,row}) => {
         const raw = read(key+"-value");
         let value: unknown = raw;
-        try { value = JSON.parse(raw); } catch {
-          if (/^[\[{"\]]/.test(raw)) throw new Error("Enter valid JSON for the requirement value.");
+        if (!(row && typeof row.value === "string" && raw === row.value)) {
+          try { value = JSON.parse(raw); } catch {
+            if (/^[\[{"\]]/.test(raw)) throw new Error("Enter valid JSON for the requirement value.");
+          }
         }
         return {id:row?.id,type:read(key+"-type"),operator:read(key+"-operator"),value,
           is_mandatory:data.has(key+"-mandatory"),is_subjective:data.has(key+"-subjective"),
@@ -283,6 +285,8 @@ export const AdminPage: React.FC = () => {
   statusFilterRef.current = statusFilter;
   const pageRef = useRef<number>(page);
   pageRef.current = page;
+  const providerFilterRef = useRef<string>(providerFilter);
+  providerFilterRef.current = providerFilter;
   const selectedSourceIdRef = useRef<string | null>(selectedSourceId);
   selectedSourceIdRef.current = selectedSourceId;
   const retrievalPageRef = useRef<number>(retrievalPage);
@@ -405,13 +409,16 @@ export const AdminPage: React.FC = () => {
 
   const handleRefreshAll = () => {
     setRefreshWarning(null);
-    void loadQueue(statusFilterRef.current, pageRef.current, providerFilter).catch(() => undefined);
+    void loadQueue(statusFilterRef.current, pageRef.current, providerFilterRef.current).catch(
+      () => undefined
+    );
     void loadRetrievalSources(true);
   };
 
   const handleDismissClarification = async (clarificationId: string) => {
     setSubmittingIds((prev) => ({ ...prev, [clarificationId]: true }));
     setBanner(null);
+    setRefreshWarning(null);
     try {
       const res = await dismissAdminClarification(
         clarificationId,
@@ -422,7 +429,15 @@ export const AdminPage: React.FC = () => {
         message: `Clarification dismissed (${res.review_status}, audit: ${res.audit_log_id}).`,
       });
       setNotesById((prev) => omitKey(prev, clarificationId));
-      await loadQueue(statusFilterRef.current, pageRef.current, providerFilter);
+      try {
+        await loadQueue(statusFilterRef.current, pageRef.current, providerFilterRef.current);
+      } catch (refreshErr) {
+        const warnMsg =
+          refreshErr instanceof ApiError
+            ? refreshErr.message
+            : "Clarification dismissed, but refreshing the queue failed.";
+        setRefreshWarning(warnMsg);
+      }
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : "Failed to dismiss clarification.";
       setBanner({ kind: "danger", message: msg });
@@ -504,7 +519,7 @@ export const AdminPage: React.FC = () => {
       const currentFilter = statusFilterRef.current;
       const currentPage = pageRef.current;
       try {
-        await loadQueue(currentFilter, currentPage, providerFilter);
+        await loadQueue(currentFilter, currentPage, providerFilterRef.current);
         if (wasExpanded && isVisibleInFilter(currentFilter, res.review_status)) {
           const refreshed = await getAdminReviewDetail(versionId);
           setExpandedId(versionId);
@@ -524,7 +539,9 @@ export const AdminPage: React.FC = () => {
           : "Could not apply review decision. Please refresh and try again.";
       setBanner({ kind: "danger", message: msg });
       if (err instanceof ApiError && err.status === 409) {
-        void loadQueue(statusFilterRef.current, pageRef.current).catch(() => undefined);
+        void loadQueue(statusFilterRef.current, pageRef.current, providerFilterRef.current).catch(
+          () => undefined
+        );
       }
     } finally {
       setSubmittingIds((prev) => omitKey(prev, versionId));
@@ -550,13 +567,13 @@ export const AdminPage: React.FC = () => {
       setBanner({kind:"danger",message:(updated ? "Draft saved. Re-verification failed. " : "") + message});
       if (err instanceof ApiError && err.status===409) {
         setEditingId(null);
-        await loadQueue(statusFilterRef.current,pageRef.current).catch(()=>undefined);
+        await loadQueue(statusFilterRef.current,pageRef.current,providerFilterRef.current).catch(()=>undefined);
       }
     } finally {
       if (updated) {
         const filter = statusFilterRef.current;
         const pageNumber = pageRef.current;
-        try { await loadQueue(filter,pageNumber); }
+        try { await loadQueue(filter,pageNumber,providerFilterRef.current); }
         catch { setRefreshWarning("The change was saved. Refresh to update the queue."); }
         if (filter===statusFilterRef.current && pageNumber===pageRef.current) {
           setDetailsById(prev => ({...prev,[id]:updated!}));
@@ -816,7 +833,7 @@ export const AdminPage: React.FC = () => {
               const isTerminal =
                 rev.review_status === VersionStatus.APPROVED ||
                 rev.review_status === VersionStatus.REJECTED;
-              const isSubmitting = rev.version_id ? Boolean(submittingIds[rev.version_id]) : false;
+              const isSubmitting = Boolean(submittingIds[rev.version_id ?? itemId]);
 
               return (
                 <div key={itemId} className="review-card">

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import {
+  AlertCircle,
   CheckCircle2,
   Flag,
   HelpCircle,
@@ -58,6 +59,14 @@ const QUICK_FAQS = [
   },
 ];
 
+function generateTicketId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `REP-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+  }
+  const rand = Math.random().toString(36).slice(2, 6).toUpperCase();
+  return `REP-${Date.now().toString(36).toUpperCase()}-${rand}`;
+}
+
 export function ReportPage(): React.ReactElement {
   const { user } = useAuth();
   const [category, setCategory] = useState(REPORT_CATEGORIES[0]);
@@ -67,17 +76,36 @@ export function ReportPage(): React.ReactElement {
     loadSavedTickets(user?.id)
   );
   const [justSubmitted, setJustSubmitted] = useState(false);
+  const [storageError, setStorageError] = useState<string | null>(null);
 
   useEffect(() => {
     setSubmittedTickets(loadSavedTickets(user?.id));
+    setStorageError(null);
+    const storageKey = getTicketStorageKey(user?.id);
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === null || event.key === storageKey) {
+        setSubmittedTickets(loadSavedTickets(user?.id));
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
   }, [user?.id]);
 
-  const persistTickets = (next: SupportTicket[]) => {
-    setSubmittedTickets(next);
+  const mutateSavedTickets = (
+    updater: (current: SupportTicket[]) => SupportTicket[]
+  ): boolean => {
+    setStorageError(null);
+    const current = loadSavedTickets(user?.id);
+    const next = updater(current);
     try {
       window.localStorage.setItem(getTicketStorageKey(user?.id), JSON.stringify(next));
+      setSubmittedTickets(next);
+      return true;
     } catch {
-      // Ignore storage quota errors
+      setStorageError(
+        "Unable to save your report log in browser storage (storage may be full or restricted). Your draft has been kept."
+      );
+      return false;
     }
   };
 
@@ -86,7 +114,7 @@ export function ReportPage(): React.ReactElement {
     if (!subject.trim() || !description.trim()) return;
 
     const newTicket: SupportTicket = {
-      id: `REP-${Date.now().toString().slice(-5)}`,
+      id: generateTicketId(),
       category,
       subject: subject.trim(),
       description: description.trim(),
@@ -97,10 +125,14 @@ export function ReportPage(): React.ReactElement {
       }),
     };
 
-    persistTickets([newTicket, ...submittedTickets]);
-    setSubject("");
-    setDescription("");
-    setJustSubmitted(true);
+    const saved = mutateSavedTickets((current) => [newTicket, ...current]);
+    if (saved) {
+      setSubject("");
+      setDescription("");
+      setJustSubmitted(true);
+    } else {
+      setJustSubmitted(false);
+    }
   };
 
   return (
@@ -129,6 +161,13 @@ export function ReportPage(): React.ReactElement {
               Describe the issue or question below and our support team will review it.
             </p>
           </div>
+
+          {storageError && (
+            <div className="alert-banner danger-banner" role="alert">
+              <AlertCircle size={16} aria-hidden="true" />
+              <span>{storageError}</span>
+            </div>
+          )}
 
           {justSubmitted && (
             <div
@@ -210,13 +249,13 @@ export function ReportPage(): React.ReactElement {
                   type="button"
                   className="lg-see-all"
                   style={{ background: "transparent", border: 0, cursor: "pointer" }}
-                  onClick={() => persistTickets([])}
+                  onClick={() => mutateSavedTickets(() => [])}
                 >
                   Clear all
                 </button>
               </div>
-              {submittedTickets.map((t) => (
-                <div key={t.id} className="lg-live-item">
+              {submittedTickets.map((t, index) => (
+                <div key={`${t.id}-${index}`} className="lg-live-item">
                   <div className="lg-live-item-main">
                     <strong>
                       {t.id} · {t.subject}
@@ -231,7 +270,16 @@ export function ReportPage(): React.ReactElement {
                     title="Remove report entry"
                     aria-label={`Remove ${t.id}`}
                     onClick={() =>
-                      persistTickets(submittedTickets.filter((entry) => entry.id !== t.id))
+                      mutateSavedTickets((current) => {
+                        const matchIdx = current.findIndex(
+                          (entry) =>
+                            entry.id === t.id &&
+                            entry.subject === t.subject &&
+                            entry.createdAt === t.createdAt
+                        );
+                        if (matchIdx === -1) return current;
+                        return current.filter((_, i) => i !== matchIdx);
+                      })
                     }
                   >
                     <Trash2 size={13} />

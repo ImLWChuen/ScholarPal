@@ -17,7 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { parseProfileApiError } from "../api/profiles";
-import { Badge, Button, Card, Input } from "../components/ui";
+import { Badge, Button, Card, Input, ModalPortal } from "../components/ui";
 import { useApplications } from "../features/applications/hooks";
 import {
   useCreateInterview,
@@ -801,6 +801,7 @@ export const InterviewsPage: React.FC = () => {
       )}
 
       {pendingDeleteInterview && (
+        <ModalPortal>
         <div
           className="lg-modal-backdrop"
           role="presentation"
@@ -856,6 +857,7 @@ export const InterviewsPage: React.FC = () => {
             </div>
           </div>
         </div>
+        </ModalPortal>
       )}
     </div>
   );

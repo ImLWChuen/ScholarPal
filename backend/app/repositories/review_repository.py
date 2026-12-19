@@ -860,34 +860,53 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
             )
         decided_at = datetime.now(UTC)
         previous_status = clarification.review_status
-        clarification.review_status = "rejected"
-        clarification.reviewed_by = admin_id
-        clarification.reviewed_at = decided_at
-        clarification.admin_notes = (notes or "Dismissed by administrator").strip()
-        audit_entry = await audit_log_repository.record_event(
-            db,
-            actor_id=admin_id,
-            action="admin_dismiss_clarification",
-            entity_type="extraction_review",
-            entity_id=clarification_id,
-            changes={
+        cleaned_notes = (notes or "Dismissed by administrator").strip()
+        try:
+            result = await db.execute(
+                update(ExtractionReview)
+                .where(
+                    ExtractionReview.id == clarification_id,
+                    ExtractionReview.review_status == "needs_clarification",
+                )
+                .values(
+                    review_status="rejected",
+                    reviewed_by=admin_id,
+                    reviewed_at=decided_at,
+                    admin_notes=cleaned_notes,
+                )
+            )
+            if result.rowcount != 1:
+                raise StaleReviewDecisionError(
+                    f"Clarification '{clarification_id}' was already resolved by another request."
+                )
+            audit_entry = await audit_log_repository.record_event(
+                db,
+                actor_id=admin_id,
+                action="admin_dismiss_clarification",
+                entity_type="extraction_review",
+                entity_id=clarification_id,
+                changes={
+                    "previous_status": previous_status,
+                    "new_status": "rejected",
+                    "notes": cleaned_notes,
+                },
+                ip_address=ip_address,
+                timestamp=decided_at,
+                commit=False,
+            )
+            await db.commit()
+            db.expire(clarification)
+            return {
+                "clarification_id": clarification_id,
                 "previous_status": previous_status,
-                "new_status": clarification.review_status,
-                "notes": clarification.admin_notes,
-            },
-            ip_address=ip_address,
-            timestamp=decided_at,
-            commit=False,
-        )
-        await db.commit()
-        return {
-            "clarification_id": clarification_id,
-            "previous_status": previous_status,
-            "review_status": clarification.review_status,
-            "audit_log_id": audit_entry.id,
-            "decided_at": decided_at.isoformat(),
-            "notes": clarification.admin_notes,
-        }
+                "review_status": "rejected",
+                "audit_log_id": audit_entry.id,
+                "decided_at": decided_at.isoformat(),
+                "notes": cleaned_notes,
+            }
+        except Exception:
+            await db.rollback()
+            raise
 
     async def get_published_scholarship(
         self,

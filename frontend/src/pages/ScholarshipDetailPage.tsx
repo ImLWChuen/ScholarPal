@@ -825,6 +825,7 @@ export const ScholarshipDetailPage: React.FC = () => {
                     setWhatIfResult(null);
                   }}
                 >
+                  <option value="">Not specified</option>
                   <option value={StudyLevel.UNDERGRADUATE}>Undergraduate</option>
                   <option value={StudyLevel.POSTGRADUATE}>Postgraduate</option>
                   <option value={StudyLevel.PRE_UNIVERSITY}>
@@ -1181,7 +1182,9 @@ export const ScholarshipDetailPage: React.FC = () => {
                                       ? "Edit notes / file ref"
                                       : "Add notes / file ref"}
                                   </button>
-                                  {!item.required_document_id && existingApp && (
+                                  {(item.is_current_version === false ||
+                                    item.is_mandatory === false) &&
+                                    existingApp && (
                                     <button
                                       type="button"
                                       className="signin-register-link"

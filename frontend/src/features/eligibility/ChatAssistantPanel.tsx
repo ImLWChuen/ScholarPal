@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Info, MessageSquare, RotateCcw, Send } from "lucide-react";
 import { deleteChatSession, getChatStatus, sendChatMessage } from "../../api/chat";
@@ -41,6 +41,7 @@ interface ChatAssistantPanelProps {
 
 export const ChatAssistantPanel: React.FC<ChatAssistantPanelProps> = ({ profileMissing }) => {
   const queryClient = useQueryClient();
+  const resetGenRef = useRef(0);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [input, setInput] = useState("");
   const [turns, setTurns] = useState<ChatTurn[]>([]);
@@ -57,8 +58,14 @@ export const ChatAssistantPanel: React.FC<ChatAssistantPanelProps> = ({ profileM
   });
 
   const sendMutation = useMutation({
-    mutationFn: sendChatMessage,
-    onSuccess: (res) => {
+    mutationFn: async (vars: {
+      payload: Parameters<typeof sendChatMessage>[0];
+      gen: number;
+    }) => sendChatMessage(vars.payload),
+    onSuccess: (res, vars) => {
+      if (vars.gen !== resetGenRef.current) {
+        return;
+      }
       setSessionId(res.session_id);
       setChatError(null);
       setTurns((prev) => [
@@ -71,7 +78,10 @@ export const ChatAssistantPanel: React.FC<ChatAssistantPanelProps> = ({ profileM
         },
       ]);
     },
-    onError: (err) => {
+    onError: (err, vars) => {
+      if (vars.gen !== resetGenRef.current) {
+        return;
+      }
       if (err instanceof ApiError) {
         setChatError(err.message);
       } else {
@@ -108,6 +118,7 @@ export const ChatAssistantPanel: React.FC<ChatAssistantPanelProps> = ({ profileM
     },
   });
 
+  const statusError = statusQuery.isError && !statusQuery.data;
   const chatEnabled = Boolean(statusQuery.data?.enabled);
   const assistantAvailable = statusQuery.data?.assistant_available !== false;
   const warmingUp = Boolean(statusQuery.data?.warming_up);
@@ -116,23 +127,26 @@ export const ChatAssistantPanel: React.FC<ChatAssistantPanelProps> = ({ profileM
   const submitMessage = (messageText: string) => {
     const trimmed = messageText.trim();
     if (!trimmed || sendMutation.isPending || !chatEnabled || profileMissing) return;
+    const gen = resetGenRef.current;
     setChatError(null);
     setTurns((prev) => [...prev, { id: `usr-${Date.now()}`, role: "user", text: trimmed }]);
     setInput("");
-    sendMutation.mutate({ session_id: sessionId, message: trimmed });
+    sendMutation.mutate({ payload: { session_id: sessionId, message: trimmed }, gen });
   };
 
   const handleReset = async () => {
-    if (sessionId) {
+    resetGenRef.current += 1;
+    const currentSessionId = sessionId;
+    setSessionId(null);
+    setTurns([]);
+    setChatError(null);
+    if (currentSessionId) {
       try {
-        await deleteChatSession(sessionId);
+        await deleteChatSession(currentSessionId);
       } catch {
         // Ignore cleanup errors
       }
     }
-    setSessionId(null);
-    setTurns([]);
-    setChatError(null);
   };
 
   return (
@@ -148,6 +162,8 @@ export const ChatAssistantPanel: React.FC<ChatAssistantPanelProps> = ({ profileM
         <div style={{ display: "flex", alignItems: "center", gap: "0.45rem", flexWrap: "wrap" }}>
           {statusQuery.isLoading ? (
             <Badge variant="neutral">Checking status…</Badge>
+          ) : statusError ? (
+            <Badge variant="warning">Status unavailable</Badge>
           ) : !chatEnabled ? (
             <Badge variant="neutral">Disabled by server config</Badge>
           ) : warmingUp ? (
@@ -174,7 +190,30 @@ export const ChatAssistantPanel: React.FC<ChatAssistantPanelProps> = ({ profileM
         </p>
       )}
 
-      {!chatEnabled && !statusQuery.isLoading ? (
+      {statusError ? (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: "0.75rem",
+            flexWrap: "wrap",
+          }}
+        >
+          <p className="eligibility-muted" style={{ margin: 0 }}>
+            Unable to check conversational assistant availability right now. You can still use the
+            structured What-If builder above.
+          </p>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => void statusQuery.refetch()}
+          >
+            <RotateCcw size={13} style={{ marginRight: 4 }} /> Retry
+          </Button>
+        </div>
+      ) : !chatEnabled && !statusQuery.isLoading ? (
         <p className="eligibility-muted" style={{ margin: 0 }}>
           The conversational assistant is currently turned off in this environment
           (<code>CHAT_ENABLED=false</code>). Use the structured What-If builder above — it runs the

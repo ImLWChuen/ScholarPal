@@ -22,7 +22,7 @@ import {
 import { parseProfileApiError } from "../api/profiles";
 import { ReadinessBar } from "../components/ReadinessBar";
 import { StageBadge } from "../components/StatusBadges";
-import { Badge, Button, Card, Input } from "../components/ui";
+import { Badge, Button, Card, Input, ModalPortal } from "../components/ui";
 import {
   useApplications,
   useDeleteApplication,
@@ -130,6 +130,7 @@ export const ApplicationsPage: React.FC = () => {
     if (hash === "#checklists") setActiveTab("checklists");
     else if (hash === "#tasks") setActiveTab("tasks");
     else if (hash === "#reminders") setActiveTab("reminders");
+    else if (hash.startsWith("#application-")) setActiveTab("board");
   }, [hash]);
 
   useEffect(() => {
@@ -164,7 +165,23 @@ export const ApplicationsPage: React.FC = () => {
   const updateTaskMutation = useUpdateTask();
   const deleteTaskMutation = useDeleteTask();
 
-  const { data: reminders = [], isLoading: remindersLoading } = useReminders(isAuthenticated);
+  const { data: pendingReminders = [], isLoading: pendingRemindersLoading } = useReminders(
+    false,
+    isAuthenticated
+  );
+  const { data: allRemindersHistory = [], isLoading: historyRemindersLoading } = useReminders(
+    true,
+    isAuthenticated && activeTab === "reminders"
+  );
+  const remindersLoading = pendingRemindersLoading || (activeTab === "reminders" && historyRemindersLoading);
+  const reminders = useMemo(() => {
+    const byId = new Map<string, (typeof pendingReminders)[number]>();
+    for (const r of pendingReminders) byId.set(r.id, r);
+    for (const r of allRemindersHistory) {
+      if (!byId.has(r.id)) byId.set(r.id, r);
+    }
+    return Array.from(byId.values());
+  }, [pendingReminders, allRemindersHistory]);
   const createReminderMutation = useCreateReminder();
   const cancelReminderMutation = useCancelReminder();
 
@@ -199,7 +216,7 @@ export const ApplicationsPage: React.FC = () => {
         inline: "nearest",
       });
     }
-  }, [hash, isLoading, applications.length]);
+  }, [hash, isLoading, applications.length, activeTab]);
 
   const filteredAndSorted = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -1184,6 +1201,7 @@ export const ApplicationsPage: React.FC = () => {
 
       {/* Inline Delete Confirmation Modal */}
       {pendingDeleteApp && (
+        <ModalPortal>
         <div
           className="lg-modal-backdrop"
           role="presentation"
@@ -1237,10 +1255,12 @@ export const ApplicationsPage: React.FC = () => {
             </div>
           </div>
         </div>
+        </ModalPortal>
       )}
 
       {/* Official Portal Submission Confirmation Modal */}
       {pendingSubmitApp && (
+        <ModalPortal>
         <div
           className="lg-modal-backdrop"
           role="dialog"
@@ -1340,6 +1360,7 @@ export const ApplicationsPage: React.FC = () => {
             </form>
           </div>
         </div>
+        </ModalPortal>
       )}
     </div>
   );

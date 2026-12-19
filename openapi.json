@@ -6457,8 +6457,6 @@
           },
           "currency": {
             "type": "string",
-            "maxLength": 3,
-            "minLength": 3,
             "title": "Currency",
             "default": "MYR"
           },
@@ -15344,8 +15342,6 @@
           },
           "currency": {
             "default": "MYR",
-            "maxLength": 3,
-            "minLength": 3,
             "title": "Currency",
             "type": "string"
           },

@@ -18,7 +18,7 @@ import { Link } from "react-router-dom";
 import { parseProfileApiError, ParsedApiError } from "../api/profiles";
 import { getUserInitials } from "../components/Navbar";
 import { ProposalCard } from "../components/ProposalCard";
-import { Button } from "../components/ui";
+import { Button, ModalPortal } from "../components/ui";
 import { useAuth } from "../features/auth/AuthContext";
 import {
   useCancelProfileChange,
@@ -1087,16 +1087,33 @@ export const ProfilePage: React.FC = () => {
     setApiError(null);
     try {
       const res = await confirmProposalMutation.mutateAsync(activeProposal.proposal_id);
+      let storageWarning = false;
       if (pendingExtrasForProposal) {
-        setExtras(pendingExtrasForProposal);
-        setExtrasDraft(pendingExtrasForProposal);
-        saveSupplementaryProfile(user?.id, pendingExtrasForProposal);
-        setPendingExtrasForProposal(null);
+        const latestStored = loadSupplementaryProfile(user?.id);
+        const mergedExtras: SupplementaryProfileData = {
+          ...pendingExtrasForProposal,
+          avatarDataUrl:
+            pendingExtrasForProposal.avatarDataUrl === extras.avatarDataUrl
+              ? latestStored.avatarDataUrl
+              : pendingExtrasForProposal.avatarDataUrl,
+        };
+        const savedOk = saveSupplementaryProfile(user?.id, mergedExtras);
+        if (savedOk) {
+          setExtras(mergedExtras);
+          setExtrasDraft(mergedExtras);
+          setPendingExtrasForProposal(null);
+        } else {
+          storageWarning = true;
+        }
       }
       setActiveProposal(null);
       setIsEditing(false);
       setLastReassessment(res);
-      setStatusMsg("Eligibility profile updates confirmed and saved.");
+      setStatusMsg(
+        storageWarning
+          ? "Eligibility profile updates confirmed and saved, but supplementary browser-only details could not be written to local storage."
+          : "Eligibility profile updates confirmed and saved."
+      );
     } catch (err) {
       setProposalError(parseProfileApiError(err));
     }
@@ -1930,7 +1947,7 @@ export const ProfilePage: React.FC = () => {
                     id="sp-income"
                     type="number"
                     min="0"
-                    step="100"
+                    step="0.01"
                     className="lg-about-input"
                     value={draft.householdIncomeDraft}
                     onChange={(e) =>
@@ -1944,12 +1961,18 @@ export const ProfilePage: React.FC = () => {
                     value={
                       HOUSEHOLD_INCOME_OPTIONS.some((o) => o.value === draft.householdIncomeDraft)
                         ? draft.householdIncomeDraft
-                        : ""
+                        : draft.householdIncomeDraft.trim()
+                          ? "__custom__"
+                          : ""
                     }
-                    onChange={(e) =>
-                      setDraft((p) => ({ ...p, householdIncomeDraft: e.target.value }))
-                    }
+                    onChange={(e) => {
+                      if (e.target.value === "__custom__") return;
+                      setDraft((p) => ({ ...p, householdIncomeDraft: e.target.value }));
+                    }}
                   >
+                    <option value="__custom__" disabled>
+                      Custom amount (RM {draft.householdIncomeDraft || "—"})
+                    </option>
                     {HOUSEHOLD_INCOME_OPTIONS.map((opt) => (
                       <option key={opt.value || "undisclosed"} value={opt.value}>
                         {opt.value ? `Preset: ${opt.label}` : "Clear / Not disclosed"}
@@ -2574,12 +2597,21 @@ export const ProfilePage: React.FC = () => {
                     <button
                       type="button"
                       className="lg-grade-remove-btn"
-                      onClick={() =>
+                      onClick={() => {
                         setDraft((p) => ({
                           ...p,
                           academicResults: p.academicResults.filter(([s]) => s !== subj),
-                        }))
-                      }
+                        }));
+                        setExtrasDraft((prev) => ({
+                          ...prev,
+                          academicQualifications: prev.academicQualifications.map((q) => ({
+                            ...q,
+                            subjects: q.subjects.filter(
+                              (s) => `${q.level}: ${s.subject}` !== subj
+                            ),
+                          })),
+                        }));
+                      }}
                       aria-label={`Remove recorded grade ${subj}`}
                     >
                       <X size={13} aria-hidden="true" />
@@ -2632,6 +2664,7 @@ export const ProfilePage: React.FC = () => {
       )}
 
       {confirmDeleteOpen && (
+        <ModalPortal>
         <div
           className="lg-modal-backdrop"
           role="presentation"
@@ -2695,6 +2728,7 @@ export const ProfilePage: React.FC = () => {
             </div>
           </div>
         </div>
+        </ModalPortal>
       )}
     </form>
   );

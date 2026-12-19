@@ -213,13 +213,14 @@ export function loadSupplementaryProfile(userId?: string | null): SupplementaryP
 export function saveSupplementaryProfile(
   userId: string | null | undefined,
   next: SupplementaryProfileData
-): void {
-  if (typeof window === "undefined") return;
+): boolean {
+  if (typeof window === "undefined") return false;
   try {
     window.localStorage.setItem(storageKey(userId), JSON.stringify(next));
     window.dispatchEvent(new CustomEvent(EVENT_NAME));
+    return true;
   } catch {
-    // Ignore quota or storage errors gracefully
+    return false;
   }
 }
 

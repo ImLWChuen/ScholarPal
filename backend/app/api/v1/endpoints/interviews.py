@@ -221,43 +221,50 @@ async def update_interview(
         "status": existing.status,
     }
 
-    updated = await interview_repository.update_scoped(
-        db, id=id, user_id=current_user.id, update_data=interview_in
-    )
-    if not updated:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Interview not found",
-        )
+    update_fields = interview_in.model_dump(exclude_unset=True)
+    field_map = {
+        "location_or_link": "location_or_url",
+        "feedback": "feedback_or_notes",
+    }
+    for key, value in update_fields.items():
+        setattr(existing, field_map.get(key, key), value)
 
     after_snapshot = {
-        "scheduled_at": _as_utc(updated.scheduled_at).isoformat(),
-        "duration_minutes": updated.duration_minutes,
-        "status": updated.status,
+        "scheduled_at": _as_utc(existing.scheduled_at).isoformat(),
+        "duration_minutes": existing.duration_minutes,
+        "status": existing.status,
     }
-    if before_snapshot != after_snapshot:
-        if (
-            before_snapshot["scheduled_at"] != after_snapshot["scheduled_at"]
-            or after_snapshot["status"] in INACTIVE_INTERVIEW_STATUSES
-        ):
-            await db.execute(
-                delete(Reminder).where(
-                    Reminder.interview_id == updated.id,
-                    Reminder.is_sent.is_(False),
+    try:
+        await db.flush()
+        if before_snapshot != after_snapshot:
+            if (
+                before_snapshot["scheduled_at"] != after_snapshot["scheduled_at"]
+                or after_snapshot["status"] in INACTIVE_INTERVIEW_STATUSES
+            ):
+                await db.execute(
+                    delete(Reminder).where(
+                        Reminder.interview_id == existing.id,
+                        Reminder.is_sent.is_(False),
+                    )
                 )
+            await audit_log_repository.record_event(
+                db,
+                actor_id=current_user.id,
+                action="interview_rescheduled"
+                if before_snapshot["scheduled_at"] != after_snapshot["scheduled_at"]
+                else "interview_updated",
+                entity_type="interview",
+                entity_id=existing.id,
+                changes={"before": before_snapshot, "after": after_snapshot},
+                ip_address=get_client_ip(request),
+                commit=False,
             )
-            await db.commit()
-        await audit_log_repository.record_event(
-            db,
-            actor_id=current_user.id,
-            action="interview_rescheduled"
-            if before_snapshot["scheduled_at"] != after_snapshot["scheduled_at"]
-            else "interview_updated",
-            entity_type="interview",
-            entity_id=updated.id,
-            changes={"before": before_snapshot, "after": after_snapshot},
-            ip_address=get_client_ip(request),
-        )
+        await db.commit()
+        await db.refresh(existing)
+    except Exception:
+        await db.rollback()
+        raise
+    updated = existing
 
     hydrated = await interview_repository.get_by_id_scoped(
         db, id=updated.id, user_id=current_user.id

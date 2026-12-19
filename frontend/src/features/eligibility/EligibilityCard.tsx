@@ -42,9 +42,14 @@ export const EligibilityCard: React.FC<EligibilityCardProps> = ({ block }) => {
           {block.requirements.map((item: Record<string, unknown>, idx: number) => {
             const state = String(item.outcome ?? item.state ?? "unresolved");
             const name = String(
-              item.criterion_name ?? item.criterion ?? item.requirement_key ?? `Criterion ${idx + 1}`
+              item.name ??
+                item.criterion_name ??
+                item.criterion ??
+                item.requirement_key ??
+                `Criterion ${idx + 1}`
             );
-            const explanation = item.explanation ? String(item.explanation) : null;
+            const rawExplanation = item.reason ?? item.explanation;
+            const explanation = rawExplanation ? String(rawExplanation) : null;
             const excerpt = item.source_excerpt ? String(item.source_excerpt) : null;
             return (
               <li key={`${name}-${idx}`}>

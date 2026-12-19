@@ -8,7 +8,7 @@ from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.security import create_access_token
-from app.domain.applications_interviews.models import Application, Interview
+from app.domain.applications_interviews.models import Application, AwardOffer, Interview
 from app.domain.audit_notifications.models import Reminder
 from app.domain.eligibility_impact.registry import ProfileView
 from app.domain.eligibility_impact.schemas import SimulationOverrides
@@ -132,7 +132,14 @@ async def test_tasks_filter_completed_at_and_duplicate_key_409(
 ) -> None:
     async with async_db() as db:
         db.add(User(id="stu-tsk-1", email="stu-tsk@test.my", full_name="Task Student"))
-        db.add(Scholarship(id="sch-tsk-1", title="Task Sch", provider="Prov", official_portal_url="https://t.my"))
+        db.add(
+            Scholarship(
+                id="sch-tsk-1",
+                title="Task Sch",
+                provider="Prov",
+                official_portal_url="https://t.my",
+            )
+        )
         await db.flush()
         db.add(Application(id="app-tsk-1", student_id="stu-tsk-1", scholarship_id="sch-tsk-1"))
         await db.commit()
@@ -234,7 +241,11 @@ async def test_admin_dismiss_versionless_clarification_and_interview_reminder_cl
         )
         db.add(User(id="stu-int-1", email="stu-int@test.my", full_name="Student"))
         db.add(Source(id="src-clar-1", name="Test Src", base_url="https://src.my"))
-        db.add(Scholarship(id="sch-int-1", title="Int Sch", provider="Prov", official_portal_url="https://i.my"))
+        db.add(
+            Scholarship(
+                id="sch-int-1", title="Int Sch", provider="Prov", official_portal_url="https://i.my"
+            )
+        )
         await db.flush()
         db.add(
             Retrieval(
@@ -314,3 +325,82 @@ async def test_admin_dismiss_versionless_clarification_and_interview_reminder_cl
     rem_list = await async_client.get("/api/v1/reminders", headers=stu_headers)
     assert rem_list.status_code == 200
     assert rem_list.json() == []
+
+
+async def test_legacy_currency_decision_date_and_reminder_cancel_tombstone(
+    async_client: AsyncClient,
+    async_db: async_sessionmaker[AsyncSession],
+) -> None:
+    from app.services.reminder_service import _create_reminder_idempotent
+
+    now = datetime.now(UTC)
+    original_decided = now - timedelta(days=2)
+    async with async_db() as db:
+        db.add(User(id="stu-cr-1", email="stu-cr@test.my", full_name="CR Student"))
+        db.add(
+            Scholarship(
+                id="sch-cr-1",
+                title="CR Scholarship",
+                provider="CR Prov",
+                official_portal_url="https://cr.example.my",
+            )
+        )
+        await db.flush()
+        db.add(Application(id="app-cr-1", student_id="stu-cr-1", scholarship_id="sch-cr-1"))
+        await db.flush()
+        db.add(
+            AwardOffer(
+                id="off-cr-legacy",
+                application_id="app-cr-1",
+                offer_amount=20000,
+                currency="RM",
+                decision="accepted",
+                decision_date=original_decided,
+            )
+        )
+        db.add(
+            Reminder(
+                id="rem-cr-1",
+                user_id="stu-cr-1",
+                application_id="app-cr-1",
+                reminder_key="deadline:app-cr-1:3d",
+                reminder_type="deadline",
+                remind_at=now + timedelta(days=3),
+                message="Deadline in 3 days",
+                is_sent=False,
+            )
+        )
+        await db.commit()
+
+    headers = _auth("stu-cr-1")
+    # Legacy "RM" offer stays readable in list and detail endpoints
+    list_r = await async_client.get("/api/v1/offers", headers=headers)
+    assert list_r.status_code == 200, list_r.text
+    assert list_r.json()[0]["currency"] == "RM"
+
+    # Amount-only edit sending unchanged decision preserves original decision_date
+    patch_r = await async_client.patch(
+        "/api/v1/offers/off-cr-legacy",
+        headers=headers,
+        json={"offer_amount": 25000, "decision": "accepted"},
+    )
+    assert patch_r.status_code == 200, patch_r.text
+    returned_decided = datetime.fromisoformat(patch_r.json()["decided_at"].replace("Z", "+00:00"))
+    if returned_decided.tzinfo is None:
+        returned_decided = returned_decided.replace(tzinfo=UTC)
+    assert abs((returned_decided - original_decided).total_seconds()) < 2
+
+    # Cancelling a default reminder prevents scheduler regeneration
+    del_r = await async_client.delete("/api/v1/reminders/rem-cr-1", headers=headers)
+    assert del_r.status_code == 200, del_r.text
+    async with async_db() as db:
+        recreated = await _create_reminder_idempotent(
+            db,
+            user_id="stu-cr-1",
+            reminder_key="deadline:app-cr-1:3d",
+            reminder_type="deadline",
+            remind_at=now + timedelta(days=3),
+            message="Deadline in 3 days",
+            application_id="app-cr-1",
+        )
+        assert recreated is False
