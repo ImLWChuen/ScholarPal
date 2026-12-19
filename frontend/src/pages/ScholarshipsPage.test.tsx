@@ -1,0 +1,132 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ScholarshipsPage } from "./ScholarshipsPage";
+
+const sampleScholarships = [
+  {
+    id: "sch-khazanah-global-2026",
+    title: "Yayasan Khazanah Global Scholarship Programme 2026",
+    provider: "Yayasan Khazanah",
+    official_portal_url: "https://www.yayasankhazanah.com.my/scholarships/global",
+    freshness: "fresh",
+    application_cycle: "2026",
+    study_levels: ["Undergraduate"],
+    fields_of_study: ["Engineering"],
+    coverage_details: {
+      coverage_type: "full",
+      tuition: "Full",
+      source_excerpt: "Scholarship Coverage: Full",
+    },
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+  },
+  {
+    id: "sch-jpa-ppn-2026",
+    title: "JPA Program Penajaan Nasional (PPN) 2026",
+    provider: "Jabatan Perkhidmatan Awam (JPA)",
+    official_portal_url: "https://penajaan.jpa.gov.my",
+    freshness: "fresh",
+    application_cycle: "2026",
+    study_levels: ["Pre-University", "Undergraduate"],
+    fields_of_study: [],
+    coverage_details: {
+      coverage_type: "convertible_loan",
+      source_excerpt: "Bentuk penajaan: Pinjaman Boleh Ubah (PBU) Berasaskan Merit Akademik",
+    },
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+  },
+  {
+    id: "sch-jpa-pil-2026",
+    title: "JPA Program Ijazah Lanjutan (PIL) 2026",
+    provider: "Jabatan Perkhidmatan Awam (JPA)",
+    official_portal_url: "https://penajaan.jpa.gov.my/pil.html",
+    freshness: "fresh",
+    application_cycle: "2026",
+    study_levels: ["Postgraduate"],
+    fields_of_study: [],
+    coverage_details: null,
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+  },
+];
+
+vi.mock("../features/auth/AuthContext", () => ({
+  useAuth: () => ({ isAuthenticated: false }),
+}));
+
+vi.mock("../features/profile/hooks", () => ({
+  useMyProfile: () => ({ data: undefined }),
+  usePublishedScholarships: () => ({
+    data: sampleScholarships,
+    isLoading: false,
+    isError: false,
+    error: null,
+    refetch: vi.fn(),
+  }),
+  usePublishedEligibility: () => ({ data: undefined }),
+}));
+
+function renderDirectory(initialEntry = "/scholarships") {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={[initialEntry]}>
+        <ScholarshipsPage />
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+}
+
+describe("ScholarshipsPage study level display and filtering", () => {
+  afterEach(() => {
+    cleanup();
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  it("displays study level badges and filters by dropdown and quick pills", async () => {
+    const user = userEvent.setup();
+    renderDirectory();
+
+    expect(screen.getByText("Showing 3 of 3 scholarships")).toBeTruthy();
+
+    // Filter to Postgraduate via quick pill
+    await user.click(screen.getByRole("button", { name: "Postgraduate (1)" }));
+    expect(screen.getByText("Showing 1 of 3 scholarships")).toBeTruthy();
+    expect(screen.getByText("JPA Program Ijazah Lanjutan (PIL) 2026")).toBeTruthy();
+    expect(screen.queryByText("Yayasan Khazanah Global Scholarship Programme 2026")).toBeNull();
+
+    // Filter to Pre-University via dropdown (includes multi-level PPN)
+    await user.selectOptions(screen.getByLabelText("Study Level:"), "Pre-University");
+    expect(screen.getByText("Showing 1 of 3 scholarships")).toBeTruthy();
+    expect(screen.getByText("JPA Program Penajaan Nasional (PPN) 2026")).toBeTruthy();
+
+    // Filter to Undergraduate via quick pill (includes both Khazanah Global and multi-level PPN)
+    await user.click(screen.getByRole("button", { name: "Undergraduate (2)" }));
+    expect(screen.getByText("Showing 2 of 3 scholarships")).toBeTruthy();
+    expect(screen.getByText("Yayasan Khazanah Global Scholarship Programme 2026")).toBeTruthy();
+    expect(screen.getByText("JPA Program Penajaan Nasional (PPN) 2026")).toBeTruthy();
+    expect(screen.queryByText("JPA Program Ijazah Lanjutan (PIL) 2026")).toBeNull();
+
+    // Clicking the active pill again resets to All Levels
+    await user.click(screen.getByRole("button", { name: "Undergraduate (2)" }));
+    expect(screen.getByText("Showing 3 of 3 scholarships")).toBeTruthy();
+  });
+
+  it("renders only the coverage tier status in Financial Value on cards", () => {
+    renderDirectory();
+
+    expect(screen.getByText("Full Coverage")).toBeTruthy();
+    expect(screen.getByText("Convertible Loan (PBU)")).toBeTruthy();
+    expect(screen.queryByText("Scholarship Coverage: Full")).toBeNull();
+    expect(
+      screen.queryByText("Bentuk penajaan: Pinjaman Boleh Ubah (PBU) Berasaskan Merit Akademik")
+    ).toBeNull();
+  });
+});

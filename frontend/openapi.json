@@ -1318,6 +1318,24 @@
               "default": 100,
               "title": "Limit"
             }
+          },
+          {
+            "name": "study_level",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional study level filter (Secondary, Pre-University, Undergraduate, Postgraduate).",
+              "title": "Study Level"
+            },
+            "description": "Optional study level filter (Secondary, Pre-University, Undergraduate, Postgraduate)."
           }
         ],
         "responses": {
@@ -3515,6 +3533,300 @@
             }
           }
         }
+      }
+    },
+    "/api/v1/comparisons/current": {
+      "get": {
+        "tags": [
+          "Comparisons"
+        ],
+        "summary": "Get Current",
+        "operationId": "get_current_api_v1_comparisons_current_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "estimated_annual_cost",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "number",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Estimated Annual Cost"
+            }
+          },
+          {
+            "name": "cost_currency",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 3,
+              "maxLength": 3,
+              "default": "MYR",
+              "title": "Cost Currency"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComparisonBoardResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Comparisons"
+        ],
+        "summary": "Replace Current",
+        "operationId": "replace_current_api_v1_comparisons_current_put",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ComparisonBoardReplaceRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComparisonBoardResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/comparisons/current/items": {
+      "post": {
+        "tags": [
+          "Comparisons"
+        ],
+        "summary": "Add Item",
+        "operationId": "add_item_api_v1_comparisons_current_items_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ComparisonAddItemRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComparisonBoardResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/comparisons/current/items/{item_type}/{item_id}": {
+      "delete": {
+        "tags": [
+          "Comparisons"
+        ],
+        "summary": "Remove Item",
+        "operationId": "remove_item_api_v1_comparisons_current_items__item_type___item_id__delete",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "item_type",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "scholarship",
+                "award_offer"
+              ],
+              "type": "string",
+              "title": "Item Type"
+            }
+          },
+          {
+            "name": "item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "title": "Item Id"
+            }
+          },
+          {
+            "name": "estimated_annual_cost",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "number",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Estimated Annual Cost"
+            }
+          },
+          {
+            "name": "cost_currency",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 3,
+              "maxLength": 3,
+              "default": "MYR",
+              "title": "Cost Currency"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComparisonBoardResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/comparisons/matrix": {
+      "post": {
+        "tags": [
+          "Comparisons"
+        ],
+        "summary": "Build Matrix",
+        "operationId": "build_matrix_api_v1_comparisons_matrix_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ComparisonMatrixRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComparisonMatrixResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
       }
     },
     "/api/v1/notifications": {
@@ -6579,6 +6891,571 @@
           "text"
         ],
         "title": "ClarificationBlock"
+      },
+      "ComparisonAddItemRequest": {
+        "properties": {
+          "estimated_annual_cost": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Annual Cost"
+          },
+          "cost_currency": {
+            "type": "string",
+            "maxLength": 3,
+            "minLength": 3,
+            "title": "Cost Currency",
+            "default": "MYR"
+          },
+          "item_type": {
+            "type": "string",
+            "enum": [
+              "scholarship",
+              "award_offer"
+            ],
+            "title": "Item Type"
+          },
+          "item_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Item Id"
+          },
+          "replace_item_type": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "scholarship",
+                  "award_offer"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replace Item Type"
+          },
+          "replace_item_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replace Item Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "item_type",
+          "item_id"
+        ],
+        "title": "ComparisonAddItemRequest"
+      },
+      "ComparisonBoardReplaceRequest": {
+        "properties": {
+          "estimated_annual_cost": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Annual Cost"
+          },
+          "cost_currency": {
+            "type": "string",
+            "maxLength": 3,
+            "minLength": 3,
+            "title": "Cost Currency",
+            "default": "MYR"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ComparisonItemRef"
+            },
+            "type": "array",
+            "maxItems": 3,
+            "title": "Items"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ComparisonBoardReplaceRequest"
+      },
+      "ComparisonBoardResponse": {
+        "properties": {
+          "board_id": {
+            "type": "string",
+            "title": "Board Id"
+          },
+          "max_items": {
+            "type": "integer",
+            "title": "Max Items",
+            "default": 3
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ComparisonItemRef"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "pruned_items": {
+            "items": {
+              "$ref": "#/components/schemas/ComparisonItemRef"
+            },
+            "type": "array",
+            "title": "Pruned Items"
+          },
+          "matrix": {
+            "$ref": "#/components/schemas/ComparisonMatrixResponse"
+          }
+        },
+        "type": "object",
+        "required": [
+          "board_id",
+          "matrix"
+        ],
+        "title": "ComparisonBoardResponse"
+      },
+      "ComparisonEligibilitySummary": {
+        "properties": {
+          "overall_status": {
+            "$ref": "#/components/schemas/OverallEligibility"
+          },
+          "satisfied_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Satisfied Count"
+          },
+          "unmet_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Unmet Count"
+          },
+          "unresolved_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Unresolved Count"
+          },
+          "total_requirements": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Total Requirements"
+          }
+        },
+        "type": "object",
+        "required": [
+          "overall_status",
+          "satisfied_count",
+          "unmet_count",
+          "unresolved_count",
+          "total_requirements"
+        ],
+        "title": "ComparisonEligibilitySummary"
+      },
+      "ComparisonItemRef": {
+        "properties": {
+          "item_type": {
+            "type": "string",
+            "enum": [
+              "scholarship",
+              "award_offer"
+            ],
+            "title": "Item Type"
+          },
+          "item_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Item Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "item_type",
+          "item_id"
+        ],
+        "title": "ComparisonItemRef"
+      },
+      "ComparisonMatrixOption": {
+        "properties": {
+          "item_type": {
+            "type": "string",
+            "enum": [
+              "scholarship",
+              "award_offer"
+            ],
+            "title": "Item Type"
+          },
+          "item_id": {
+            "type": "string",
+            "title": "Item Id"
+          },
+          "scholarship_id": {
+            "type": "string",
+            "title": "Scholarship Id"
+          },
+          "application_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Application Id"
+          },
+          "offer_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Offer Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "provider": {
+            "type": "string",
+            "title": "Provider"
+          },
+          "application_cycle": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Application Cycle"
+          },
+          "deadline": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deadline"
+          },
+          "official_portal_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Official Portal Url"
+          },
+          "freshness": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FreshnessStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "offer_decision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Offer Decision"
+          },
+          "currency": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currency"
+          },
+          "tuition_coverage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tuition Coverage"
+          },
+          "monthly_allowance": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Monthly Allowance"
+          },
+          "estimated_annual_support": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Annual Support"
+          },
+          "support_basis": {
+            "type": "string",
+            "enum": [
+              "allowance_only",
+              "offer_amount",
+              "not_disclosed"
+            ],
+            "title": "Support Basis",
+            "default": "not_disclosed"
+          },
+          "estimated_annual_cost": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Annual Cost"
+          },
+          "cost_currency": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Currency"
+          },
+          "estimated_funding_gap": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Funding Gap"
+          },
+          "funding_gap_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Funding Gap Note"
+          },
+          "bond_duration_years": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bond Duration Years"
+          },
+          "bond_notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bond Notes"
+          },
+          "other_benefits": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Other Benefits"
+          },
+          "coverage_summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coverage Summary"
+          },
+          "eligibility": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ComparisonEligibilitySummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "readiness": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DocumentReadinessRead"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "item_type",
+          "item_id",
+          "scholarship_id",
+          "title",
+          "provider"
+        ],
+        "title": "ComparisonMatrixOption"
+      },
+      "ComparisonMatrixRequest": {
+        "properties": {
+          "estimated_annual_cost": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Annual Cost"
+          },
+          "cost_currency": {
+            "type": "string",
+            "maxLength": 3,
+            "minLength": 3,
+            "title": "Cost Currency",
+            "default": "MYR"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ComparisonItemRef"
+            },
+            "type": "array",
+            "maxItems": 3,
+            "minItems": 1,
+            "title": "Items"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "ComparisonMatrixRequest"
+      },
+      "ComparisonMatrixResponse": {
+        "properties": {
+          "max_items": {
+            "type": "integer",
+            "title": "Max Items",
+            "default": 3
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          },
+          "estimated_annual_cost": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Annual Cost"
+          },
+          "cost_currency": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Currency"
+          },
+          "has_student_profile": {
+            "type": "boolean",
+            "title": "Has Student Profile"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/ComparisonMatrixOption"
+            },
+            "type": "array",
+            "title": "Options"
+          }
+        },
+        "type": "object",
+        "required": [
+          "count",
+          "has_student_profile"
+        ],
+        "title": "ComparisonMatrixResponse"
       },
       "DocumentChecklistItemCreateRequest": {
         "properties": {

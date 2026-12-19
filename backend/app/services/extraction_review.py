@@ -201,6 +201,7 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
             elif not is_entry_url and linked_scholarships[0].programme_key:
                 return linked_scholarships[0].programme_key
 
+        source_id = source.id if source is not None else None
         if canonical_key is None:
             return model_programme_key
 
@@ -210,6 +211,7 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
             programme_key=canonical_key,
             official_portal_url=retrieval_url,
             title=title,
+            source_id=source_id,
         )
         if canonical_match is not None:
             return canonical_key
@@ -221,6 +223,7 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
                 programme_key=model_programme_key,
                 official_portal_url=retrieval_url,
                 title=title,
+                source_id=source_id,
             )
             if model_match is not None:
                 return model_programme_key
@@ -232,6 +235,7 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
                 programme_key=url_key,
                 official_portal_url=retrieval_url,
                 title=title,
+                source_id=source_id,
             )
             if (
                 legacy_match is not None

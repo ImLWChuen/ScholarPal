@@ -288,9 +288,11 @@ class RetrievalRepository(BaseRepository[Retrieval]):
         programme_key: str | None = None,
         official_portal_url: str | None = None,
         title: str | None = None,
+        source_id: str | None = None,
     ) -> Scholarship | None:
         """
         Match a Scholarship using stable provider + programme_key first,
+        then source_id + programme_key (bridging provider display-name variants),
         then portal URL (only adopting a legacy unkeyed row when title also matches).
         """
         if programme_key:
@@ -301,6 +303,15 @@ class RetrievalRepository(BaseRepository[Retrieval]):
             matched = (await db.execute(stmt)).scalars().first()
             if matched is not None:
                 return matched
+
+            if source_id:
+                source_stmt = select(Scholarship).where(
+                    Scholarship.source_id == source_id,
+                    Scholarship.programme_key == programme_key,
+                )
+                source_matched = (await db.execute(source_stmt)).scalars().first()
+                if source_matched is not None:
+                    return source_matched
 
             legacy_key_variants = _programme_key_legacy_variants(programme_key)
             if legacy_key_variants:
@@ -374,6 +385,7 @@ class RetrievalRepository(BaseRepository[Retrieval]):
             programme_key=programme_key,
             official_portal_url=official_portal_url,
             title=title,
+            source_id=source_id,
         )
         if existing is not None:
             return existing
@@ -402,6 +414,7 @@ class RetrievalRepository(BaseRepository[Retrieval]):
                 programme_key=programme_key,
                 official_portal_url=official_portal_url,
                 title=title,
+                source_id=source_id,
             )
             if matched is not None:
                 return matched

@@ -537,6 +537,87 @@ export interface ClarificationBlock {
   options?: Record<string, string>[];
 }
 
+export interface ComparisonAddItemRequest {
+  estimated_annual_cost?: number | null;
+  cost_currency?: string;
+  item_type: "scholarship" | "award_offer";
+  item_id: string;
+  replace_item_type?: "scholarship" | "award_offer" | null;
+  replace_item_id?: string | null;
+}
+
+export interface ComparisonBoardReplaceRequest {
+  estimated_annual_cost?: number | null;
+  cost_currency?: string;
+  items?: ComparisonItemRef[];
+}
+
+export interface ComparisonBoardResponse {
+  board_id: string;
+  max_items?: number;
+  items?: ComparisonItemRef[];
+  pruned_items?: ComparisonItemRef[];
+  matrix: ComparisonMatrixResponse;
+}
+
+export interface ComparisonEligibilitySummary {
+  overall_status: OverallEligibility;
+  satisfied_count: number;
+  unmet_count: number;
+  unresolved_count: number;
+  total_requirements: number;
+}
+
+export interface ComparisonItemRef {
+  item_type: "scholarship" | "award_offer";
+  item_id: string;
+}
+
+export interface ComparisonMatrixOption {
+  item_type: "scholarship" | "award_offer";
+  item_id: string;
+  scholarship_id: string;
+  application_id?: string | null;
+  offer_id?: string | null;
+  title: string;
+  provider: string;
+  application_cycle?: string | null;
+  deadline?: string | null;
+  official_portal_url?: string | null;
+  freshness?: FreshnessStatus | null;
+  offer_decision?: string | null;
+  currency?: string | null;
+  tuition_coverage?: string | null;
+  monthly_allowance?: number | null;
+  estimated_annual_support?: number | null;
+  support_basis?: "allowance_only" | "offer_amount" | "not_disclosed";
+  estimated_annual_cost?: number | null;
+  cost_currency?: string | null;
+  estimated_funding_gap?: number | null;
+  funding_gap_note?: string | null;
+  bond_duration_years?: number | null;
+  bond_notes?: string | null;
+  other_benefits?: string[];
+  coverage_summary?: string | null;
+  eligibility?: ComparisonEligibilitySummary | null;
+  readiness?: DocumentReadinessRead | null;
+}
+
+export interface ComparisonMatrixRequest {
+  estimated_annual_cost?: number | null;
+  cost_currency?: string;
+  items: ComparisonItemRef[];
+}
+
+export interface ComparisonMatrixResponse {
+  max_items?: number;
+  count: number;
+  estimated_annual_cost?: number | null;
+  cost_currency?: string | null;
+  has_student_profile: boolean;
+  options?: ComparisonMatrixOption[];
+}
+
 export interface ComparisonSetBase {
   student_id: string;
   name: string;
@@ -1816,6 +1897,14 @@ export interface components {
     ChatStatusResponse: ChatStatusResponse;
     ChatWhatIfAction: ChatWhatIfAction;
     ClarificationBlock: ClarificationBlock;
+    ComparisonAddItemRequest: ComparisonAddItemRequest;
+    ComparisonBoardReplaceRequest: ComparisonBoardReplaceRequest;
+    ComparisonBoardResponse: ComparisonBoardResponse;
+    ComparisonEligibilitySummary: ComparisonEligibilitySummary;
+    ComparisonItemRef: ComparisonItemRef;
+    ComparisonMatrixOption: ComparisonMatrixOption;
+    ComparisonMatrixRequest: ComparisonMatrixRequest;
+    ComparisonMatrixResponse: ComparisonMatrixResponse;
     ComparisonSetBase: ComparisonSetBase;
     ComparisonSetCreate: ComparisonSetCreate;
     ComparisonSetRead: ComparisonSetRead;

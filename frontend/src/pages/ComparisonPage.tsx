@@ -7,6 +7,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { ReadinessBar } from "../components/ReadinessBar";
+import { CoverageTierBadge } from "../components/StatusBadges";
 import { Badge, Button, Card } from "../components/ui";
 import { useApplications } from "../features/applications/hooks";
 import { useAuth } from "../features/auth/AuthContext";
@@ -16,6 +17,7 @@ import { ApplicationStage } from "../types";
 import type { DocumentReadinessRead } from "../types/api";
 import { MAX_COMPARISON_SCHOLARSHIPS } from "../utils/comparisonStorage";
 import {
+  type CoverageTier,
   formatFieldsOfStudy,
   formatStudyLevels,
   parseScholarshipCoverage,
@@ -26,6 +28,7 @@ export interface ComparisonOption {
   title: string;
   provider: string;
   isPersonalOffer?: boolean;
+  coverageTier: CoverageTier | null;
   tuitionLabel: string | null;
   tuitionIsFull: boolean | null;
   monthlyAllowanceLabel: string | null;
@@ -124,6 +127,7 @@ export const ComparisonPage: React.FC = () => {
         title: sch.title,
         provider: sch.provider,
         isPersonalOffer: false,
+        coverageTier: coverage.coverageTier,
         tuitionLabel: coverage.tuitionLabel,
         tuitionIsFull: coverage.tuitionIsFull,
         monthlyAllowanceLabel: coverage.monthlyAllowanceLabel,
@@ -148,6 +152,7 @@ export const ComparisonPage: React.FC = () => {
       title: personalOfferTitle,
       provider: personalOfferProvider,
       isPersonalOffer: true,
+      coverageTier: "full",
       tuitionLabel: personalTuitionLabel,
       tuitionIsFull: true,
       monthlyAllowanceLabel: `RM ${personalAllowance.toLocaleString()} / month`,
@@ -263,6 +268,21 @@ export const ComparisonPage: React.FC = () => {
               </tr>
             </thead>
             <tbody>
+              <tr>
+                <td className="feature-label">
+                  <strong>Coverage Type</strong>
+                  <span className="feature-sub">Sponsorship classification from official portal</span>
+                </td>
+                {comparedOptions.map((opt) => (
+                  <td key={opt.id}>
+                    <CoverageTierBadge
+                      tier={opt.coverageTier}
+                      fallback={<span className="text-muted">Not specified</span>}
+                    />
+                  </td>
+                ))}
+              </tr>
+
               <tr>
                 <td className="feature-label">
                   <strong>Tuition Coverage</strong>
