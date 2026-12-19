@@ -37,7 +37,7 @@ from app.core.oauth import (
     exchange_google_code,
     verify_oauth_state_token,
 )
-from app.core.rate_limiter import get_login_rate_limit_key, login_rate_limiter
+from app.core.rate_limiter import get_client_ip, get_login_rate_limit_key, login_rate_limiter
 from app.core.security import (
     create_access_token,
     create_password_reset_token,
@@ -51,6 +51,7 @@ from app.core.security import (
     verify_password,
 )
 from app.domain.auth_schemas import (
+    ChangePasswordRequest,
     ForgotPasswordRequest,
     LoginRequest,
     MessageResponse,
@@ -64,6 +65,7 @@ from app.domain.auth_schemas import (
 from app.domain.profile_preparation.models import OAuthAccount, StudentProfile, User
 from app.domain.profile_preparation.schemas import UserRead
 from app.domain.shared_enums import UserRole
+from app.repositories.audit_repository import audit_log_repository
 
 router = APIRouter()
 
@@ -285,6 +287,59 @@ async def logout(
 )
 async def get_me(current_user: User = Depends(get_current_user)) -> UserRead:
     return UserRead.model_validate(current_user)
+
+
+@router.post(
+    "/change-password",
+    response_model=MessageResponse,
+    summary="Change password for the currently authenticated user",
+)
+async def change_password(
+    data: ChangePasswordRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> MessageResponse:
+    if not current_user.hashed_password:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                "This account signs in via an external provider and has no local password. "
+                "Use Forgot Password to set a password."
+            ),
+        )
+
+    valid_current = await asyncio.to_thread(
+        verify_password, data.current_password, current_user.hashed_password
+    )
+    if not valid_current:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Current password is incorrect.",
+        )
+
+    if data.new_password == data.current_password:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="New password must be different from your current password.",
+        )
+
+    new_hash = await asyncio.to_thread(get_password_hash, data.new_password)
+    await db.execute(
+        update(User).where(User.id == current_user.id).values(hashed_password=new_hash)
+    )
+    await audit_log_repository.record_event(
+        db,
+        actor_id=current_user.id,
+        action="password_changed",
+        entity_type="user",
+        entity_id=current_user.id,
+        changes={"method": "authenticated_change_password"},
+        ip_address=get_client_ip(request),
+        commit=False,
+    )
+    await db.commit()
+    return MessageResponse(message="Password updated successfully.")
 
 
 @router.get(

@@ -131,3 +131,82 @@ async def test_forgot_password_smtp_failure_still_returns_generic_message(
 
     assert resp.status_code == 200
     assert resp.json()["message"] == "If an account uses this email, we’ll send a reset link."
+
+
+async def test_authenticated_change_password_and_oauth_rejection(
+    async_client: AsyncClient,
+    async_db: async_sessionmaker[AsyncSession],
+) -> None:
+    from app.core.security import create_access_token
+
+    async with async_db() as session:
+        session.add(
+            User(
+                id="usr-chgpwd-1",
+                email="chgpwd@example.com",
+                hashed_password=get_password_hash("InitialPass123!"),
+                full_name="Password User",
+                role=UserRole.STUDENT.value,
+                is_active=True,
+            )
+        )
+        session.add(
+            User(
+                id="usr-chgpwd-oauth",
+                email="oauth-only@example.com",
+                hashed_password=None,
+                full_name="OAuth User",
+                role=UserRole.STUDENT.value,
+                is_active=True,
+            )
+        )
+        await session.commit()
+
+    headers = {"Authorization": f"Bearer {create_access_token('usr-chgpwd-1', role='student')}"}
+    oauth_headers = {
+        "Authorization": f"Bearer {create_access_token('usr-chgpwd-oauth', role='student')}"
+    }
+
+    # OAuth-only account gets clear 400
+    oauth_resp = await async_client.post(
+        "/api/v1/auth/change-password",
+        headers=oauth_headers,
+        json={"current_password": "any", "new_password": "NewPassword456!"},
+    )
+    assert oauth_resp.status_code == 400
+
+    # Wrong current password rejected
+    bad_resp = await async_client.post(
+        "/api/v1/auth/change-password",
+        headers=headers,
+        json={"current_password": "WrongPassword!", "new_password": "NewPassword456!"},
+    )
+    assert bad_resp.status_code == 400
+
+    # Same password rejected
+    same_resp = await async_client.post(
+        "/api/v1/auth/change-password",
+        headers=headers,
+        json={"current_password": "InitialPass123!", "new_password": "InitialPass123!"},
+    )
+    assert same_resp.status_code == 400
+
+    # Valid change succeeds and updates login credentials
+    ok_resp = await async_client.post(
+        "/api/v1/auth/change-password",
+        headers=headers,
+        json={"current_password": "InitialPass123!", "new_password": "UpdatedPass456!"},
+    )
+    assert ok_resp.status_code == 200, ok_resp.text
+
+    old_login = await async_client.post(
+        "/api/v1/auth/login",
+        json={"email": "chgpwd@example.com", "password": "InitialPass123!"},
+    )
+    assert old_login.status_code == 401
+
+    new_login = await async_client.post(
+        "/api/v1/auth/login",
+        json={"email": "chgpwd@example.com", "password": "UpdatedPass456!"},
+    )
+    assert new_login.status_code == 200
