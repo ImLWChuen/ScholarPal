@@ -5,6 +5,8 @@ auditable lifecycle transitions, and student-facing published lookup (Phase 7).
 
 from __future__ import annotations
 
+import hashlib
+import json
 import uuid
 from collections import defaultdict
 from datetime import UTC, datetime
@@ -67,6 +69,42 @@ class ReviewNotFoundError(LookupError):
 
 class StaleReviewDecisionError(RuntimeError):
     """Raised when a review decision conflicts with current version state or concurrent sign-off."""
+
+
+def _compute_content_revision(version, reqs, docs) -> str:
+    content = [
+        version.title,
+        version.description,
+        version.application_cycle,
+        version.deadline.isoformat() if version.deadline else None,
+        version.coverage_details,
+        sorted(
+            (r.id, r.type, r.operator, r.value, r.is_mandatory, r.is_subjective, r.source_excerpt)
+            for r in reqs
+        ),
+        sorted((d.id, d.name, d.description, d.is_mandatory, d.format_instructions) for d in docs),
+    ]
+    return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
+
+
+async def _check_revision(db, version, expected_revision):
+    if expected_revision is None:
+        return
+    reqs = await db.scalars(
+        select(Requirement)
+        .where(Requirement.scholarship_version_id == version.id)
+        .execution_options(populate_existing=True)
+    )
+    docs = await db.scalars(
+        select(RequiredDocument)
+        .where(RequiredDocument.scholarship_version_id == version.id)
+        .execution_options(populate_existing=True)
+    )
+    if _compute_content_revision(version, reqs, docs) != expected_revision:
+        raise StaleReviewDecisionError(
+            "Version content changed since you last loaded it. "
+            "Refresh and review the latest changes before proceeding."
+        )
 
 
 def _is_versionless_clarification(rev: ExtractionReview) -> bool:
@@ -237,7 +275,9 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
         ver_stmt = ver_stmt.order_by(
             ScholarshipVersion.created_at.desc(), ScholarshipVersion.id.desc()
         ).limit(fetch_window)
-        ver_rows = list((await db.execute(ver_stmt)).all())
+        ver_rows = list(
+            (await db.execute(ver_stmt.execution_options(populate_existing=True))).all()
+        )
         if not ver_rows:
             return []
 
@@ -459,6 +499,7 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
         queue_item = _build_queue_item(version, scholarship, retrieval, evidence_checks)
         return AdminReviewDetail(
             **queue_item.model_dump(),
+            content_revision=_compute_content_revision(version, reqs, docs),
             description=version.description,
             coverage_details=version.coverage_details,
             raw_extracted_data=version.raw_extracted_data,
@@ -488,16 +529,21 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
             audit_history=[AdminReviewAuditEntry.model_validate(entry) for entry in audit_rows],
         )
 
-    async def _editable_version(self, db, version_id, expected_status=None):
-        if not supports_row_locks(db):
+    async def _editable_version(self, db, version_id, expected_status=None, *, lock=True):
+        stmt = (
+            select(ScholarshipVersion)
+            .where(ScholarshipVersion.id == version_id)
+            .execution_options(populate_existing=True)
+        )
+        if lock:
+            stmt = with_row_lock(stmt, db)
+        if lock and not supports_row_locks(db):
             await db.execute(
                 update(ScholarshipVersion)
                 .where(ScholarshipVersion.id == version_id)
                 .values(version_number=ScholarshipVersion.version_number)
             )
-        version = await db.scalar(
-            with_row_lock(select(ScholarshipVersion).where(ScholarshipVersion.id == version_id), db)
-        )
+        version = await db.scalar(stmt)
         if version is None:
             clarification = await db.get(ExtractionReview, version_id)
             if clarification and _is_versionless_clarification(clarification):
@@ -505,11 +551,12 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
                     "A versionless clarification cannot be edited or verified."
                 )
             raise ReviewNotFoundError(f"Unknown scholarship version '{version_id}'.")
-        await db.scalar(
-            with_row_lock(
-                select(Scholarship.id).where(Scholarship.id == version.scholarship_id), db
+        if lock:
+            await db.scalar(
+                with_row_lock(
+                    select(Scholarship.id).where(Scholarship.id == version.scholarship_id), db
+                )
             )
-        )
         if version.status in _TERMINAL_STATUSES or (
             expected_status and version.status != expected_status.value
         ):
@@ -551,7 +598,14 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
             if model is Requirement and any(
                 getattr(row, k) != values[k]
                 or (k == "value" and type(row.value) is not type(values[k]))
-                for k in ("type", "operator", "value", "is_subjective", "source_excerpt")
+                for k in (
+                    "type",
+                    "operator",
+                    "value",
+                    "is_mandatory",
+                    "is_subjective",
+                    "source_excerpt",
+                )
             ):
                 stale.add(row.id)
             for key, value in values.items():
@@ -576,22 +630,30 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
     ) -> AdminReviewDetail:
         try:
             version = await self._editable_version(db, version_id, payload.expected_status)
+            await _check_revision(db, version, payload.expected_revision)
             if payload.application_cycle and payload.application_cycle != version.application_cycle:
                 if await db.scalar(
                     select(ScholarshipVersion.id).where(
                         ScholarshipVersion.scholarship_id == version.scholarship_id,
                         ScholarshipVersion.application_cycle == payload.application_cycle,
-                        ScholarshipVersion.version_number == version.version_number,
+                        (ScholarshipVersion.version_number == version.version_number)
+                        | (
+                            (ScholarshipVersion.version_number > version.version_number)
+                            & (ScholarshipVersion.status == VersionStatus.APPROVED.value)
+                        ),
                         ScholarshipVersion.id != version_id,
                     )
                 ):
-                    raise StaleReviewDecisionError("This cycle already has that version number.")
+                    raise StaleReviewDecisionError(
+                        "This cycle has a conflicting or newer approved version."
+                    )
             updates = payload.model_dump(
                 exclude_none=True,
                 exclude={
                     "clear_deadline",
                     "notes",
                     "expected_status",
+                    "expected_revision",
                     "requirements",
                     "required_documents",
                 },
@@ -637,16 +699,9 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
         from app.services.evidence_verification import evidence_verification_service
 
         try:
-            await self._editable_version(db, version_id)
-            checks = await evidence_verification_service.verify_version(db, version_id)
-            await audit_log_repository.record_event(
-                db,
-                actor_id=admin_id,
-                action="evidence_reverified",
-                entity_type="scholarship_version",
-                entity_id=version_id,
-                changes={"checked_count": len(checks)},
-                commit=True,
+            await self._editable_version(db, version_id, lock=False)
+            await evidence_verification_service.verify_version(
+                db, version_id, audit_admin_id=admin_id, require_editable=True
             )
         except Exception:
             await db.rollback()
@@ -662,6 +717,7 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
         decision: AdminReviewDecision,
         notes: str | None = None,
         expected_status: VersionStatus | None = None,
+        expected_revision: str | None = None,
         ip_address: str | None = None,
     ) -> AdminReviewDecisionResponse:
         """
@@ -684,7 +740,11 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
                 select(ScholarshipVersion).where(ScholarshipVersion.id == version_id),
                 db,
             )
-            version = (await db.execute(ver_stmt)).scalars().first()
+            version = (
+                (await db.execute(ver_stmt.execution_options(populate_existing=True)))
+                .scalars()
+                .first()
+            )
             if version is None:
                 clarification = await db.get(ExtractionReview, version_id)
                 if clarification is not None and _is_versionless_clarification(clarification):
@@ -694,6 +754,7 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
                     )
                 raise ReviewNotFoundError(f"Scholarship version '{version_id}' does not exist.")
 
+            await _check_revision(db, version, expected_revision)
             # Consistent lock order: ScholarshipVersion -> parent Scholarship, held through commit
             scholarship_stmt = with_row_lock(
                 select(Scholarship).where(Scholarship.id == version.scholarship_id),

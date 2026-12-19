@@ -115,6 +115,7 @@ async def test_student_role_required(async_client, comparison_data, method, url,
     for headers, status in (({}, 401), (auth("admin", "administrator"), 403)):
         response = await async_client.request(method, url, json=body, headers=headers)
         assert response.status_code == status, response.text
+        assert response.headers["cache-control"] == "no-store"
 
 
 async def test_empty_board_and_add_flow(async_client, comparison_data):
@@ -138,6 +139,7 @@ async def test_limit_swap_remove_and_replace(async_client, comparison_data):
 
     response = await async_client.post(ITEMS, headers=headers, json=ref("sch-c"))
     assert response.status_code == 409, response.text
+    assert response.headers["cache-control"] == "no-store"
     detail = response.json()["detail"]
     assert detail["code"] == "comparison_limit_reached"
     assert detail["max_items"] == 3
@@ -356,3 +358,25 @@ async def test_validation_rejects_malformed_refs_and_nonfinite_costs(async_clien
     )
     assert query.json()["matrix"]["estimated_annual_cost"] == 0
     assert query.json()["matrix"]["cost_currency"] == "GBP"
+
+
+async def test_clean_read_and_failed_add_cleanup(
+    async_client, async_db, comparison_data, monkeypatch
+):
+    from unittest.mock import AsyncMock
+
+    from app.repositories.comparison_repository import comparison_repository
+
+    headers = auth()
+    await async_client.post(ITEMS, headers=headers, json=OFFER)
+    lock = AsyncMock(wraps=comparison_repository.lock_current_board)
+    monkeypatch.setattr(comparison_repository, "lock_current_board", lock)
+    assert (await async_client.get(CURRENT, headers=headers)).status_code == 200
+    lock.assert_not_awaited()
+    async with async_db() as db:
+        await db.delete(await db.get(AwardOffer, "offer-a"))
+        await db.commit()
+    failed = await async_client.post(ITEMS, headers=headers, json=ref("missing"))
+    assert failed.status_code == 404
+    assert failed.headers["cache-control"] == "no-store"
+    assert (await async_client.get(CURRENT, headers=headers)).json()["pruned_items"] == []

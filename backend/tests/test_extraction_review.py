@@ -383,7 +383,25 @@ async def test_phase6_completion_check_valid_missing_deadline_and_invalid_respon
             assert res_valid.version.retrieval_id == ret_valid.id
             assert res_valid.version.deadline is not None
             assert res_valid.version.deadline.replace(tzinfo=None) == datetime(2027, 3, 31, 23, 59)
-            assert len(res_valid.requirements) == 2
+            assert len(res_valid.requirements) == 3
+            condition = res_valid.requirements[-1]
+            assert condition.type == "subjective_requirement"
+            assert condition.is_mandatory and condition.is_subjective
+            from app.domain.eligibility_impact.registry import ProfileView
+            from app.services.eligibility_service import evaluate_context, load_scholarship_contexts
+
+            res_valid.version.status = "approved"
+            await db.commit()
+            sid = res_valid.version.scholarship_id
+            contexts = await load_scholarship_contexts(db, [sid])
+            evaluation = evaluate_context(
+                contexts[sid], ProfileView(cgpa=4.0, nationality="Malaysian"), "student"
+            )
+            assert evaluation.overall_result.value == "Needs clarification"
+            assert any(
+                e.requirement_id == condition.id and e.state.value == "unresolved"
+                for e in evaluation.evaluations
+            )
             assert {check.requirement_id for check in res_valid.evidence_checks} == {
                 req.id for req in res_valid.requirements
             }
@@ -482,6 +500,22 @@ async def test_missing_cycle_routes_to_clarification_and_db_failure_rolls_back_a
             == "application_cycle_missing"
         )
 
+        from app.domain.scholarship_discovery.models import published_scholarship_filter
+
+        db.add(
+            Scholarship(
+                id="baseline",
+                title="Baseline",
+                provider="Baseline",
+                official_portal_url="https://example.org",
+            )
+        )
+        await db.commit()
+        visible = set(
+            await db.scalars(select(Scholarship.id).where(*published_scholarship_filter()))
+        )
+        assert "baseline" in visible
+        assert clarify_res.clarification.scholarship_id not in visible
         # Simulate DB failure during child persistence -> full rollback leaves zero partial rows
         scholarships_before = len((await db.execute(select(Scholarship))).scalars().all())
         versions_before = len((await db.execute(select(ScholarshipVersion))).scalars().all())
@@ -1154,11 +1188,12 @@ async def test_pr36_provider_scoping_canonical_ownership_and_cycle_phrases(async
             status="open",
             freshness="fresh",
         )
+        db.add(Source(id="source-b", name="Other Foundation", base_url="https://other.example"))
         other_provider_sch = Scholarship(
             id="sch-bnm-alt-provider",
-            source_id="src-bank-negara-malaysia",
+            source_id="source-b",
             title="Kijang Undergraduate Scholarship",
-            provider="BNM",
+            provider="Other Foundation",
             programme_key="kijang-undergraduate-scholarship",
             official_portal_url=shared_url,
             status="open",
@@ -1197,7 +1232,7 @@ async def test_pr36_provider_scoping_canonical_ownership_and_cycle_phrases(async
             return response_schema.model_validate(
                 {
                     "title": "Kijang Undergraduate Scholarship 2027 intake",
-                    "provider": "Bank Negara Malaysia",
+                    "provider": "Other Foundation",
                     "application_cycle": "2027",
                     "requirements": [{"type": "academic_cgpa", "operator": "gte", "value": 3.5}],
                 }
@@ -1211,6 +1246,26 @@ async def test_pr36_provider_scoping_canonical_ownership_and_cycle_phrases(async
         # Reused existing canonical scholarship instead of colliding on unique constraint
         # and ignored the linked row from the different provider string ("BNM").
         assert res.version.scholarship_id == "sch-bnm-canonical"
+        from app.repositories.retrieval_repository import retrieval_repository
+
+        assert (
+            await db.scalar(
+                select(Scholarship).where(
+                    Scholarship.source_id == "src-bank-negara-malaysia",
+                    Scholarship.provider == "Other Foundation",
+                )
+            )
+            is None
+        )
+        assert (
+            await retrieval_repository.find_scholarship(
+                db,
+                source_id="src-different-provider",
+                provider="Bank Negara Malaysia",
+                programme_key="kijang-undergraduate-scholarship",
+            )
+            is None
+        )
         unkeyed_after = await db.get(Scholarship, "sch-bnm-unkeyed")
         assert unkeyed_after is not None
         assert unkeyed_after.programme_key is None

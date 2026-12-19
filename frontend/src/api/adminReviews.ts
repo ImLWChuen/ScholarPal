@@ -115,6 +115,7 @@ export interface AdminReviewDraftUpdateRequestDto {
   deadline?: string;
   clear_deadline?: boolean;
   coverage_details?: Record<string,unknown>;
+  expected_revision?: string;
   expected_status?: VersionStatus;
   notes?: string;
   requirements?: DraftRequirementPatchDto[];
@@ -132,6 +133,7 @@ export function reverifyAdminReview(versionId: string) {
 }
 
 export interface AdminReviewDetailDto extends AdminReviewQueueItemDto {
+  content_revision?: string | null;
   description: string | null;
   coverage_details: Record<string, unknown> | null;
   raw_extracted_data: Record<string, unknown> | null;
@@ -149,6 +151,7 @@ export interface AdminReviewDetailDto extends AdminReviewQueueItemDto {
 export interface AdminReviewDecisionRequestDto {
   decision: AdminReviewDecision;
   notes?: string | null;
+  expected_revision?: string;
   expected_status?: VersionStatus | null;
 }
 

@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useNavigate } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ScholarshipsPage } from "./ScholarshipsPage";
 
@@ -149,5 +149,41 @@ describe("ScholarshipsPage study level display and filtering", () => {
     expect((searchInput as HTMLInputElement).value).toBe("");
     expect(screen.getByText("Showing 1 of 3 scholarships")).toBeTruthy();
     expect(screen.getByText("JPA Program Ijazah Lanjutan (PIL) 2026")).toBeTruthy();
+  });
+
+  it("restores search input when navigating to the same ?q= from outside the directory", async () => {
+    function NavbarSearchStub() {
+      const navigate = useNavigate();
+      return (
+        <button type="button" onClick={() => navigate("/scholarships?q=Global")}>
+          Submit Navbar Search
+        </button>
+      );
+    }
+
+    const user = userEvent.setup();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={["/scholarships?q=Global&study_level=Undergraduate"]}>
+          <NavbarSearchStub />
+          <ScholarshipsPage />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    const searchInput = screen.getByPlaceholderText(
+      "Search by scholarship title, sponsor, or field of study…"
+    ) as HTMLInputElement;
+    expect(searchInput.value).toBe("Global");
+
+    await user.clear(searchInput);
+    expect(searchInput.value).toBe("");
+
+    await user.click(screen.getByRole("button", { name: "Submit Navbar Search" }));
+    expect(searchInput.value).toBe("Global");
+    expect(screen.getByText("Showing 1 of 3 scholarships")).toBeTruthy();
   });
 });

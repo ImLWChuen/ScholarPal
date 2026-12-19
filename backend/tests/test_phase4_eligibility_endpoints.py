@@ -875,6 +875,25 @@ async def test_catalogue_edge_cases_negation_hub_isolation_and_colon_fields(
     pos_cov = _enrich_coverage_details({"summary": "This award covers full tuition."}, None, None)
     assert pos_cov is not None and pos_cov["coverage_type"] == "full"
 
+    # Affirmative "not only ... full ..." phrasing stays classified as full coverage.
+    not_only_cov = _enrich_coverage_details(
+        {"summary": "The scholarship covers not only full tuition but also accommodation."},
+        None,
+        None,
+    )
+    assert not_only_cov is not None and not_only_cov["coverage_type"] == "full"
+
+    not_only_tuition = _enrich_coverage_details(
+        {"tuition": "Covers not only full tuition but also accommodation"},
+        None,
+        None,
+    )
+    assert not_only_tuition is not None and not_only_tuition["coverage_type"] == "full"
+
+    # Percentage partial marker followed by punctuation still classifies as partial.
+    pct_partial = _enrich_coverage_details({"tuition": "80% (not 100%)"}, None, None)
+    assert pct_partial is not None and pct_partial["coverage_type"] == "partial"
+
     # Excluded benefits inside a coverage excerpt must NOT be marked as included
     excl_cov = _enrich_coverage_details(
         None,
@@ -885,6 +904,20 @@ async def test_catalogue_edge_cases_negation_hub_isolation_and_colon_fields(
     assert excl_cov["tuition"] == "Tuition fees included"
     assert "living_allowance" not in excl_cov
     assert "other_benefits" not in excl_cov
+
+    # An affirmative continuation after an excluded clause must be retained.
+    resumed_cov = _enrich_coverage_details(
+        None,
+        None,
+        (
+            "The scholarship covers tuition fees, excludes accommodation, "
+            "but includes living allowance."
+        ),
+    )
+    assert resumed_cov is not None
+    assert resumed_cov["tuition"] == "Tuition fees included"
+    assert resumed_cov["living_allowance"] is True
+    assert "other_benefits" not in resumed_cov
 
     incl_cov = _enrich_coverage_details(
         None,
@@ -1006,3 +1039,48 @@ async def test_catalogue_edge_cases_negation_hub_isolation_and_colon_fields(
     assert by_id["sch-linked-hub-a"]["coverage_details"] == {"summary": "Approved A terms"}
     assert by_id["sch-linked-hub-b"]["study_levels"] == []
     assert by_id["sch-linked-hub-b"]["coverage_details"] is None
+
+
+@pytest.mark.asyncio
+async def test_list_published_catalogue_caps_study_level_scan_budget(async_db, monkeypatch) -> None:
+    from app.services import scholarship_catalogue
+
+    monkeypatch.setattr(scholarship_catalogue, "_MAX_STUDY_LEVEL_SCAN_CANDIDATES", 2)
+    async with async_db() as db:
+        await _seed_sample_database(db)
+        rows = []
+        for idx, title in enumerate(
+            [
+                "Alpha Undergraduate Award",
+                "Beta Undergraduate Award",
+                "Gamma Postgraduate Award",
+            ]
+        ):
+            rows.append(
+                Scholarship(
+                    id=f"sch-scan-{idx}",
+                    source_id="src-bank-negara-malaysia",
+                    title=title,
+                    provider="Bank Negara Malaysia",
+                    programme_key=f"scan-{idx}",
+                    official_portal_url=f"https://www.bnm.gov.my/scan-{idx}",
+                    status="open",
+                    freshness="fresh",
+                    is_demo=False,
+                )
+            )
+        db.add_all(rows)
+        await db.commit()
+
+        # Gamma Postgraduate Award is the 3rd ordered row, beyond the capped budget of 2.
+        results = await scholarship_catalogue.list_published_catalogue(
+            db, limit=1, study_level="Postgraduate"
+        )
+        assert results == []
+
+        # Raising the budget to 3 lets the scan reach Gamma Postgraduate Award.
+        monkeypatch.setattr(scholarship_catalogue, "_MAX_STUDY_LEVEL_SCAN_CANDIDATES", 3)
+        found = await scholarship_catalogue.list_published_catalogue(
+            db, limit=1, study_level="Postgraduate"
+        )
+        assert [item.id for item in found] == ["sch-scan-2"]

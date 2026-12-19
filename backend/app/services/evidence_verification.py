@@ -1,7 +1,9 @@
+import hashlib
+import json
 from collections.abc import Sequence
 from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,9 +21,24 @@ from app.domain.extraction_review.models import EvidenceCheck
 from app.domain.extraction_review.schemas import EvidenceVerificationHandoff, ExtractedRequirement
 from app.domain.scholarship_discovery.models import ScholarshipVersion
 from app.domain.shared_enums import EvidenceLabel
+from app.repositories.audit_repository import audit_log_repository
+from app.repositories.base import supports_row_locks, with_row_lock
 from app.repositories.retrieval_repository import retrieval_repository
+from app.repositories.review_repository import ReviewNotFoundError, review_repository
 from app.services.numeric_verifier import verify_numeric_claim
 from app.services.source_excerpt import locate_excerpt
+
+
+def _claim_fingerprint(req: Requirement) -> str:
+    claim = (
+        req.type,
+        req.operator,
+        req.value,
+        req.is_mandatory,
+        req.is_subjective,
+        req.source_excerpt,
+    )
+    return hashlib.sha256(json.dumps(claim, sort_keys=True).encode()).hexdigest()
 
 
 def _outcome(
@@ -137,11 +154,18 @@ class EvidenceVerificationService:
         return [outcomes[i] for i in ids]
 
     async def verify_version(
-        self, db: AsyncSession, version_id: str, *, verifier: EvidenceVerifier | None = None
+        self,
+        db: AsyncSession,
+        version_id: str,
+        *,
+        verifier: EvidenceVerifier | None = None,
+        audit_admin_id: str | None = None,
+        require_editable: bool = False,
     ) -> list[EvidenceCheck]:
+        started_here = not db.in_transaction()
         version = await db.get(ScholarshipVersion, version_id)
         if version is None:
-            raise LookupError(f"Unknown scholarship version: {version_id}")
+            raise ReviewNotFoundError(f"Unknown scholarship version: {version_id}")
         retrieval = (
             await retrieval_repository.get_by_id(db, version.retrieval_id)
             if version.retrieval_id
@@ -166,16 +190,48 @@ class EvidenceVerificationService:
             )
             for req in requirements
         ]
+        initial = {r.id: _claim_fingerprint(r) for r in requirements}
+        retrieval_id = retrieval.id if retrieval else None
+        if db.in_transaction() and not (db.new or db.dirty or db.deleted):
+            if started_here:
+                # End our read-only transaction without expiring the caller's extraction result.
+                await db.commit()
+            else:
+                await db.rollback()
         outcomes = await self.verify_handoffs(
             snapshot=snapshot, handoffs=handoffs, verifier=verifier
         )
-        if not outcomes:
-            return []
         insert = sqlite_insert if db.get_bind().dialect.name == "sqlite" else pg_insert
         try:
+            if require_editable:
+                await review_repository._editable_version(db, version_id)
+            else:
+                if not supports_row_locks(db):
+                    await db.execute(
+                        update(ScholarshipVersion)
+                        .where(ScholarshipVersion.id == version_id)
+                        .values(version_number=ScholarshipVersion.version_number)
+                    )
+                stmt = select(ScholarshipVersion.id).where(ScholarshipVersion.id == version_id)
+                if await db.scalar(with_row_lock(stmt, db)) is None:
+                    raise ReviewNotFoundError("Version no longer exists.")
+            current = await db.scalars(
+                select(Requirement)
+                .where(Requirement.scholarship_version_id == version_id)
+                .execution_options(populate_existing=True)
+            )
+            fingerprints = {r.id: _claim_fingerprint(r) for r in current}
+            valid = [
+                o
+                for o in outcomes
+                if o.claim_id in fingerprints
+                and fingerprints[o.claim_id] == initial.get(o.claim_id)
+            ]
+            skipped_count = len(outcomes) - len(valid)
+            outcomes = valid
             for outcome in outcomes:
                 values = {
-                    "retrieval_id": retrieval.id if retrieval else None,
+                    "retrieval_id": retrieval_id,
                     "jev_label": outcome.label.value,
                     "probabilities": outcome.probabilities,
                     "confidence": outcome.confidence,
@@ -205,6 +261,16 @@ class EvidenceVerificationService:
             ).all()
             by_id = {row.requirement_id: row for row in rows}
             ordered = [by_id[o.claim_id] for o in outcomes]
+            if audit_admin_id is not None:
+                await audit_log_repository.record_event(
+                    db,
+                    actor_id=audit_admin_id,
+                    action="evidence_reverified",
+                    entity_type="scholarship_version",
+                    entity_id=version_id,
+                    changes={"checked_count": len(ordered), "skipped_stale_count": skipped_count},
+                    commit=False,
+                )
             await db.commit()
             return ordered
         except Exception:

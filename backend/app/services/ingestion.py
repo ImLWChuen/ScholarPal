@@ -420,6 +420,7 @@ class IngestionService(BaseService[RetrievalRepository]):
             extracted_data={
                 "retrieval_id": retrieval.id,
                 "source_id": retrieval.source_id,
+                "content_hash": retrieval.content_hash,
                 "scholarship_version_id": version_id,
                 "attachment_urls": list(attachment_urls or []),
                 "attachment_warnings": list(attachment_warnings),
@@ -499,7 +500,13 @@ class IngestionService(BaseService[RetrievalRepository]):
                 and data.get("scholarship_version_id") == target_version_id
                 and data.get("attachment_warnings") == warnings_list
             ):
-                return []
+                if target_version_id is not None:
+                    return []
+                if (
+                    existing.source_url == retrieval.url
+                    and data.get("content_hash") == retrieval.content_hash
+                ):
+                    return []
 
         clarification = self._build_attachment_warning_clarification(
             retrieval=retrieval,

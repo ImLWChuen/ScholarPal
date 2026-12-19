@@ -24,6 +24,7 @@ from app.domain.shared_enums import RetrievalStatus, StudyLevel, VersionStatus
 
 _DISCOVERY_REQUIREMENT_TYPES = ("study_level", "field_of_study", "stem_field")
 _MAX_SNAPSHOT_SCAN_CHARS = 50_000
+_MAX_STUDY_LEVEL_SCAN_CANDIDATES = 500
 _CYCLE_YEAR_RE = re.compile(r"(?<!\d)(20\d{2})(?!\d)")
 _CANONICAL_COVERAGE_TYPES = frozenset({"full", "partial", "convertible_loan", "bursary"})
 _YK_COVERAGE_FIELD_RE = re.compile(
@@ -97,26 +98,31 @@ _EXCERPT_BENEFIT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
 )
 _EXPLICIT_TUITION_TRUE_PARTIAL_RE = re.compile(
-    r"\b(?:partial|partially|not[ \t]+fully|not[ \t]+100%|separa)\b",
+    r"(?:\b(?:partial|partially|not[ \t]+fully|separa)\b|\bnot[ \t]+100%(?!\w))",
     re.IGNORECASE,
 )
 _EXPLICIT_TUITION_NEGATION_RE = re.compile(
-    r"(?:\b(?:not|no|non|never|cannot|excl\w*|without|unfunded|none|except)\b"
+    r"(?:\b(?:not(?![ \t]+only\b)|no|non|never|cannot|excl\w*|without|unfunded|none|except)\b"
     r"|(?:can|doesn|don|won|isn|aren)'t\b)",
     re.IGNORECASE,
 )
 _EXPLICIT_TUITION_FULL_RE = re.compile(r"(?:\bfull(?:y)?\b|(?<!\d)100%)", re.IGNORECASE)
 _NEGATED_FULL_PREFIX_RE = re.compile(
-    r"(?:\b(?:not|no|never|without|cannot|excludes?|excluding|except)\b"
+    r"(?:\b(?:not(?![ \t]+only\b)|no|never|without|cannot|excludes?|excluding|except)\b"
     r"|(?:can|doesn|don|won|isn|aren)'t\b)"
     r"(?:[ \t]+\w+){0,3}[ \t]*$",
     re.IGNORECASE,
+)
+_EXCLUDED_CLAUSE_STOP_RE = (
+    r"(?:,[ \t]*(?:but|however|while|yet|and)\b|[ \t]+(?:but|however|while|yet)\b)"
+    r"[ \t]+(?:includes?|covers?|provides?|offers?|supports?)\b"
 )
 _EXCLUDED_BENEFIT_CLAUSE_RE = re.compile(
     r"\b(?:but[ \t]+)?(?:excludes?|excluding|does[ \t]+not[ \t]+(?:cover|include|provide)|"
     r"do[ \t]+not[ \t]+(?:cover|include|provide)|(?:doesn|don)'t[ \t]+(?:cover|include|provide)|"
     r"not[ \t]+(?:covered|included|covering|including)|"
-    r"without|except(?:[ \t]+for)?|tidak[ \t]+termasuk)\b[^.;\n]*",
+    r"without|except(?:[ \t]+for)?|tidak[ \t]+termasuk)\b"
+    rf"(?:(?!{_EXCLUDED_CLAUSE_STOP_RE})[^.;\n])*",
     re.IGNORECASE,
 )
 _HORIZONTAL_WS_RE = re.compile(r"[ \t]+")
@@ -886,23 +892,27 @@ async def list_published_catalogue(
         result = await db.scalars(base_stmt.limit(limit))
         return await _hydrate_published_scholarships(db, list(result.all()))
 
-    # Scan ordered batches until `limit` study-level matches are collected or catalogue ends.
+    # Scan ordered batches until `limit` matches, catalogue ends, or scan budget is reached.
     matched: list[ScholarshipRead] = []
+    scan_budget = max(_MAX_STUDY_LEVEL_SCAN_CANDIDATES, limit)
     batch_size = max(limit * 2, 100)
     offset = 0
-    while len(matched) < limit:
-        batch = list((await db.scalars(base_stmt.offset(offset).limit(batch_size))).all())
+    scanned = 0
+    while len(matched) < limit and scanned < scan_budget:
+        fetch_size = min(batch_size, scan_budget - scanned)
+        batch = list((await db.scalars(base_stmt.offset(offset).limit(fetch_size))).all())
         if not batch:
             break
+        scanned += len(batch)
         hydrated_batch = await _hydrate_published_scholarships(db, batch)
         for item in hydrated_batch:
             if normalized_level in item.study_levels:
                 matched.append(item)
                 if len(matched) >= limit:
                     break
-        if len(batch) < batch_size:
+        if len(batch) < fetch_size:
             break
-        offset += batch_size
+        offset += len(batch)
     return matched
 
 

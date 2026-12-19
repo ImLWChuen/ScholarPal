@@ -297,31 +297,20 @@ class RetrievalRepository(BaseRepository[Retrieval]):
         """
         Match a Scholarship using stable provider + programme_key first,
         then source_id + programme_key (bridging provider display-name variants),
+        then provider-scoped legacy .html/.htm key variants,
         then portal URL (only adopting a legacy unkeyed row when title also matches).
         """
+        scoped = select(Scholarship)
+        if source_id is not None:
+            scoped = scoped.where(Scholarship.source_id == source_id)
         if programme_key:
-            stmt = select(Scholarship).where(
+            stmt = scoped.where(
                 Scholarship.provider == provider,
                 Scholarship.programme_key == programme_key,
             )
             matched = (await db.execute(stmt)).scalars().first()
             if matched is not None:
                 return matched
-
-            legacy_key_variants = _programme_key_legacy_variants(programme_key)
-            if legacy_key_variants:
-                variant_stmt = select(Scholarship).where(
-                    Scholarship.provider == provider,
-                    Scholarship.programme_key.in_(legacy_key_variants),
-                )
-                variant_matches = list((await db.execute(variant_stmt)).scalars().all())
-                if len(variant_matches) == 1:
-                    return variant_matches[0]
-                if official_portal_url and variant_matches:
-                    url_set = set(_url_variants(official_portal_url))
-                    for candidate in variant_matches:
-                        if candidate.official_portal_url in url_set:
-                            return candidate
 
             if source_id:
                 source_stmt = select(Scholarship).where(
@@ -337,8 +326,23 @@ class RetrievalRepository(BaseRepository[Retrieval]):
                         f"programme_key='{programme_key}' under different provider names."
                     )
 
+            legacy_key_variants = _programme_key_legacy_variants(programme_key)
+            if legacy_key_variants:
+                variant_stmt = scoped.where(
+                    Scholarship.provider == provider,
+                    Scholarship.programme_key.in_(legacy_key_variants),
+                )
+                variant_matches = list((await db.execute(variant_stmt)).scalars().all())
+                if len(variant_matches) == 1:
+                    return variant_matches[0]
+                if official_portal_url and variant_matches:
+                    url_set = set(_url_variants(official_portal_url))
+                    for candidate in variant_matches:
+                        if candidate.official_portal_url in url_set:
+                            return candidate
+
             if official_portal_url and title:
-                legacy_stmt = select(Scholarship).where(
+                legacy_stmt = scoped.where(
                     Scholarship.provider == provider,
                     Scholarship.official_portal_url == official_portal_url,
                     Scholarship.programme_key.is_(None),
@@ -355,7 +359,7 @@ class RetrievalRepository(BaseRepository[Retrieval]):
 
         if official_portal_url:
             if title:
-                exact_stmt = select(Scholarship).where(
+                exact_stmt = scoped.where(
                     Scholarship.provider == provider,
                     Scholarship.official_portal_url == official_portal_url,
                     Scholarship.title == title,
@@ -364,7 +368,7 @@ class RetrievalRepository(BaseRepository[Retrieval]):
                 if exact is not None:
                     return exact
 
-            url_stmt = select(Scholarship).where(
+            url_stmt = scoped.where(
                 Scholarship.provider == provider,
                 Scholarship.official_portal_url == official_portal_url,
                 Scholarship.programme_key.is_(None),

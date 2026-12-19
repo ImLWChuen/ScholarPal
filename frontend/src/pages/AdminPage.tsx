@@ -143,6 +143,7 @@ function DraftEditor({detail,busy,cancel,save}: {
       });
       const payload: AdminReviewDraftUpdateRequestDto = {
         title:read("title"),application_cycle:read("cycle"),description:read("description"),
+        expected_revision: detail.content_revision ?? undefined,
         expected_status:detail.review_status as VersionStatus,notes:read("notes") || undefined,
         requirements,required_documents:docs.map(({key,row}) => ({
           id:row?.id,name:read(key+"-name"),is_mandatory:data.has(key+"-mandatory"),
@@ -316,6 +317,7 @@ export const AdminPage: React.FC = () => {
       setHasMoreReviews(queueItems.length > PAGE_SIZE);
       setReviews(queueItems.slice(0, PAGE_SIZE));
       setDetailsById({});
+      setEditingId(null);
       setExpandedId(null);
     } catch (err) {
       if (queueReqIdRef.current !== reqId) return;
@@ -506,6 +508,7 @@ export const AdminPage: React.FC = () => {
       const res = await submitAdminReviewDecision(versionId, {
         decision,
         notes: notesById[versionId]?.trim() || null,
+        expected_revision: detailsById[versionId]?.content_revision ?? undefined,
         expected_status: item.review_status as VersionStatus,
       });
       setBanner({
@@ -870,11 +873,11 @@ export const AdminPage: React.FC = () => {
                     </div>
 
                     <div className="jev-score-box">
-                      <span className="jev-box-label">Jev Evidence Summary:</span>
+                      <span className="jev-box-label">Evidence Verification Summary:</span>
                       {rev.latest_jev_verdict ? (
                         <JevVerdictBadge verdict={rev.latest_jev_verdict} />
                       ) : (
-                        <Badge variant="neutral">Awaiting Jev Check</Badge>
+                        <Badge variant="neutral">Awaiting Verification</Badge>
                       )}
                       <div className="jev-confidence-score">
                         Linked checks: <strong>{rev.evidence_check_count}</strong>

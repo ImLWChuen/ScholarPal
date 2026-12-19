@@ -132,6 +132,7 @@ async def decide_admin_review(
             decision=payload.decision,
             notes=payload.notes,
             expected_status=payload.expected_status,
+            expected_revision=payload.expected_revision,
             ip_address=client_ip,
         )
         if result.review_status == VersionStatus.APPROVED:
