@@ -398,27 +398,31 @@ class BackendSyncPipeline:
             return code == 429 or code >= 500
         return True
 
-    def _post_with_retry(self, payload: dict[str, Any]) -> tuple[bool, bool]:
+    def _post_with_retry(self, payload: dict[str, Any]) -> tuple[bool, bool, int | None]:
         """
         Attempt delivery with bounded backoff on transient failures.
-        Returns (succeeded, retryable_failure).
+        Returns (succeeded, retryable_failure, status_code).
         """
         last_retryable = False
+        last_status_code: int | None = None
         for attempt in range(self.max_retries + 1):
             try:
                 self._post_payload(payload)
-                return True, False
+                return True, False, None
             except httpx.HTTPError as exc:
                 last_retryable = self._is_retryable_error(exc)
+                last_status_code = (
+                    exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+                )
                 if not last_retryable or attempt >= self.max_retries:
                     logger.error(
                         f"Failed to sync retrieval for {payload.get('url')} "
                         f"to {self.ingestion_url}: {exc}"
                     )
-                    return False, last_retryable
+                    return False, last_retryable, last_status_code
                 if self.retry_backoff_seconds > 0:
                     time.sleep(self.retry_backoff_seconds * (2**attempt))
-        return False, last_retryable
+        return False, last_retryable, last_status_code
 
     def _load_spool(self) -> list[dict[str, Any]]:
         if not self.spool_path.exists():
@@ -467,15 +471,20 @@ class BackendSyncPipeline:
         replayed = 0
         remaining: list[dict[str, Any]] = []
         for idx, record in enumerate(pending):
-            ok, _retryable = self._post_with_retry(record)
+            ok, retryable, status_code = self._post_with_retry(record)
             if ok:
                 replayed += 1
-            else:
+            elif retryable or status_code in (401, 403):
                 remaining.extend(pending[idx:])
+                self._record_delivery_failure()
                 break
+            else:
+                logger.error(
+                    f"Skipping non-retryable spooled retrieval for {record.get('url')} "
+                    f"(HTTP {status_code})."
+                )
+                self._record_delivery_failure()
         self._write_spool(remaining)
-        if remaining:
-            self._record_delivery_failure()
         return replayed, len(remaining)
 
     def _record_delivery_failure(self) -> None:
@@ -497,7 +506,7 @@ class BackendSyncPipeline:
             return item
 
         payload = self.build_retrieval_payload(item)
-        ok, retryable = self._post_with_retry(payload)
+        ok, retryable, _status_code = self._post_with_retry(payload)
         if not ok:
             if retryable:
                 self._append_spool(payload)

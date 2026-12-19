@@ -84,16 +84,16 @@ export const ScholarshipsPage: React.FC = () => {
     parseStudyLevelParam(searchParams.get("study_level"))
   );
   const [freshnessFilter, setFreshnessFilter] = useState<string>("ALL");
-  const lastUrlQueryRef = useRef<string | null>(searchParams.get("q"));
+  const skipNextSearchSyncRef = useRef(false);
   const [eligibilityFilter, setEligibilityFilter] = useState<string>("ALL");
   const [sortMode, setSortMode] = useState<SortMode>("default");
   const [compareNotice, setCompareNotice] = useState<string | null>(null);
 
   useEffect(() => {
-    const q = searchParams.get("q");
-    if (q !== lastUrlQueryRef.current) {
-      lastUrlQueryRef.current = q;
-      setSearchQuery(q ?? "");
+    if (skipNextSearchSyncRef.current) {
+      skipNextSearchSyncRef.current = false;
+    } else {
+      setSearchQuery(searchParams.get("q") ?? "");
     }
     setStudyLevelFilter(parseStudyLevelParam(searchParams.get("study_level")));
   }, [searchParams]);
@@ -107,13 +107,15 @@ export const ScholarshipsPage: React.FC = () => {
     } else {
       nextParams.delete("q");
     }
-    lastUrlQueryRef.current = trimmedQuery || null;
     if (nextLevel === "ALL") {
       nextParams.delete("study_level");
     } else {
       nextParams.set("study_level", nextLevel);
     }
-    setSearchParams(nextParams, { replace: true });
+    if (nextParams.toString() !== searchParams.toString()) {
+      skipNextSearchSyncRef.current = true;
+      setSearchParams(nextParams, { replace: true });
+    }
   };
 
   const eligibilityByScholarshipId = useMemo(() => {

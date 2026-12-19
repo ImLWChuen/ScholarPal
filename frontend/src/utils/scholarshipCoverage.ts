@@ -85,9 +85,9 @@ const BOOLEAN_BENEFIT_LABELS: Record<string, string> = {
 };
 
 const NEGATIVE_OR_PARTIAL_TUITION_RE =
-  /(?:\b(?:not|no|non|never|cannot|partial|partially|excl\w*|without|unfunded|none|except)\b|(?:can|doesn|don|won|isn|aren)'t\b)/i;
+  /(?:\b(?:not(?![ \t]+only\b)|no|non|never|cannot|partial|partially|excl\w*|without|unfunded|none|except)\b|(?:can|doesn|don|won|isn|aren)'t\b)/i;
 const POSITIVE_FULL_TUITION_RE = /(?:\bfull(?:y)?\b|(?<!\d)100%)/i;
-const PARTIAL_TUITION_LABEL_RE = /\b(?:partial|partially|not\s+fully|not\s+100%)\b/i;
+const PARTIAL_TUITION_LABEL_RE = /(?:\b(?:partial|partially|not\s+fully)\b|\bnot\s+100%(?!\w))/i;
 const PARTIAL_TIER_RE =
   /\b(?:partial\s+(?:scholarship|funding|sponsorship|tuition|coverage)|partially\s+(?:funded|covered)|not\s+fully\s+(?:covered|funded)|not\s+full\s+tuition|not\s+100%\s+covered|separa\s+biasiswa)\b/i;
 const CONVERTIBLE_LOAN_TIER_RE =
@@ -96,7 +96,7 @@ const BURSARY_TIER_RE = /\bdermasiswa\b/i;
 const FULL_TIER_RE =
   /\b(?:full\s+(?:scholarship|sponsorship|tuition|funding|coverage)|fully\s+(?:funded|covered)|(?<!\d)100%\s+(?:tuition|fully\s+covered)|biasiswa\s+penuh)\b/gi;
 const NEGATED_FULL_PREFIX_RE =
-  /(?:\b(?:not|no|never|without|cannot|excludes?|excluding|except)\b|(?:can|doesn|don|won|isn|aren)'t\b)(?:[ \t]+\w+){0,3}[ \t]*$/i;
+  /(?:\b(?:not(?![ \t]+only\b)|no|never|without|cannot|excludes?|excluding|except)\b|(?:can|doesn|don|won|isn|aren)'t\b)(?:[ \t]+\w+){0,3}[ \t]*$/i;
 
 function hasAffirmativeFullTier(text: string): boolean {
   let hasAffirmative = false;
