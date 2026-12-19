@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from uuid import NAMESPACE_DNS, uuid5
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.core.config import settings
 from app.core.db import AsyncSessionLocal
@@ -42,6 +42,7 @@ from app.domain import (
     ApplicationTask,
     ComparisonSet,
     EligibilityRule,
+    ExtractionReview,
     Notification,
     RequiredDocument,
     Requirement,
@@ -133,13 +134,27 @@ SAMPLE_SOURCES = [
     },
 ]
 
+_LEGACY_PORTAL_URL_REPLACEMENTS: dict[str, tuple[str, str]] = {
+    "sch-khazanah-global-2026": (
+        "https://www.yayasankhazanah.com.my/scholarships/global",
+        "https://www.yayasankhazanah.com.my/scholarship-programmes/"
+        "khazanah-global-scholarship-programme",
+    ),
+    "sch-jpa-ppn-2026": (
+        "https://esilav2.jpa.gov.my",
+        "https://penajaan.jpa.gov.my/info-penajaan/latihan-sebelum-perkhidmatan/"
+        "program-pelajar/program-penajaan-nasional-ppn.html",
+    ),
+}
+
 SAMPLE_SCHOLARSHIPS = [
     {
         "id": "sch-khazanah-global-2026",
         "source_id": "src-yayasan-khazanah",
         "title": "Yayasan Khazanah Global Scholarship Programme 2026",
         "provider": "Yayasan Khazanah",
-        "official_portal_url": "https://www.yayasankhazanah.com.my/scholarships/global",
+        "programme_key": "khazanah-global-scholarship-programme",
+        "official_portal_url": _LEGACY_PORTAL_URL_REPLACEMENTS["sch-khazanah-global-2026"][1],
         "deadline": datetime(2026, 6, 30, 23, 59, 59, tzinfo=UTC),
         "status": "open",
         "freshness": "fresh",
@@ -150,7 +165,8 @@ SAMPLE_SCHOLARSHIPS = [
         "source_id": "src-jpa-penajaan",
         "title": "JPA Program Penajaan Nasional (PPN) 2026",
         "provider": "Jabatan Perkhidmatan Awam (JPA)",
-        "official_portal_url": "https://esilav2.jpa.gov.my",
+        "programme_key": "program-penajaan-nasional-ppn",
+        "official_portal_url": _LEGACY_PORTAL_URL_REPLACEMENTS["sch-jpa-ppn-2026"][1],
         "deadline": datetime(2026, 7, 15, 23, 59, 59, tzinfo=UTC),
         "status": "open",
         "freshness": "fresh",
@@ -453,6 +469,123 @@ def _sync_source_record(
     return False
 
 
+def _sync_scholarship_record(
+    session: AsyncSession | Session,
+    existing: Scholarship | None,
+    item: dict[str, Any],
+    *,
+    can_backfill_programme_key: bool = True,
+) -> bool:
+    """Insert a new Scholarship, replace known legacy URLs, and backfill canonical programme_key."""
+    if existing is None:
+        session.add(Scholarship(**item))
+        return True
+
+    replacement = _LEGACY_PORTAL_URL_REPLACEMENTS.get(existing.id)
+    if replacement is not None and existing.official_portal_url == replacement[0]:
+        existing.official_portal_url = replacement[1]
+    target_key = item.get("programme_key")
+    if can_backfill_programme_key and target_key and not existing.programme_key:
+        existing.programme_key = target_key
+    return False
+
+
+async def _deduplicate_crawled_twin_async(
+    session: AsyncSession,
+    existing: Scholarship,
+    programme_key: str,
+) -> bool:
+    """Merge an unversioned crawled duplicate into the canonical seeded row; return True if safe."""
+    duplicates = (
+        await session.scalars(
+            select(Scholarship).where(
+                Scholarship.source_id == existing.source_id,
+                Scholarship.programme_key == programme_key,
+                Scholarship.id != existing.id,
+            )
+        )
+    ).all()
+    if not duplicates:
+        return True
+
+    can_backfill = True
+    for dup in duplicates:
+        has_versions = (
+            await session.scalar(
+                select(ScholarshipVersion.id)
+                .where(ScholarshipVersion.scholarship_id == dup.id)
+                .limit(1)
+            )
+            is not None
+        )
+        has_apps = (
+            await session.scalar(
+                select(Application.id).where(Application.scholarship_id == dup.id).limit(1)
+            )
+            is not None
+        )
+        if has_versions or has_apps:
+            if dup.provider == existing.provider:
+                can_backfill = False
+            continue
+        await session.execute(
+            update(ExtractionReview)
+            .where(ExtractionReview.scholarship_id == dup.id)
+            .values(scholarship_id=existing.id)
+        )
+        await session.delete(dup)
+    await session.flush()
+    return can_backfill
+
+
+def _deduplicate_crawled_twin_sync(
+    session: Session,
+    existing: Scholarship,
+    programme_key: str,
+) -> bool:
+    """Sync equivalent of _deduplicate_crawled_twin_async for SQLite test seeding."""
+    duplicates = (
+        session.scalars(
+            select(Scholarship).where(
+                Scholarship.source_id == existing.source_id,
+                Scholarship.programme_key == programme_key,
+                Scholarship.id != existing.id,
+            )
+        )
+    ).all()
+    if not duplicates:
+        return True
+
+    can_backfill = True
+    for dup in duplicates:
+        has_versions = (
+            session.scalar(
+                select(ScholarshipVersion.id)
+                .where(ScholarshipVersion.scholarship_id == dup.id)
+                .limit(1)
+            )
+            is not None
+        )
+        has_apps = (
+            session.scalar(
+                select(Application.id).where(Application.scholarship_id == dup.id).limit(1)
+            )
+            is not None
+        )
+        if has_versions or has_apps:
+            if dup.provider == existing.provider:
+                can_backfill = False
+            continue
+        session.execute(
+            update(ExtractionReview)
+            .where(ExtractionReview.scholarship_id == dup.id)
+            .values(scholarship_id=existing.id)
+        )
+        session.delete(dup)
+    session.flush()
+    return can_backfill
+
+
 async def seed_data(session: AsyncSession | None = None) -> None:
     """Inserts baseline seed data and test fixtures into existing tables."""
     if session is not None:
@@ -496,9 +629,19 @@ async def _seed_with_async_session(session: AsyncSession) -> None:
     all_scholarships = SAMPLE_SCHOLARSHIPS + FIXTURE_SCHOLARSHIPS
     for item in all_scholarships:
         item.setdefault("is_demo", item.get("status") == "demo")
-        existing = await session.execute(select(Scholarship).where(Scholarship.id == item["id"]))
-        if not existing.scalars().first():
-            session.add(Scholarship(**item))
+        existing = (
+            (await session.execute(select(Scholarship).where(Scholarship.id == item["id"])))
+            .scalars()
+            .first()
+        )
+        can_backfill = True
+        if existing is not None and item.get("programme_key") and not existing.programme_key:
+            can_backfill = await _deduplicate_crawled_twin_async(
+                session, existing, item["programme_key"]
+            )
+        if _sync_scholarship_record(
+            session, existing, item, can_backfill_programme_key=can_backfill
+        ):
             logger.info(f"Seeded scholarship: {item['title']} (status: {item.get('status')})")
     await session.flush()
 
@@ -642,12 +785,15 @@ def seed_data_sync(session: Session) -> None:
     # 3. Scholarships
     all_scholarships = SAMPLE_SCHOLARSHIPS + FIXTURE_SCHOLARSHIPS
     for item in all_scholarships:
-        if (
-            not session.execute(select(Scholarship).where(Scholarship.id == item["id"]))
+        existing = (
+            session.execute(select(Scholarship).where(Scholarship.id == item["id"]))
             .scalars()
             .first()
-        ):
-            session.add(Scholarship(**item))
+        )
+        can_backfill = True
+        if existing is not None and item.get("programme_key") and not existing.programme_key:
+            can_backfill = _deduplicate_crawled_twin_sync(session, existing, item["programme_key"])
+        _sync_scholarship_record(session, existing, item, can_backfill_programme_key=can_backfill)
     session.flush()
 
     # 4. Scholarship Versions

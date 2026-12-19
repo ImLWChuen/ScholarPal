@@ -456,6 +456,7 @@ class IngestionService(BaseService[RetrievalRepository]):
             programme_key=programme_key,
             official_portal_url=retrieval.url,
             title=default_title,
+            source_id=retrieval.source_id,
         )
         if scholarship is None:
             return []

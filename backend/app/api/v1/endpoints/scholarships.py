@@ -16,11 +16,23 @@ router = APIRouter()
 @router.get("", response_model=list[ScholarshipRead])
 async def list_published_scholarships(
     limit: int = Query(default=100, ge=1, le=200),
+    study_level: str | None = Query(
+        default=None,
+        description=(
+            "Optional study level filter (Secondary, Pre-University, Undergraduate, Postgraduate)."
+        ),
+    ),
     db: AsyncSession = Depends(get_db),
 ) -> list[ScholarshipRead]:
     """List published, non-demo scholarships with their latest approved specification."""
 
-    return await list_published_catalogue(db, limit=limit)
+    try:
+        return await list_published_catalogue(db, limit=limit, study_level=study_level)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
 
 
 @router.get("/{scholarship_id}", response_model=ScholarshipRead)

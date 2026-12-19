@@ -1168,6 +1168,31 @@ async def test_jpa_unreadable_pdf_attachment_flags_version_clarification(async_d
         assert matched is not None
         assert matched.id == "sch-legacy-html"
 
+        # Matching by source_id + programme_key bridges provider display-name variants
+        seeded_alias = Scholarship(
+            id="sch-jpa-provider-alias",
+            source_id="src-jpa-penajaan",
+            title="JPA Alias Programme",
+            provider="Jabatan Perkhidmatan Awam (JPA)",
+            programme_key="jpa-alias-programme",
+            official_portal_url="https://penajaan.jpa.gov.my/alias.html",
+            status="open",
+            freshness=FreshnessStatus.FRESH.value,
+        )
+        db.add(seeded_alias)
+        await db.commit()
+
+        alias_match = await retrieval_repository.find_scholarship(
+            db,
+            provider="JPA Penajaan (eSila)",
+            programme_key="jpa-alias-programme",
+            official_portal_url="https://penajaan.jpa.gov.my/alias.html",
+            title="JPA Alias Programme",
+            source_id="src-jpa-penajaan",
+        )
+        assert alias_match is not None
+        assert alias_match.id == "sch-jpa-provider-alias"
+
 
 @pytest.mark.asyncio
 async def test_list_retrieval_sources_and_filter_history_by_source(async_db, async_client):
