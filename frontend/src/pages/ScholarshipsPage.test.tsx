@@ -129,4 +129,21 @@ describe("ScholarshipsPage study level display and filtering", () => {
       screen.queryByText("Bentuk penajaan: Pinjaman Boleh Ubah (PBU) Berasaskan Merit Akademik")
     ).toBeNull();
   });
+
+  it("preserves a cleared search when selecting a study level after arriving via ?q=", async () => {
+    const user = userEvent.setup();
+    renderDirectory("/scholarships?q=Global");
+
+    expect(screen.getByText("Showing 1 of 3 scholarships")).toBeTruthy();
+
+    const searchInput = screen.getByPlaceholderText(
+      "Search by scholarship title, sponsor, or field of study…"
+    );
+    await user.clear(searchInput);
+    await user.click(screen.getByRole("button", { name: "Postgraduate (1)" }));
+
+    expect((searchInput as HTMLInputElement).value).toBe("");
+    expect(screen.getByText("Showing 1 of 3 scholarships")).toBeTruthy();
+    expect(screen.getByText("JPA Program Ijazah Lanjutan (PIL) 2026")).toBeTruthy();
+  });
 });

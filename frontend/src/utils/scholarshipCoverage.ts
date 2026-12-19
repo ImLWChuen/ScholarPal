@@ -85,28 +85,38 @@ const BOOLEAN_BENEFIT_LABELS: Record<string, string> = {
 };
 
 const NEGATIVE_OR_PARTIAL_TUITION_RE =
-  /\b(?:not|no|non|partial|partially|excl\w*|without|unfunded|none|except)\b/i;
+  /(?:\b(?:not|no|non|never|cannot|partial|partially|excl\w*|without|unfunded|none|except)\b|(?:can|doesn|don|won|isn|aren)'t\b)/i;
 const POSITIVE_FULL_TUITION_RE = /(?:\bfull(?:y)?\b|(?<!\d)100%)/i;
+const PARTIAL_TUITION_LABEL_RE = /\b(?:partial|partially|not\s+fully|not\s+100%)\b/i;
 const PARTIAL_TIER_RE =
   /\b(?:partial\s+(?:scholarship|funding|sponsorship|tuition|coverage)|partially\s+(?:funded|covered)|not\s+fully\s+(?:covered|funded)|not\s+full\s+tuition|not\s+100%\s+covered|separa\s+biasiswa)\b/i;
 const CONVERTIBLE_LOAN_TIER_RE =
   /\b(?:pinjaman\s+boleh\s+ubah|convertible\s+(?:education\s+)?loan|pbu)\b/i;
 const BURSARY_TIER_RE = /\bdermasiswa\b/i;
 const FULL_TIER_RE =
-  /\b(?:full\s+(?:scholarship|sponsorship|tuition|funding|coverage)|fully\s+(?:funded|covered)|(?<!\d)100%\s+(?:tuition|fully\s+covered)|biasiswa\s+penuh)\b/i;
+  /\b(?:full\s+(?:scholarship|sponsorship|tuition|funding|coverage)|fully\s+(?:funded|covered)|(?<!\d)100%\s+(?:tuition|fully\s+covered)|biasiswa\s+penuh)\b/gi;
+const NEGATED_FULL_PREFIX_RE =
+  /(?:\b(?:not|no|never|without|cannot|excludes?|excluding|except)\b|(?:can|doesn|don|won|isn|aren)'t\b)(?:[ \t]+\w+){0,3}[ \t]*$/i;
+
+function hasAffirmativeFullTier(text: string): boolean {
+  let hasAffirmative = false;
+  for (const match of text.matchAll(FULL_TIER_RE)) {
+    const start = match.index ?? 0;
+    const prefix = text.slice(Math.max(0, start - 40), start);
+    if (NEGATED_FULL_PREFIX_RE.test(prefix)) {
+      return false;
+    }
+    hasAffirmative = true;
+  }
+  return hasAffirmative;
+}
 
 function normalizeCoverageTier(value: unknown): CoverageTier | null {
   if (typeof value !== "string") return null;
   const normalized = value.trim().toLowerCase();
-  if (
-    normalized === "full" ||
-    normalized === "partial" ||
-    normalized === "convertible_loan" ||
-    normalized === "bursary"
-  ) {
-    return normalized;
-  }
-  return null;
+  return Object.prototype.hasOwnProperty.call(COVERAGE_TIER_LABELS, normalized)
+    ? (normalized as CoverageTier)
+    : null;
 }
 
 function deriveCoverageTier(
@@ -128,13 +138,13 @@ function deriveCoverageTier(
       PARTIAL_TIER_RE.test(combinedText) ||
       (tuitionIsFull === false &&
         tuitionLabel !== null &&
-        /\b(?:partial|partially|not\s+fully|not\s+100%)\b/i.test(tuitionLabel))
+        PARTIAL_TUITION_LABEL_RE.test(tuitionLabel))
     ) {
       return "partial";
     }
     if (CONVERTIBLE_LOAN_TIER_RE.test(combinedText)) return "convertible_loan";
     if (BURSARY_TIER_RE.test(combinedText)) return "bursary";
-    if (tuitionIsFull === true || FULL_TIER_RE.test(combinedText)) return "full";
+    if (tuitionIsFull === true || hasAffirmativeFullTier(combinedText)) return "full";
   }
 
   return tuitionIsFull === true ? "full" : null;
@@ -309,4 +319,22 @@ export function formatStudyLevels(scholarship: ScholarshipRead): string {
 export function formatFieldsOfStudy(scholarship: ScholarshipRead): string {
   const fields = scholarship.fields_of_study ?? [];
   return fields.length > 0 ? fields.join(", ") : "All / Not specified";
+}
+
+/**
+ * Allow only valid http(s) external URLs in anchor hrefs to block javascript:/data: XSS schemes.
+ */
+export function sanitizeExternalPortalUrl(raw: string | null | undefined): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return trimmed;
+    }
+  } catch {
+    return null;
+  }
+  return null;
 }

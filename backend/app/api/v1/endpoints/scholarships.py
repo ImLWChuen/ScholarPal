@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.exceptions import RequestValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db
@@ -29,9 +30,15 @@ async def list_published_scholarships(
     try:
         return await list_published_catalogue(db, limit=limit, study_level=study_level)
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=str(exc),
+        raise RequestValidationError(
+            [
+                {
+                    "type": "value_error",
+                    "loc": ("query", "study_level"),
+                    "msg": str(exc),
+                    "input": study_level,
+                }
+            ]
         ) from exc
 
 

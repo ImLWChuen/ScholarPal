@@ -44,7 +44,11 @@ import type {
   ComparisonItemRef,
   ComparisonMatrixOption,
 } from "../types/api";
-import { type CoverageTier, parseScholarshipCoverage } from "../utils/scholarshipCoverage";
+import {
+  type CoverageTier,
+  parseScholarshipCoverage,
+  sanitizeExternalPortalUrl,
+} from "../utils/scholarshipCoverage";
 
 const CURRENCY_OPTIONS = ["MYR", "USD", "GBP", "AUD", "SGD", "EUR"];
 
@@ -1103,6 +1107,7 @@ export const ComparisonPage: React.FC = () => {
                     opt.item_type === "award_offer"
                       ? offers.find((o) => o.id === opt.offer_id)
                       : undefined;
+                  const safePortalUrl = sanitizeExternalPortalUrl(opt.official_portal_url);
                   return (
                     <td key={`${opt.item_type}:${opt.item_id}`}>
                       <div className="action-buttons-cell">
@@ -1121,9 +1126,9 @@ export const ComparisonPage: React.FC = () => {
                             Edit Offer
                           </Button>
                         )}
-                        {opt.official_portal_url && (
+                        {safePortalUrl && (
                           <a
-                            href={opt.official_portal_url}
+                            href={safePortalUrl}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="portal-link text-sm"

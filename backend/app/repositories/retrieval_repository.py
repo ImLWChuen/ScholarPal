@@ -73,6 +73,10 @@ def is_source_entry_url(source: Source | None, url: str) -> bool:
     return any(candidate in entry_urls for candidate in _url_variants(url))
 
 
+class AmbiguousScholarshipMatchError(ValueError):
+    """Raised when multiple scholarships share (source_id, programme_key) across providers."""
+
+
 class RetrievalRepository(BaseRepository[Retrieval]):
     """Repository for Source lookup, Retrieval history, processing claims, and versions."""
 
@@ -304,15 +308,6 @@ class RetrievalRepository(BaseRepository[Retrieval]):
             if matched is not None:
                 return matched
 
-            if source_id:
-                source_stmt = select(Scholarship).where(
-                    Scholarship.source_id == source_id,
-                    Scholarship.programme_key == programme_key,
-                )
-                source_matched = (await db.execute(source_stmt)).scalars().first()
-                if source_matched is not None:
-                    return source_matched
-
             legacy_key_variants = _programme_key_legacy_variants(programme_key)
             if legacy_key_variants:
                 variant_stmt = select(Scholarship).where(
@@ -327,6 +322,20 @@ class RetrievalRepository(BaseRepository[Retrieval]):
                     for candidate in variant_matches:
                         if candidate.official_portal_url in url_set:
                             return candidate
+
+            if source_id:
+                source_stmt = select(Scholarship).where(
+                    Scholarship.source_id == source_id,
+                    Scholarship.programme_key == programme_key,
+                )
+                source_matches = list((await db.execute(source_stmt)).scalars().all())
+                if len(source_matches) == 1:
+                    return source_matches[0]
+                if len(source_matches) > 1:
+                    raise AmbiguousScholarshipMatchError(
+                        f"Multiple scholarships share source_id='{source_id}' and "
+                        f"programme_key='{programme_key}' under different provider names."
+                    )
 
             if official_portal_url and title:
                 legacy_stmt = select(Scholarship).where(

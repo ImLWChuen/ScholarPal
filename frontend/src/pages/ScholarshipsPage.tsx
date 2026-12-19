@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
   AlertCircle,
@@ -35,6 +35,7 @@ import {
   formatScholarshipDate,
   getNormalizedStudyLevels,
   parseScholarshipCoverage,
+  sanitizeExternalPortalUrl,
 } from "../utils/scholarshipCoverage";
 
 type SortMode = "default" | "deadline_asc" | "title_asc";
@@ -83,14 +84,16 @@ export const ScholarshipsPage: React.FC = () => {
     parseStudyLevelParam(searchParams.get("study_level"))
   );
   const [freshnessFilter, setFreshnessFilter] = useState<string>("ALL");
+  const lastUrlQueryRef = useRef<string | null>(searchParams.get("q"));
   const [eligibilityFilter, setEligibilityFilter] = useState<string>("ALL");
   const [sortMode, setSortMode] = useState<SortMode>("default");
   const [compareNotice, setCompareNotice] = useState<string | null>(null);
 
   useEffect(() => {
     const q = searchParams.get("q");
-    if (q !== null) {
-      setSearchQuery(q);
+    if (q !== lastUrlQueryRef.current) {
+      lastUrlQueryRef.current = q;
+      setSearchQuery(q ?? "");
     }
     setStudyLevelFilter(parseStudyLevelParam(searchParams.get("study_level")));
   }, [searchParams]);
@@ -98,6 +101,13 @@ export const ScholarshipsPage: React.FC = () => {
   const handleStudyLevelChange = (nextLevel: string) => {
     setStudyLevelFilter(nextLevel);
     const nextParams = new URLSearchParams(searchParams);
+    const trimmedQuery = searchQuery.trim();
+    if (trimmedQuery) {
+      nextParams.set("q", trimmedQuery);
+    } else {
+      nextParams.delete("q");
+    }
+    lastUrlQueryRef.current = trimmedQuery || null;
     if (nextLevel === "ALL") {
       nextParams.delete("study_level");
     } else {
@@ -412,6 +422,7 @@ export const ScholarshipsPage: React.FC = () => {
             const meta = scholarshipMetaById.get(sch.id);
             const coverage = meta?.coverage ?? parseScholarshipCoverage(sch.coverage_details);
             const studyLevels = meta?.studyLevels ?? [];
+            const safePortalUrl = sanitizeExternalPortalUrl(sch.official_portal_url);
             const isComparing = comparisonIds.includes(sch.id);
             const overallResult = eligibilityByScholarshipId.get(sch.id);
             const freshness =
@@ -521,15 +532,17 @@ export const ScholarshipsPage: React.FC = () => {
                   )}
 
                   <div className="footer-right-links">
-                    <a
-                      href={sch.official_portal_url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="portal-link-btn"
-                      title="Visit External Official Application Portal"
-                    >
-                      Portal <ExternalLink size={12} />
-                    </a>
+                    {safePortalUrl && (
+                      <a
+                        href={safePortalUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="portal-link-btn"
+                        title="Visit External Official Application Portal"
+                      >
+                        Portal <ExternalLink size={12} />
+                      </a>
+                    )}
 
                     <Link to={`/scholarships/${sch.id}`}>
                       <Button size="sm">

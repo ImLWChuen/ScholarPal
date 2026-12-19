@@ -461,8 +461,28 @@ class IngestionService(BaseService[RetrievalRepository]):
         if scholarship is None:
             return []
 
-        latest_version = await self.repository.get_latest_version(db, scholarship.id)
-        target_version_id = latest_version.id if latest_version is not None else None
+        matching_version = (
+            (
+                await db.execute(
+                    select(ScholarshipVersion)
+                    .join(Retrieval, ScholarshipVersion.retrieval_id == Retrieval.id)
+                    .where(
+                        ScholarshipVersion.scholarship_id == scholarship.id,
+                        Retrieval.source_id == retrieval.source_id,
+                        Retrieval.url == retrieval.url,
+                        Retrieval.content_hash == retrieval.content_hash,
+                    )
+                    .order_by(
+                        ScholarshipVersion.version_number.desc(),
+                        ScholarshipVersion.created_at.desc(),
+                    )
+                    .limit(1)
+                )
+            )
+            .scalars()
+            .first()
+        )
+        target_version_id = matching_version.id if matching_version is not None else None
 
         existing_reviews = (
             await db.execute(

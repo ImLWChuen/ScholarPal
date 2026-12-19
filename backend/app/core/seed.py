@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from uuid import NAMESPACE_DNS, uuid5
 
-from sqlalchemy import select, update
+from sqlalchemy import or_, select
 
 from app.core.config import settings
 from app.core.db import AsyncSessionLocal
@@ -42,7 +42,6 @@ from app.domain import (
     ApplicationTask,
     ComparisonSet,
     EligibilityRule,
-    ExtractionReview,
     Notification,
     RequiredDocument,
     Requirement,
@@ -545,100 +544,44 @@ def _sync_scholarship_record(
     return False
 
 
-async def _deduplicate_crawled_twin_async(
+def _prepare_programme_key_conflict_query(existing: Scholarship, item: dict[str, Any]):
+    """Build a conflict query checking global (provider, key) and (source_id, key) ownership."""
+    target_key = item.get("programme_key")
+    if not target_key or existing.programme_key:
+        return None
+    target_source_id = existing.source_id or item.get("source_id")
+    owner_filters = [Scholarship.provider == existing.provider]
+    if target_source_id:
+        owner_filters.append(Scholarship.source_id == target_source_id)
+    return (
+        select(Scholarship.id)
+        .where(
+            Scholarship.programme_key == target_key,
+            Scholarship.id != existing.id,
+            or_(*owner_filters),
+        )
+        .limit(1)
+    )
+
+
+async def _can_backfill_programme_key_async(
     session: AsyncSession,
     existing: Scholarship,
-    programme_key: str,
+    item: dict[str, Any],
 ) -> bool:
-    """Merge an unversioned crawled duplicate into the canonical seeded row; return True if safe."""
-    duplicates = (
-        await session.scalars(
-            select(Scholarship).where(
-                Scholarship.source_id == existing.source_id,
-                Scholarship.programme_key == programme_key,
-                Scholarship.id != existing.id,
-            )
-        )
-    ).all()
-    if not duplicates:
-        return True
-
-    can_backfill = True
-    for dup in duplicates:
-        has_versions = (
-            await session.scalar(
-                select(ScholarshipVersion.id)
-                .where(ScholarshipVersion.scholarship_id == dup.id)
-                .limit(1)
-            )
-            is not None
-        )
-        has_apps = (
-            await session.scalar(
-                select(Application.id).where(Application.scholarship_id == dup.id).limit(1)
-            )
-            is not None
-        )
-        if has_versions or has_apps:
-            if dup.provider == existing.provider:
-                can_backfill = False
-            continue
-        await session.execute(
-            update(ExtractionReview)
-            .where(ExtractionReview.scholarship_id == dup.id)
-            .values(scholarship_id=existing.id)
-        )
-        await session.delete(dup)
-    await session.flush()
-    return can_backfill
+    """Return True iff assigning item's programme_key causes no global or source conflict."""
+    stmt = _prepare_programme_key_conflict_query(existing, item)
+    return stmt is not None and (await session.scalar(stmt)) is None
 
 
-def _deduplicate_crawled_twin_sync(
+def _can_backfill_programme_key_sync(
     session: Session,
     existing: Scholarship,
-    programme_key: str,
+    item: dict[str, Any],
 ) -> bool:
-    """Sync equivalent of _deduplicate_crawled_twin_async for SQLite test seeding."""
-    duplicates = (
-        session.scalars(
-            select(Scholarship).where(
-                Scholarship.source_id == existing.source_id,
-                Scholarship.programme_key == programme_key,
-                Scholarship.id != existing.id,
-            )
-        )
-    ).all()
-    if not duplicates:
-        return True
-
-    can_backfill = True
-    for dup in duplicates:
-        has_versions = (
-            session.scalar(
-                select(ScholarshipVersion.id)
-                .where(ScholarshipVersion.scholarship_id == dup.id)
-                .limit(1)
-            )
-            is not None
-        )
-        has_apps = (
-            session.scalar(
-                select(Application.id).where(Application.scholarship_id == dup.id).limit(1)
-            )
-            is not None
-        )
-        if has_versions or has_apps:
-            if dup.provider == existing.provider:
-                can_backfill = False
-            continue
-        session.execute(
-            update(ExtractionReview)
-            .where(ExtractionReview.scholarship_id == dup.id)
-            .values(scholarship_id=existing.id)
-        )
-        session.delete(dup)
-    session.flush()
-    return can_backfill
+    """Sync equivalent of _can_backfill_programme_key_async for SQLite test seeding."""
+    stmt = _prepare_programme_key_conflict_query(existing, item)
+    return stmt is not None and session.scalar(stmt) is None
 
 
 async def seed_data(session: AsyncSession | None = None) -> None:
@@ -689,11 +632,11 @@ async def _seed_with_async_session(session: AsyncSession) -> None:
             .scalars()
             .first()
         )
-        can_backfill = True
-        if existing is not None and item.get("programme_key") and not existing.programme_key:
-            can_backfill = await _deduplicate_crawled_twin_async(
-                session, existing, item["programme_key"]
-            )
+        can_backfill = (
+            await _can_backfill_programme_key_async(session, existing, item)
+            if existing is not None
+            else True
+        )
         if _sync_scholarship_record(
             session, existing, item, can_backfill_programme_key=can_backfill
         ):
@@ -848,11 +791,11 @@ def seed_data_sync(session: Session) -> None:
             .scalars()
             .first()
         )
-        can_backfill = True
-        if existing is not None and payload.get("programme_key") and not existing.programme_key:
-            can_backfill = _deduplicate_crawled_twin_sync(
-                session, existing, payload["programme_key"]
-            )
+        can_backfill = (
+            _can_backfill_programme_key_sync(session, existing, payload)
+            if existing is not None
+            else True
+        )
         _sync_scholarship_record(
             session, existing, payload, can_backfill_programme_key=can_backfill
         )

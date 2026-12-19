@@ -1193,6 +1193,73 @@ async def test_jpa_unreadable_pdf_attachment_flags_version_clarification(async_d
         assert alias_match is not None
         assert alias_match.id == "sch-jpa-provider-alias"
 
+        # Ambiguous source_id + programme_key across multiple provider strings raises explicitly
+        from app.repositories.retrieval_repository import AmbiguousScholarshipMatchError
+
+        second_alias = Scholarship(
+            id="sch-jpa-provider-alias-2",
+            source_id="src-jpa-penajaan",
+            title="JPA Alias Programme Duplicate",
+            provider="JPA Legacy Display Name",
+            programme_key="jpa-alias-programme",
+            official_portal_url="https://penajaan.jpa.gov.my/alias.html",
+            status="open",
+            freshness=FreshnessStatus.FRESH.value,
+        )
+        db.add(second_alias)
+        await db.commit()
+
+        with pytest.raises(AmbiguousScholarshipMatchError):
+            await retrieval_repository.find_scholarship(
+                db,
+                provider="JPA Penajaan (eSila)",
+                programme_key="jpa-alias-programme",
+                official_portal_url="https://penajaan.jpa.gov.my/alias.html",
+                title="JPA Alias Programme",
+                source_id="src-jpa-penajaan",
+            )
+
+        # Replaying an older snapshot (R1 -> V1) after a newer snapshot (R2 -> V2)
+        # attaches the new PDF warning to V1, not V2.
+        v2_snapshot = (
+            "# Program Penajaan Nasional (PPN)\n\n"
+            "2027 intake updated for Malaysian SPM leavers.\n"
+            "Minimum 10A+ in SPM."
+        )
+        _, res_v2 = await ingestion_service.ingest_and_process_retrieval(
+            db,
+            RetrievalIngestRequest(
+                source_id="src-jpa-penajaan",
+                url=jpa_url,
+                status=RetrievalStatus.SUCCESS,
+                http_status_code=200,
+                cleaned_snapshot=v2_snapshot,
+                title="Program Penajaan Nasional (PPN)",
+                programme_key="program-penajaan-nasional-ppn",
+            ),
+        )
+        assert res_v2 is not None and len(res_v2.created_versions) == 1
+        version_v2 = res_v2.created_versions[0]
+        assert version_v2.id != version.id
+
+        _, replay_r1 = await ingestion_service.ingest_and_process_retrieval(
+            db,
+            RetrievalIngestRequest(
+                source_id="src-jpa-penajaan",
+                url=jpa_url,
+                status=RetrievalStatus.SUCCESS,
+                http_status_code=200,
+                cleaned_snapshot=snapshot,
+                title="Program Penajaan Nasional (PPN)",
+                programme_key="program-penajaan-nasional-ppn",
+                attachment_urls=[pdf_url],
+                attachment_warnings=[f"Failed to download PDF ({pdf_url}): HTTP 502 error"],
+            ),
+        )
+        assert replay_r1 is not None and replay_r1.claim_status == "duplicate_skipped"
+        assert len(replay_r1.clarifications) == 1
+        assert replay_r1.clarifications[0].extracted_data["scholarship_version_id"] == version.id
+
 
 @pytest.mark.asyncio
 async def test_list_retrieval_sources_and_filter_history_by_source(async_db, async_client):

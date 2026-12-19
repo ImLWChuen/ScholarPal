@@ -3649,6 +3649,16 @@
               }
             }
           },
+          "404": {
+            "description": "Referenced comparison item not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComparisonErrorResponse"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -3686,6 +3696,26 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ComparisonBoardResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Referenced comparison item not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComparisonErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Comparison board is full or item already exists on the board",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComparisonConflictResponse"
                 }
               }
             }
@@ -3786,6 +3816,16 @@
               }
             }
           },
+          "404": {
+            "description": "Referenced comparison item not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComparisonErrorResponse"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -3823,6 +3863,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ComparisonMatrixResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Referenced comparison item not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComparisonErrorResponse"
                 }
               }
             }
@@ -7013,6 +7063,36 @@
         "title": "ClarificationBlock"
       },
       "ComparisonAddItemRequest": {
+        "anyOf": [
+          {
+            "properties": {
+              "replace_item_type": {
+                "type": "null"
+              },
+              "replace_item_id": {
+                "type": "null"
+              }
+            }
+          },
+          {
+            "properties": {
+              "replace_item_type": {
+                "not": {
+                  "type": "null"
+                }
+              },
+              "replace_item_id": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "replace_item_type",
+              "replace_item_id"
+            ]
+          }
+        ],
         "properties": {
           "estimated_annual_cost": {
             "anyOf": [
@@ -7154,6 +7234,48 @@
         ],
         "title": "ComparisonBoardResponse"
       },
+      "ComparisonConflictDetail": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "max_items": {
+            "type": "integer",
+            "title": "Max Items"
+          },
+          "current_items": {
+            "items": {
+              "$ref": "#/components/schemas/ComparisonSlotSummary"
+            },
+            "type": "array",
+            "title": "Current Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "message",
+          "max_items"
+        ],
+        "title": "ComparisonConflictDetail"
+      },
+      "ComparisonConflictResponse": {
+        "properties": {
+          "detail": {
+            "$ref": "#/components/schemas/ComparisonConflictDetail"
+          }
+        },
+        "type": "object",
+        "required": [
+          "detail"
+        ],
+        "title": "ComparisonConflictResponse"
+      },
       "ComparisonEligibilitySummary": {
         "properties": {
           "overall_status": {
@@ -7189,6 +7311,19 @@
           "total_requirements"
         ],
         "title": "ComparisonEligibilitySummary"
+      },
+      "ComparisonErrorResponse": {
+        "properties": {
+          "detail": {
+            "type": "string",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "required": [
+          "detail"
+        ],
+        "title": "ComparisonErrorResponse"
       },
       "ComparisonItemRef": {
         "properties": {
@@ -7598,6 +7733,41 @@
           "has_student_profile"
         ],
         "title": "ComparisonMatrixResponse"
+      },
+      "ComparisonSlotSummary": {
+        "properties": {
+          "item_type": {
+            "type": "string",
+            "enum": [
+              "scholarship",
+              "award_offer"
+            ],
+            "title": "Item Type"
+          },
+          "item_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Item Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "provider": {
+            "type": "string",
+            "title": "Provider"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "item_type",
+          "item_id",
+          "title",
+          "provider"
+        ],
+        "title": "ComparisonSlotSummary"
       },
       "DocumentChecklistItemCreateRequest": {
         "properties": {

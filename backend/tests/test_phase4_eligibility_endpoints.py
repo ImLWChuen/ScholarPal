@@ -395,6 +395,9 @@ async def test_catalogue_resolves_and_filters_study_levels(async_client, async_d
 
     invalid_res = await async_client.get("/api/v1/scholarships?study_level=UnknownLevel")
     assert invalid_res.status_code == 422
+    invalid_body = invalid_res.json()
+    assert isinstance(invalid_body["detail"], list)
+    assert invalid_body["detail"][0]["loc"] == ["query", "study_level"]
 
 
 @pytest.mark.asyncio
@@ -519,11 +522,11 @@ async def test_catalogue_extracts_verbatim_coverage_without_synthesis(
     assert res.status_code == 200
     by_id = {item["id"]: item for item in res.json()}
 
-    # 1. Yayasan Khazanah explicit "Scholarship Coverage Full"
+    # 1. Yayasan Khazanah explicit "Scholarship Coverage Full" (exact source span preserved)
     watan_cov = by_id["sch-yk-watan-2026"]["coverage_details"]
     assert watan_cov["coverage_type"] == "full"
     assert watan_cov["tuition"] == "Full"
-    assert watan_cov["source_excerpt"] == "Scholarship Coverage: Full"
+    assert watan_cov["source_excerpt"] == "Scholarship Coverage Full"
     assert "monthly_allowance" not in watan_cov
     assert "bond_years" not in watan_cov
 
@@ -544,19 +547,19 @@ async def test_catalogue_extracts_verbatim_coverage_without_synthesis(
         "Alumni & network support",
     }
 
-    # 3. JPA PBU (normalizes internal "(PBU )" whitespace without altering words)
+    # 3. JPA PBU (preserves source punctuation/case while normalizing whitespace)
     jkpj_cov = by_id["sch-jpa-jkpj-2026"]["coverage_details"]
     assert jkpj_cov["coverage_type"] == "convertible_loan"
     assert (
         jkpj_cov["source_excerpt"]
-        == "Bentuk penajaan: Pinjaman Boleh Ubah (PBU) Berasaskan Merit Akademik"
+        == "Bentuk penajaan : Pinjaman Boleh Ubah (PBU) Berasaskan Merit Akademik"
     )
     assert "tuition" not in jkpj_cov
 
-    # 4. JPA Dermasiswa
+    # 4. JPA Dermasiswa (preserves source punctuation/case)
     db40_cov = by_id["sch-jpa-db40-2026"]["coverage_details"]
     assert db40_cov["coverage_type"] == "bursary"
-    assert db40_cov["source_excerpt"] == "Bentuk penajaan: Dermasiswa"
+    assert db40_cov["source_excerpt"] == "Bentuk Penajaan : Dermasiswa"
 
     # 5. Partial / negated never classified as full
     partial_cov = by_id["sch-partial-sample-2026"]["coverage_details"]
@@ -794,7 +797,7 @@ async def test_catalogue_url_fallback_and_structured_study_levels(async_client, 
     assert by_id["sch-yk-global-raw"]["coverage_details"]["coverage_type"] == "full"
     assert (
         by_id["sch-yk-global-raw"]["coverage_details"]["source_excerpt"]
-        == "Scholarship Coverage: Full"
+        == "Scholarship Coverage Full"
     )
 
     # 2. Explicit Study Level field prevents boilerplate pollution
@@ -822,3 +825,184 @@ async def test_catalogue_url_fallback_and_structured_study_levels(async_client, 
 
     # 6. Admin-approved Requirement(type="study_level") takes highest priority
     assert by_id["sch-admin-override"]["study_levels"] == ["Postgraduate"]
+
+
+@pytest.mark.asyncio
+async def test_catalogue_edge_cases_negation_hub_isolation_and_colon_fields(
+    async_client, async_db
+) -> None:
+    from app.domain.scholarship_discovery.models import Retrieval, ScholarshipVersion
+    from app.domain.shared_enums import RetrievalStatus, VersionStatus
+    from app.services.scholarship_catalogue import (
+        _enrich_coverage_details,
+        _extract_structured_study_levels_from_snapshot,
+        extract_study_levels_from_text,
+    )
+
+    # Colon form of Study Level leaves Professional Certification unspecified
+    has_auth, colon_levels = _extract_structured_study_levels_from_snapshot(
+        "Study Level: Professional Certification\nPathways may lead to undergraduate study."
+    )
+    assert has_auth is True
+    assert colon_levels == []
+
+    # Postgraduate degree phrases must not trigger generic Undergraduate match
+    assert extract_study_levels_from_text("Master's Degree Scholarship") == ["Postgraduate"]
+    assert extract_study_levels_from_text("Postgraduate Degree Award") == ["Postgraduate"]
+    assert extract_study_levels_from_text("Bachelor's Degree / Master's Degree Award") == [
+        "Undergraduate",
+        "Postgraduate",
+    ]
+
+    # Excluded subclauses inside JPA target sentences are stripped
+    has_jpa, jpa_levels = _extract_structured_study_levels_from_snapshot(
+        "Calon boleh melanjutkan pengajian peringkat Sarjana, tidak termasuk Diploma."
+    )
+    assert has_jpa is True
+    assert jpa_levels == ["Postgraduate"]
+
+    # Negated full-tuition summary or contracted negation must NOT be classified as full coverage
+    neg_cov = _enrich_coverage_details(
+        {"summary": "This award does not cover full tuition."}, None, None
+    )
+    assert neg_cov is not None
+    assert "coverage_type" not in neg_cov
+
+    contracted_neg = _enrich_coverage_details({"tuition": "Doesn't cover full tuition"}, None, None)
+    assert contracted_neg is not None
+    assert "coverage_type" not in contracted_neg
+
+    pos_cov = _enrich_coverage_details({"summary": "This award covers full tuition."}, None, None)
+    assert pos_cov is not None and pos_cov["coverage_type"] == "full"
+
+    # Excluded benefits inside a coverage excerpt must NOT be marked as included
+    excl_cov = _enrich_coverage_details(
+        None,
+        None,
+        "The scholarship covers tuition fees but excludes accommodation and living allowance.",
+    )
+    assert excl_cov is not None
+    assert excl_cov["tuition"] == "Tuition fees included"
+    assert "living_allowance" not in excl_cov
+    assert "other_benefits" not in excl_cov
+
+    incl_cov = _enrich_coverage_details(
+        None,
+        None,
+        "The scholarship covers tuition fees, accommodation, and living allowance.",
+    )
+    assert incl_cov is not None
+    assert incl_cov["tuition"] == "Tuition fees included"
+    assert incl_cov["living_allowance"] is True
+    assert "Accommodation" in incl_cov["other_benefits"]
+
+    async with async_db() as db:
+        await _seed_sample_database(db)
+
+        # Shared URL where one scholarship has a programme_key and the other has None:
+        # URL-only fallback must NOT apply to either record.
+        mixed_url = "https://www.bnm.gov.my/careers/mixed-hub"
+        db.add(
+            Retrieval(
+                id="ret-mixed-hub",
+                source_id="src-bank-negara-malaysia",
+                url=mixed_url,
+                status=RetrievalStatus.SUCCESS.value,
+                http_status_code=200,
+                cleaned_snapshot="Study Level: Postgraduate\nScholarship Coverage Full",
+            )
+        )
+        db.add_all(
+            [
+                Scholarship(
+                    id="sch-mixed-keyed",
+                    source_id="src-bank-negara-malaysia",
+                    title="BNM Mixed Programme A",
+                    provider="Bank Negara Malaysia",
+                    programme_key="bnm-mixed-a",
+                    official_portal_url=mixed_url,
+                    status="open",
+                    freshness="fresh",
+                    is_demo=False,
+                ),
+                Scholarship(
+                    id="sch-mixed-unkeyed",
+                    source_id="src-bank-negara-malaysia",
+                    title="BNM Mixed Programme B",
+                    provider="Bank Negara Malaysia",
+                    programme_key=None,
+                    official_portal_url=mixed_url,
+                    status="open",
+                    freshness="fresh",
+                    is_demo=False,
+                ),
+            ]
+        )
+
+        # Two approved versions linked to the SAME hub retrieval must skip unscoped snapshot
+        # inference while preserving their own approved coverage fields.
+        hub_ret = Retrieval(
+            id="ret-shared-linked-hub",
+            source_id="src-bank-negara-malaysia",
+            url="https://www.bnm.gov.my/careers/linked-hub",
+            status=RetrievalStatus.SUCCESS.value,
+            http_status_code=200,
+            cleaned_snapshot="Study Level: Postgraduate\nScholarship Coverage Full",
+        )
+        sch_hub_a = Scholarship(
+            id="sch-linked-hub-a",
+            source_id="src-bank-negara-malaysia",
+            title="Linked Hub Programme A",
+            provider="Bank Negara Malaysia",
+            programme_key="linked-hub-a",
+            official_portal_url="https://www.bnm.gov.my/careers/linked-hub",
+            status="open",
+            freshness="fresh",
+            is_demo=False,
+        )
+        sch_hub_b = Scholarship(
+            id="sch-linked-hub-b",
+            source_id="src-bank-negara-malaysia",
+            title="Linked Hub Programme B",
+            provider="Bank Negara Malaysia",
+            programme_key="linked-hub-b",
+            official_portal_url="https://www.bnm.gov.my/careers/linked-hub",
+            status="open",
+            freshness="fresh",
+            is_demo=False,
+        )
+        ver_hub_a = ScholarshipVersion(
+            id="ver-linked-hub-a",
+            scholarship_id=sch_hub_a.id,
+            retrieval_id=hub_ret.id,
+            application_cycle="2026",
+            version_number=1,
+            title=sch_hub_a.title,
+            coverage_details={"summary": "Approved A terms"},
+            status=VersionStatus.APPROVED.value,
+        )
+        ver_hub_b = ScholarshipVersion(
+            id="ver-linked-hub-b",
+            scholarship_id=sch_hub_b.id,
+            retrieval_id=hub_ret.id,
+            application_cycle="2026",
+            version_number=1,
+            title=sch_hub_b.title,
+            status=VersionStatus.APPROVED.value,
+        )
+        db.add_all([hub_ret, sch_hub_a, sch_hub_b, ver_hub_a, ver_hub_b])
+        await db.commit()
+
+    res = await async_client.get("/api/v1/scholarships")
+    assert res.status_code == 200
+    by_id = {item["id"]: item for item in res.json()}
+
+    assert by_id["sch-mixed-keyed"]["study_levels"] == []
+    assert by_id["sch-mixed-keyed"]["coverage_details"] is None
+    assert by_id["sch-mixed-unkeyed"]["study_levels"] == []
+    assert by_id["sch-mixed-unkeyed"]["coverage_details"] is None
+
+    assert by_id["sch-linked-hub-a"]["study_levels"] == []
+    assert by_id["sch-linked-hub-a"]["coverage_details"] == {"summary": "Approved A terms"}
+    assert by_id["sch-linked-hub-b"]["study_levels"] == []
+    assert by_id["sch-linked-hub-b"]["coverage_details"] is None
