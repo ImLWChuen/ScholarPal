@@ -30,6 +30,7 @@ import {
   submitAdminReviewDecision,
 } from "../api/adminReviews";
 import { ApiError } from "../api/client";
+import { AdminSupportReportsSection } from "../components/AdminSupportReportsSection";
 import { JevVerdictBadge, VersionStatusBadge } from "../components/StatusBadges";
 import { Badge, Button, Card } from "../components/ui";
 import { eligibilityKeys } from "../features/profile/hooks";
@@ -1157,6 +1158,8 @@ export const AdminPage: React.FC = () => {
           />
         )}
       </Card>
+
+      <AdminSupportReportsSection />
     </div>
   );
 };

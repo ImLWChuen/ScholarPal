@@ -7,6 +7,7 @@ import {
   Edit3,
   FileUp,
   GraduationCap,
+  KeyRound,
   Plus,
   RotateCcw,
   Save,
@@ -16,6 +17,7 @@ import {
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { parseProfileApiError, ParsedApiError } from "../api/profiles";
+import { ChangePasswordModal } from "../components/ChangePasswordModal";
 import { getUserInitials } from "../components/Navbar";
 import { ProposalCard } from "../components/ProposalCard";
 import { Button, ModalPortal } from "../components/ui";
@@ -504,6 +506,7 @@ export const ProfilePage: React.FC = () => {
   const [pendingExtrasForProposal, setPendingExtrasForProposal] =
     useState<SupplementaryProfileData | null>(null);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [changePasswordOpen, setChangePasswordOpen] = useState(false);
 
   const [extras, setExtras] = useState<SupplementaryProfileData>(() =>
     loadSupplementaryProfile(user?.id)
@@ -2647,6 +2650,14 @@ export const ProfilePage: React.FC = () => {
             </p>
           </div>
           <div style={{ display: "flex", gap: "0.55rem", flexWrap: "wrap" }}>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setChangePasswordOpen(true)}
+            >
+              <KeyRound size={14} style={{ marginRight: 5 }} /> Change Password
+            </Button>
             <Link to="/profile/changes" className="btn btn-outline btn-sm">
               Advanced Profile-Change Editor
             </Link>
@@ -2730,6 +2741,12 @@ export const ProfilePage: React.FC = () => {
         </div>
         </ModalPortal>
       )}
+
+      <ChangePasswordModal
+        open={changePasswordOpen}
+        onClose={() => setChangePasswordOpen(false)}
+        onSuccess={(msg) => setStatusMsg(msg)}
+      />
     </form>
   );
 };
