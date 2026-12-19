@@ -21,6 +21,7 @@ import { parseProfileApiError } from "../api/profiles";
 import { ProposalCard } from "../components/ProposalCard";
 import { ReadinessBar } from "../components/ReadinessBar";
 import {
+  CoverageTierBadge,
   FreshnessBadge,
   OverallEligibilityBadge,
   RequirementOutcomeBadge,
@@ -1310,6 +1311,12 @@ export const ScholarshipDetailPage: React.FC = () => {
               subtitle="Sponsorship package terms from published source record"
             >
               <div className="spec-item">
+                <span className="spec-label">Coverage Type:</span>
+                <span className="spec-val">
+                  <CoverageTierBadge tier={coverage.coverageTier} fallback="Not specified" />
+                </span>
+              </div>
+              <div className="spec-item">
                 <span className="spec-label">Tuition Fees:</span>
                 <span className="spec-val">
                   {coverage.tuitionIsFull === true ? (
@@ -1327,14 +1334,36 @@ export const ScholarshipDetailPage: React.FC = () => {
                   {coverage.monthlyAllowanceLabel ?? "Not specified"}
                 </span>
               </div>
-              <div className="spec-item">
-                <span className="spec-label">Coverage Summary:</span>
-                <span className="spec-val">{coverage.coverageSummary ?? "Not specified"}</span>
-              </div>
+              {(!coverage.sourceExcerpt ||
+                (coverage.coverageSummary &&
+                  coverage.coverageSummary !== coverage.sourceExcerpt)) && (
+                <div className="spec-item">
+                  <span className="spec-label">Coverage Summary:</span>
+                  <span className="spec-val">{coverage.coverageSummary ?? "Not specified"}</span>
+                </div>
+              )}
               {coverage.otherBenefits.length > 0 && (
                 <div className="spec-item">
                   <span className="spec-label">Additional Benefits:</span>
                   <span className="spec-val">{coverage.otherBenefits.join(", ")}</span>
+                </div>
+              )}
+              {coverage.sourceExcerpt && (
+                <div className="spec-item">
+                  <span className="spec-label">Source Quote (Official Portal):</span>
+                  <span className="spec-val">
+                    <blockquote
+                      style={{
+                        margin: 0,
+                        padding: "0.45rem 0.7rem",
+                        borderLeft: "3px solid var(--sp-outline)",
+                        background: "var(--sp-shell-bg)",
+                        fontSize: "0.875rem",
+                      }}
+                    >
+                      &ldquo;{coverage.sourceExcerpt}&rdquo;
+                    </blockquote>
+                  </span>
                 </div>
               )}
               {scholarship.description && (

@@ -8,7 +8,12 @@ import {
   VersionStatus,
 } from "../types";
 import { Badge } from "./ui";
-import { CheckCircle2, AlertCircle, HelpCircle, XCircle, Clock } from "lucide-react";
+import { CheckCircle2, AlertCircle, HelpCircle, XCircle } from "lucide-react";
+import {
+  type CoverageTier,
+  getCoverageTierBadgeVariant,
+  getCoverageTierLabel,
+} from "../utils/scholarshipCoverage";
 
 export const FreshnessBadge: React.FC<{ status: FreshnessStatus }> = ({ status }) => {
   if (status === FreshnessStatus.FRESH) {
@@ -119,6 +124,14 @@ export const JevVerdictBadge: React.FC<{ verdict: EvidenceLabel }> = ({ verdict 
     default:
       return <Badge variant="neutral">{verdict}</Badge>;
   }
+};
+
+export const CoverageTierBadge: React.FC<{
+  tier: CoverageTier | null;
+  fallback?: React.ReactNode;
+}> = ({ tier, fallback = null }) => {
+  if (!tier) return <>{fallback}</>;
+  return <Badge variant={getCoverageTierBadgeVariant(tier)}>{getCoverageTierLabel(tier)}</Badge>;
 };
 
 export const VersionStatusBadge: React.FC<{ status: VersionStatus | string }> = ({

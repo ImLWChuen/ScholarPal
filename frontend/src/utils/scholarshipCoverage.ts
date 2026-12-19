@@ -1,6 +1,68 @@
+import { StudyLevel } from "../types";
 import type { ScholarshipRead } from "../types/api";
 
+export const CANONICAL_STUDY_LEVELS: readonly StudyLevel[] = [
+  StudyLevel.SECONDARY,
+  StudyLevel.PRE_UNIVERSITY,
+  StudyLevel.UNDERGRADUATE,
+  StudyLevel.POSTGRADUATE,
+];
+
+const STUDY_LEVEL_ALIAS_MAP: Record<string, StudyLevel> = {
+  secondary: StudyLevel.SECONDARY,
+  spm: StudyLevel.SECONDARY,
+  "o-level": StudyLevel.SECONDARY,
+  "o-levels": StudyLevel.SECONDARY,
+  "pre-university": StudyLevel.PRE_UNIVERSITY,
+  "pre-u": StudyLevel.PRE_UNIVERSITY,
+  foundation: StudyLevel.PRE_UNIVERSITY,
+  "a-level": StudyLevel.PRE_UNIVERSITY,
+  "a-levels": StudyLevel.PRE_UNIVERSITY,
+  stpm: StudyLevel.PRE_UNIVERSITY,
+  matriculation: StudyLevel.PRE_UNIVERSITY,
+  matrikulasi: StudyLevel.PRE_UNIVERSITY,
+  asasi: StudyLevel.PRE_UNIVERSITY,
+  diploma: StudyLevel.PRE_UNIVERSITY,
+  undergraduate: StudyLevel.UNDERGRADUATE,
+  undergrad: StudyLevel.UNDERGRADUATE,
+  degree: StudyLevel.UNDERGRADUATE,
+  bachelor: StudyLevel.UNDERGRADUATE,
+  bachelors: StudyLevel.UNDERGRADUATE,
+  "bachelor's": StudyLevel.UNDERGRADUATE,
+  postgraduate: StudyLevel.POSTGRADUATE,
+  postgrad: StudyLevel.POSTGRADUATE,
+  master: StudyLevel.POSTGRADUATE,
+  masters: StudyLevel.POSTGRADUATE,
+  "master's": StudyLevel.POSTGRADUATE,
+  phd: StudyLevel.POSTGRADUATE,
+  doctorate: StudyLevel.POSTGRADUATE,
+};
+
+export type CoverageTier = "full" | "partial" | "convertible_loan" | "bursary";
+
+const COVERAGE_TIER_LABELS: Record<CoverageTier, string> = {
+  full: "Full Coverage",
+  partial: "Partial Coverage",
+  convertible_loan: "Convertible Loan (PBU)",
+  bursary: "Bursary (Dermasiswa)",
+};
+
+export function getCoverageTierLabel(tier: CoverageTier): string {
+  return COVERAGE_TIER_LABELS[tier];
+}
+
+export function getCoverageTierBadgeVariant(
+  tier: CoverageTier
+): "success" | "warning" | "info" {
+  if (tier === "full") return "success";
+  if (tier === "partial") return "warning";
+  return "info";
+}
+
 export interface ParsedScholarshipCoverage {
+  coverageTier: CoverageTier | null;
+  coverageTierLabel: string | null;
+  sourceExcerpt: string | null;
   tuitionLabel: string | null;
   tuitionIsFull: boolean | null;
   monthlyAllowanceAmount: number | null;
@@ -25,6 +87,58 @@ const BOOLEAN_BENEFIT_LABELS: Record<string, string> = {
 const NEGATIVE_OR_PARTIAL_TUITION_RE =
   /\b(?:not|no|non|partial|partially|excl\w*|without|unfunded|none|except)\b/i;
 const POSITIVE_FULL_TUITION_RE = /(?:\bfull(?:y)?\b|(?<!\d)100%)/i;
+const PARTIAL_TIER_RE =
+  /\b(?:partial\s+(?:scholarship|funding|sponsorship|tuition|coverage)|partially\s+(?:funded|covered)|not\s+fully\s+(?:covered|funded)|not\s+full\s+tuition|not\s+100%\s+covered|separa\s+biasiswa)\b/i;
+const CONVERTIBLE_LOAN_TIER_RE =
+  /\b(?:pinjaman\s+boleh\s+ubah|convertible\s+(?:education\s+)?loan|pbu)\b/i;
+const BURSARY_TIER_RE = /\bdermasiswa\b/i;
+const FULL_TIER_RE =
+  /\b(?:full\s+(?:scholarship|sponsorship|tuition|funding|coverage)|fully\s+(?:funded|covered)|(?<!\d)100%\s+(?:tuition|fully\s+covered)|biasiswa\s+penuh)\b/i;
+
+function normalizeCoverageTier(value: unknown): CoverageTier | null {
+  if (typeof value !== "string") return null;
+  const normalized = value.trim().toLowerCase();
+  if (
+    normalized === "full" ||
+    normalized === "partial" ||
+    normalized === "convertible_loan" ||
+    normalized === "bursary"
+  ) {
+    return normalized;
+  }
+  return null;
+}
+
+function deriveCoverageTier(
+  rawType: unknown,
+  tuitionLabel: string | null,
+  tuitionIsFull: boolean | null,
+  summaryText: string | null,
+  sourceExcerpt: string | null
+): CoverageTier | null {
+  const explicit = normalizeCoverageTier(rawType);
+  if (explicit) return explicit;
+
+  const combinedText = [tuitionLabel, summaryText, sourceExcerpt]
+    .filter((t): t is string => Boolean(t))
+    .join(" ");
+
+  if (combinedText) {
+    if (
+      PARTIAL_TIER_RE.test(combinedText) ||
+      (tuitionIsFull === false &&
+        tuitionLabel !== null &&
+        /\b(?:partial|partially|not\s+fully|not\s+100%)\b/i.test(tuitionLabel))
+    ) {
+      return "partial";
+    }
+    if (CONVERTIBLE_LOAN_TIER_RE.test(combinedText)) return "convertible_loan";
+    if (BURSARY_TIER_RE.test(combinedText)) return "bursary";
+    if (tuitionIsFull === true || FULL_TIER_RE.test(combinedText)) return "full";
+  }
+
+  return tuitionIsFull === true ? "full" : null;
+}
 
 function cleanText(value: unknown): string | null {
   if (typeof value !== "string") return null;
@@ -120,19 +234,35 @@ export function parseScholarshipCoverage(
     }
   }
 
-  // Coverage summary: explicit summary or synthesized from verified fields
-  let coverageSummary = cleanText(raw.summary);
+  const sourceExcerpt = cleanText(raw.source_excerpt);
+  const explicitSummary = cleanText(raw.summary);
+
+  // Coverage tier (explicit backend classification first, else conservative derivation from verbatim text)
+  const coverageTier = deriveCoverageTier(
+    raw.coverage_type,
+    tuitionLabel,
+    tuitionIsFull,
+    explicitSummary,
+    sourceExcerpt
+  );
+  const coverageTierLabel = coverageTier ? COVERAGE_TIER_LABELS[coverageTier] : null;
+
+  // Coverage summary: explicit summary, synthesized from verified literal fields, or verbatim excerpt
+  let coverageSummary = explicitSummary;
   if (!coverageSummary) {
     const parts: string[] = [];
     if (tuitionLabel) parts.push(`Tuition: ${tuitionLabel}`);
     if (monthlyAllowanceLabel) parts.push(`Allowance: ${monthlyAllowanceLabel}`);
     if (otherBenefits.length > 0) parts.push(otherBenefits.join(", "));
-    coverageSummary = parts.length > 0 ? parts.join(" · ") : null;
+    coverageSummary = parts.length > 0 ? parts.join(" · ") : sourceExcerpt;
   }
 
   const notes = cleanText(raw.notes);
 
   return {
+    coverageTier,
+    coverageTierLabel,
+    sourceExcerpt,
     tuitionLabel,
     tuitionIsFull,
     monthlyAllowanceAmount: numericAllowance,
@@ -157,9 +287,23 @@ export function formatScholarshipDate(iso: string | null | undefined, fallback =
   });
 }
 
+export function getNormalizedStudyLevels(scholarship: ScholarshipRead): StudyLevel[] {
+  const found = new Set<StudyLevel>();
+  for (const raw of scholarship.study_levels ?? []) {
+    if (typeof raw !== "string") continue;
+    const mapped = STUDY_LEVEL_ALIAS_MAP[raw.trim().toLowerCase()];
+    if (mapped) {
+      found.add(mapped);
+    }
+  }
+  return CANONICAL_STUDY_LEVELS.filter((level) => found.has(level));
+}
+
 export function formatStudyLevels(scholarship: ScholarshipRead): string {
-  const levels = scholarship.study_levels ?? [];
-  return levels.length > 0 ? levels.join(", ") : "Not specified";
+  const levels = getNormalizedStudyLevels(scholarship);
+  if (levels.length > 0) return levels.join(", ");
+  const rawLevels = (scholarship.study_levels ?? []).filter(Boolean);
+  return rawLevels.length > 0 ? rawLevels.join(", ") : "Not specified";
 }
 
 export function formatFieldsOfStudy(scholarship: ScholarshipRead): string {

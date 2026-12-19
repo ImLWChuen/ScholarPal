@@ -15,6 +15,8 @@ const sampleScholarship = {
   application_cycle: "2026",
   description: "Crawled global scholarship overview.",
   coverage_details: {
+    coverage_type: "full",
+    source_excerpt: "Scholarship Coverage: Full",
     tuition: "Full tuition",
     monthly_allowance: 2500,
     bond_years: 5,
@@ -188,10 +190,12 @@ describe("Scholarship detail backend integration", () => {
 
     await user.click(await screen.findByRole("button", { name: /Overview & Financial Terms/ }));
 
-    expect(await screen.findByText("Full tuition")).toBeTruthy();
+    expect(await screen.findByText("Full Coverage")).toBeTruthy();
+    expect(screen.getByText("Full tuition")).toBeTruthy();
     expect(screen.getByText("RM 2,500 / month")).toBeTruthy();
     expect(screen.getByText("5 years obligation")).toBeTruthy();
     expect(screen.getByText("Serve 5 years with a Khazanah-linked organisation.")).toBeTruthy();
+    expect(screen.getByText(/Scholarship Coverage: Full/)).toBeTruthy();
   });
 
   it("transitions cleanly from cold loading to loaded scholarship without hook-order errors", async () => {
@@ -296,5 +300,50 @@ describe("Scholarship detail backend integration", () => {
     expect(parseScholarshipCoverage({ tuition: "Not 100% covered" }).tuitionIsFull).toBe(false);
     expect(parseScholarshipCoverage({ tuition: "Partial tuition" }).tuitionIsFull).toBe(false);
     expect(parseScholarshipCoverage({ tuition: "Up to RM 10,000" }).tuitionIsFull).toBeNull();
+  });
+
+  it("parses verbatim coverage tiers and preserves null when source has no coverage text", () => {
+    const full = parseScholarshipCoverage({
+      coverage_type: "full",
+      source_excerpt: "Scholarship Coverage: Full",
+    });
+    expect(full.coverageTier).toBe("full");
+    expect(full.coverageTierLabel).toBe("Full Coverage");
+    expect(full.sourceExcerpt).toBe("Scholarship Coverage: Full");
+
+    const pbu = parseScholarshipCoverage({
+      coverage_type: "convertible_loan",
+      source_excerpt: "Bentuk penajaan: Pinjaman Boleh Ubah (PBU) Berasaskan Merit Akademik",
+    });
+    expect(pbu.coverageTier).toBe("convertible_loan");
+    expect(pbu.coverageTierLabel).toBe("Convertible Loan (PBU)");
+    expect(pbu.coverageSummary).toBe(
+      "Bentuk penajaan: Pinjaman Boleh Ubah (PBU) Berasaskan Merit Akademik",
+    );
+
+    const bursary = parseScholarshipCoverage({
+      coverage_type: "bursary",
+      source_excerpt: "Bentuk penajaan: Dermasiswa",
+    });
+    expect(bursary.coverageTier).toBe("bursary");
+    expect(bursary.coverageTierLabel).toBe("Bursary (Dermasiswa)");
+
+    const partial = parseScholarshipCoverage({
+      tuition: "Not fully covered",
+    });
+    expect(partial.coverageTier).toBe("partial");
+    expect(partial.coverageTierLabel).toBe("Partial Coverage");
+
+    const standalonePartial = parseScholarshipCoverage({
+      tuition: "Partial",
+    });
+    expect(standalonePartial.coverageTier).toBe("partial");
+    expect(standalonePartial.coverageTierLabel).toBe("Partial Coverage");
+
+    const empty = parseScholarshipCoverage(null);
+    expect(empty.coverageTier).toBeNull();
+    expect(empty.coverageTierLabel).toBeNull();
+    expect(empty.sourceExcerpt).toBeNull();
+    expect(empty.coverageSummary).toBeNull();
   });
 });

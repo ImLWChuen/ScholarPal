@@ -23,6 +23,7 @@ import {
 } from "../api/comparisons";
 import { parseProfileApiError } from "../api/profiles";
 import { ReadinessBar } from "../components/ReadinessBar";
+import { CoverageTierBadge } from "../components/StatusBadges";
 import { Badge, Button, Card, Input } from "../components/ui";
 import { useApplications } from "../features/applications/hooks";
 import { useAuth } from "../features/auth/AuthContext";
@@ -43,6 +44,7 @@ import type {
   ComparisonItemRef,
   ComparisonMatrixOption,
 } from "../types/api";
+import { type CoverageTier, parseScholarshipCoverage } from "../utils/scholarshipCoverage";
 
 const CURRENCY_OPTIONS = ["MYR", "USD", "GBP", "AUD", "SGD", "EUR"];
 
@@ -194,6 +196,41 @@ export const ComparisonPage: React.FC = () => {
     }
     return map;
   }, [applications]);
+
+  const scholarshipById = useMemo(() => {
+    const map = new Map<string, (typeof allScholarships)[number]>();
+    for (const sch of allScholarships) {
+      map.set(sch.id, sch);
+    }
+    return map;
+  }, [allScholarships]);
+
+  const offerById = useMemo(() => {
+    const map = new Map<string, AwardOfferRead>();
+    for (const offer of offers) {
+      map.set(offer.id, offer);
+    }
+    return map;
+  }, [offers]);
+
+  const resolveCoverageTier = (opt: ComparisonMatrixOption): CoverageTier | null => {
+    if (opt.item_type === "award_offer") {
+      const matchedOffer = opt.offer_id ? offerById.get(opt.offer_id) : undefined;
+      const fromOffer = parseScholarshipCoverage(matchedOffer?.coverage_terms ?? null).coverageTier;
+      if (fromOffer) return fromOffer;
+      if (opt.tuition_coverage) {
+        return parseScholarshipCoverage({ tuition: opt.tuition_coverage }).coverageTier;
+      }
+      return null;
+    }
+    const matchedSch = scholarshipById.get(opt.scholarship_id);
+    const fromSch = parseScholarshipCoverage(matchedSch?.coverage_details ?? null).coverageTier;
+    if (fromSch) return fromSch;
+    if (opt.tuition_coverage) {
+      return parseScholarshipCoverage({ tuition: opt.tuition_coverage }).coverageTier;
+    }
+    return null;
+  };
 
   const offerAppIds = useMemo(() => new Set(offers.map((o) => o.application_id)), [offers]);
 
@@ -788,6 +825,21 @@ export const ComparisonPage: React.FC = () => {
                 </td>
                 {options.map((opt) => (
                   <td key={`${opt.item_type}:${opt.item_id}`}>{renderEligibilityPill(opt)}</td>
+                ))}
+              </tr>
+
+              <tr>
+                <td className="feature-label">
+                  <strong>Coverage Type</strong>
+                  <span className="feature-sub">Sponsorship classification from official portal</span>
+                </td>
+                {options.map((opt) => (
+                  <td key={`${opt.item_type}:${opt.item_id}`}>
+                    <CoverageTierBadge
+                      tier={resolveCoverageTier(opt)}
+                      fallback={<span className="text-muted">Not specified</span>}
+                    />
+                  </td>
                 ))}
               </tr>
 

@@ -1318,6 +1318,24 @@
               "default": 100,
               "title": "Limit"
             }
+          },
+          {
+            "name": "study_level",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional study level filter (Secondary, Pre-University, Undergraduate, Postgraduate).",
+              "title": "Study Level"
+            },
+            "description": "Optional study level filter (Secondary, Pre-University, Undergraduate, Postgraduate)."
           }
         ],
         "responses": {
