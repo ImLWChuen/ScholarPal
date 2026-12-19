@@ -29,6 +29,7 @@ import {
 } from "../features/notifications/hooks";
 import { useMyProfile, usePublishedScholarships } from "../features/profile/hooks";
 import {
+  hasUnsyncedSupplementaryProfile,
   loadSupplementaryProfile,
   normalizeSupplementaryProfile,
   saveSupplementaryProfile,
@@ -319,19 +320,25 @@ export const Navbar: React.FC = () => {
   const initials = getUserInitials(effectiveName, drawerExtras.emailOverride.trim() || user?.email);
 
   useEffect(() => {
-    const rawServer = myProfile?.supplementary_data;
+    if (!myProfile || !user?.id || myProfile.user_id !== user.id) {
+      return;
+    }
+    if (hasUnsyncedSupplementaryProfile(user.id)) {
+      return;
+    }
+    const rawServer = myProfile.supplementary_data;
     if (
       rawServer &&
       typeof rawServer === "object" &&
       Object.keys(rawServer as Record<string, unknown>).length > 0
     ) {
       const normalized = normalizeSupplementaryProfile(rawServer);
-      const current = loadSupplementaryProfile(user?.id);
+      const current = loadSupplementaryProfile(user.id);
       if (JSON.stringify(normalized) !== JSON.stringify(current)) {
-        saveSupplementaryProfile(user?.id, normalized);
+        saveSupplementaryProfile(user.id, normalized);
       }
     }
-  }, [myProfile?.supplementary_data, user?.id]);
+  }, [myProfile, user?.id]);
 
   useEffect(() => {
     const sync = () => setDrawerExtras(loadSupplementaryProfile(user?.id));

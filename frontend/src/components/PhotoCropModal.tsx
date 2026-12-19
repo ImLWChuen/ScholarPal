@@ -33,7 +33,15 @@ export const PhotoCropModal: React.FC<PhotoCropModalProps> = ({ src, onCancel, o
   // Active pointers for single-finger drag + two-finger pinch zoom
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinchStartRef = useRef<{ dist: number; zoom: number } | null>(null);
+  const tapCandidateRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    moved: boolean;
+  } | null>(null);
   const lastTapRef = useRef<number>(0);
+  const prevStageSizeRef = useRef<number>(260);
+  const backdropPointerDownRef = useRef<boolean>(false);
 
   // Track responsive stage width so math stays pixel-accurate on mobile & desktop
   useEffect(() => {
@@ -93,6 +101,17 @@ export const PhotoCropModal: React.FC<PhotoCropModalProps> = ({ src, onCancel, o
     [getBounds]
   );
 
+  // Rescale and reclamp pan whenever viewport stageSize changes (e.g. mobile rotation/resize)
+  useEffect(() => {
+    const prevSize = prevStageSizeRef.current;
+    const prevDiameter = Math.max(prevSize - MASK_INSET_PX * 2, 1);
+    const nextDiameter = Math.max(stageSize - MASK_INSET_PX * 2, 1);
+    const scaleRatio = nextDiameter / prevDiameter;
+    prevStageSizeRef.current = stageSize;
+
+    setPan((prevPan) => clampPan(prevPan.x * scaleRatio, prevPan.y * scaleRatio, zoom));
+  }, [stageSize, naturalSize, zoom, clampPan]);
+
   const applyZoom = useCallback(
     (nextZoomRaw: number) => {
       const nextZoom = clamp(Number(nextZoomRaw.toFixed(3)), MIN_ZOOM, MAX_ZOOM);
@@ -124,18 +143,18 @@ export const PhotoCropModal: React.FC<PhotoCropModalProps> = ({ src, onCancel, o
     setIsInteracting(true);
 
     if (pointersRef.current.size === 2) {
+      tapCandidateRef.current = null;
+      lastTapRef.current = 0;
       const [p1, p2] = Array.from(pointersRef.current.values());
       const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
       pinchStartRef.current = { dist: Math.max(dist, 1), zoom };
     } else if (pointersRef.current.size === 1) {
-      // Double-tap / double-click quick zoom toggle
-      const now = Date.now();
-      if (now - lastTapRef.current < 280) {
-        applyZoom(zoom > 1.4 ? 1.05 : 1.8);
-        lastTapRef.current = 0;
-      } else {
-        lastTapRef.current = now;
-      }
+      tapCandidateRef.current = {
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        moved: false,
+      };
     }
   };
 
@@ -147,6 +166,7 @@ export const PhotoCropModal: React.FC<PhotoCropModalProps> = ({ src, onCancel, o
     pointersRef.current.set(e.pointerId, curr);
 
     if (pointersRef.current.size === 2 && pinchStartRef.current) {
+      tapCandidateRef.current = null;
       const [p1, p2] = Array.from(pointersRef.current.values());
       const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
       const nextZoom = pinchStartRef.current.zoom * (dist / pinchStartRef.current.dist);
@@ -155,19 +175,91 @@ export const PhotoCropModal: React.FC<PhotoCropModalProps> = ({ src, onCancel, o
     }
 
     if (pointersRef.current.size === 1) {
+      const cand = tapCandidateRef.current;
+      if (cand && cand.pointerId === e.pointerId && !cand.moved) {
+        if (Math.hypot(curr.x - cand.startX, curr.y - cand.startY) > 8) {
+          cand.moved = true;
+          lastTapRef.current = 0;
+        }
+      }
       const dx = curr.x - prev.x;
       const dy = curr.y - prev.y;
       setPan((p) => clampPan(p.x + dx, p.y + dy, zoom));
     }
   };
 
-  const handlePointerUpOrCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const cand = tapCandidateRef.current;
+    if (cand && cand.pointerId === e.pointerId) {
+      if (!cand.moved && pointersRef.current.size === 1) {
+        const now = Date.now();
+        if (now - lastTapRef.current < 280) {
+          applyZoom(zoom > 1.4 ? 1.05 : 1.8);
+          lastTapRef.current = 0;
+        } else {
+          lastTapRef.current = now;
+        }
+      }
+      tapCandidateRef.current = null;
+    }
     pointersRef.current.delete(e.pointerId);
     if (pointersRef.current.size < 2) {
       pinchStartRef.current = null;
     }
     if (pointersRef.current.size === 0) {
       setIsInteracting(false);
+    }
+  };
+
+  const handlePointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (tapCandidateRef.current?.pointerId === e.pointerId) {
+      tapCandidateRef.current = null;
+    }
+    lastTapRef.current = 0;
+    pointersRef.current.delete(e.pointerId);
+    if (pointersRef.current.size < 2) {
+      pinchStartRef.current = null;
+    }
+    if (pointersRef.current.size === 0) {
+      setIsInteracting(false);
+    }
+  };
+
+  const handleStageKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const step = e.shiftKey ? 28 : 10;
+    switch (e.key) {
+      case "ArrowLeft":
+        e.preventDefault();
+        setPan((p) => clampPan(p.x - step, p.y, zoom));
+        break;
+      case "ArrowRight":
+        e.preventDefault();
+        setPan((p) => clampPan(p.x + step, p.y, zoom));
+        break;
+      case "ArrowUp":
+        e.preventDefault();
+        setPan((p) => clampPan(p.x, p.y - step, zoom));
+        break;
+      case "ArrowDown":
+        e.preventDefault();
+        setPan((p) => clampPan(p.x, p.y + step, zoom));
+        break;
+      case "+":
+      case "=":
+        e.preventDefault();
+        applyZoom(zoom + ZOOM_STEP);
+        break;
+      case "-":
+      case "_":
+        e.preventDefault();
+        applyZoom(zoom - ZOOM_STEP);
+        break;
+      case "0":
+        e.preventDefault();
+        handleReset();
+        break;
+      default:
+        break;
     }
   };
 
@@ -194,11 +286,12 @@ export const PhotoCropModal: React.FC<PhotoCropModalProps> = ({ src, onCancel, o
         return;
       }
       const { cropDiameter, drawW, drawH } = getBounds(zoom);
+      const safePan = clampPan(pan.x, pan.y, zoom);
       const ratioToOutput = OUTPUT_SIZE / Math.max(cropDiameter, 1);
       const outW = drawW * ratioToOutput;
       const outH = drawH * ratioToOutput;
-      const dx = (OUTPUT_SIZE - outW) / 2 + pan.x * ratioToOutput;
-      const dy = (OUTPUT_SIZE - outH) / 2 + pan.y * ratioToOutput;
+      const dx = (OUTPUT_SIZE - outW) / 2 + safePan.x * ratioToOutput;
+      const dy = (OUTPUT_SIZE - outH) / 2 + safePan.y * ratioToOutput;
 
       ctx.fillStyle = "#f7f5f0";
       ctx.fillRect(0, 0, OUTPUT_SIZE, OUTPUT_SIZE);
@@ -210,6 +303,7 @@ export const PhotoCropModal: React.FC<PhotoCropModalProps> = ({ src, onCancel, o
   };
 
   const { drawW, drawH } = getBounds(zoom);
+  const clampedPan = clampPan(pan.x, pan.y, zoom);
   const zoomPercent = ((zoom - MIN_ZOOM) / (MAX_ZOOM - MIN_ZOOM)) * 100;
 
   return (
@@ -219,8 +313,15 @@ export const PhotoCropModal: React.FC<PhotoCropModalProps> = ({ src, onCancel, o
         role="dialog"
         aria-modal="true"
         aria-label="Crop and resize profile picture"
+        onPointerDown={(e) => {
+          backdropPointerDownRef.current = e.target === e.currentTarget;
+        }}
         onClick={(e) => {
-          if (e.target === e.currentTarget) onCancel();
+          const startedOnBackdrop = backdropPointerDownRef.current;
+          backdropPointerDownRef.current = false;
+          if (startedOnBackdrop && e.target === e.currentTarget) {
+            onCancel();
+          }
         }}
       >
         <div className="lg-crop-modal">
@@ -231,7 +332,7 @@ export const PhotoCropModal: React.FC<PhotoCropModalProps> = ({ src, onCancel, o
               <h2 className="lg-about-card-title" style={{ margin: 0 }}>
                 Adjust Profile Photo
               </h2>
-              <p className="lg-crop-subtitle">Drag to reposition, pinch or slide to zoom</p>
+              <p className="lg-crop-subtitle">Drag or use arrow keys to reposition, pinch or slide to zoom</p>
             </div>
             <button
               type="button"
@@ -243,14 +344,18 @@ export const PhotoCropModal: React.FC<PhotoCropModalProps> = ({ src, onCancel, o
             </button>
           </div>
 
-          {/* Interactive Touch & Pointer Crop Stage */}
+          {/* Interactive Touch, Pointer & Keyboard Crop Stage */}
           <div
             ref={stageRef}
+            tabIndex={0}
+            role="application"
+            aria-label="Photo crop area. Use arrow keys to reposition, plus or minus to zoom, 0 to reset."
             className={`lg-crop-viewport ${isInteracting ? "is-dragging" : ""}`}
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerUpOrCancel}
-            onPointerCancel={handlePointerUpOrCancel}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerCancel}
+            onKeyDown={handleStageKeyDown}
             onWheel={handleWheel}
           >
             <img
@@ -263,7 +368,7 @@ export const PhotoCropModal: React.FC<PhotoCropModalProps> = ({ src, onCancel, o
               style={{
                 width: `${drawW}px`,
                 height: `${drawH}px`,
-                transform: `translate3d(calc(-50% + ${pan.x}px), calc(-50% + ${pan.y}px), 0)`,
+                transform: `translate3d(calc(-50% + ${clampedPan.x}px), calc(-50% + ${clampedPan.y}px), 0)`,
               }}
             />
 

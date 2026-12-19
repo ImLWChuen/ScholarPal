@@ -1800,6 +1800,8 @@ export interface StudentProfileRead {
   cgpa?: number | null;
   /** Supplementary profile details (avatar, contact, disability, qualifications, leadership) */
   supplementary_data?: Record<string, any> | null;
+  /** Deterministic SHA-256 hash of supplementary_data for optimistic concurrency */
+  supplementary_hash?: string | null;
   id: string;
   created_at?: string | null;
   updated_at?: string | null;
@@ -1807,6 +1809,10 @@ export interface StudentProfileRead {
 
 export interface StudentProfileSupplementaryUpdate {
   supplementary_data: Record<string, any>;
+  merge?: boolean;
+  expected_user_id?: string | null;
+  expected_profile_id?: string | null;
+  expected_supplementary_hash?: string | null;
 }
 
 export interface StudentProfileUpdate {

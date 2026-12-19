@@ -57,7 +57,7 @@ class ProfileChangeError(Exception):
 
 def _profile_fingerprint(profile: StudentProfile) -> str:
     payload = {
-        "updated_at": profile.updated_at.isoformat() if profile.updated_at else None,
+        "profile_id": profile.id,
         "values": {field: getattr(profile, field) for field in PROFILE_FIELDS},
     }
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)

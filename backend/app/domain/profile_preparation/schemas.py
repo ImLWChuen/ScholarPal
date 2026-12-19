@@ -7,11 +7,12 @@ Non-negotiable rule 8: Strict data segregation by student_id.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator
 
 from app.domain.academic_results import AcademicResults
 from app.domain.common_validators import (
@@ -126,6 +127,12 @@ class StudentProfileBase(BaseModel):
 _MAX_SUPPLEMENTARY_BYTES = 512 * 1024
 
 
+def compute_supplementary_hash(data: dict[str, Any] | None) -> str:
+    """Deterministic SHA-256 hash of supplementary_data for optimistic concurrency."""
+    canonical = json.dumps(data or {}, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 def _validate_supplementary_data(v: Any, *, allow_none: bool) -> dict[str, Any] | None:
     if v is None:
         if allow_none:
@@ -228,7 +235,23 @@ class StudentProfileSupplementaryUpdate(BaseModel):
 
     supplementary_data: dict[str, Any] = Field(
         default_factory=dict,
-        description=("Supplementary profile details (avatar, contact, disability, qualifications)"),
+        description="Supplementary profile details (avatar, contact, disability, qualifications)",
+    )
+    merge: bool = Field(
+        default=False,
+        description="When true, shallow-merge supplied keys into existing supplementary_data.",
+    )
+    expected_user_id: str | None = Field(
+        default=None,
+        description="Optional owning user_id guard to block cross-account replay.",
+    )
+    expected_profile_id: str | None = Field(
+        default=None,
+        description="Optional profile_id guard to prevent writing into a replaced profile.",
+    )
+    expected_supplementary_hash: str | None = Field(
+        default=None,
+        description="Optional SHA-256 concurrency token of the server supplementary_data.",
     )
 
     @field_validator("supplementary_data", mode="before")
@@ -243,3 +266,8 @@ class StudentProfileRead(StudentProfileBase):
     id: str
     created_at: datetime | None = None
     updated_at: datetime | None = None
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def supplementary_hash(self) -> str:
+        return compute_supplementary_hash(self.supplementary_data)

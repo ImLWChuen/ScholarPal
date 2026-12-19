@@ -2454,6 +2454,11 @@
   cursor: grabbing;
 }
 
+.lg-crop-viewport:focus-visible {
+  outline: 2.5px solid #fdc408;
+  outline-offset: 3px;
+}
+
 .lg-crop-img-canvas {
   position: absolute;
   top: 50%;
@@ -2647,6 +2652,20 @@
 
 .lg-crop-range:focus {
   outline: none;
+}
+
+.lg-crop-range:focus-visible {
+  outline: 2px solid var(--sp-ink);
+  outline-offset: 2px;
+  border-radius: 999px;
+}
+
+.lg-crop-range:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 4px rgba(253, 196, 8, 0.45), 0 2px 8px rgba(12, 11, 8, 0.25);
+}
+
+.lg-crop-range:focus-visible::-moz-range-thumb {
+  box-shadow: 0 0 0 4px rgba(253, 196, 8, 0.45), 0 2px 8px rgba(12, 11, 8, 0.25);
 }
 
 .lg-crop-range::-webkit-slider-runnable-track {
@@ -3959,6 +3978,14 @@
   box-shadow:
     0 0 0 2px rgba(12, 11, 8, 0.18),
     0 8px 18px rgba(253, 196, 8, 0.32);
+}
+
+.sp-sch-icon-btn.is-active:focus-visible {
+  outline: 2px solid var(--sp-ink);
+  outline-offset: 2px;
+  box-shadow:
+    0 0 0 4px rgba(253, 196, 8, 0.55),
+    0 8px 18px rgba(12, 11, 8, 0.18);
 }
 
 .sp-sch-icon-check {

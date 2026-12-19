@@ -43,6 +43,7 @@ import type {
 } from "../types/api";
 import {
   AcademicQualificationItem,
+  clearUnsyncedSupplementaryProfile,
   DEFAULT_SUPPLEMENTARY_PROFILE,
   DISABILITY_SEVERITY_OPTIONS,
   DISABILITY_STATUS_OPTIONS,
@@ -50,13 +51,16 @@ import {
   DisabilityStatus,
   EXAM_TYPE_OPTIONS_BY_LEVEL,
   hasNonDefaultSupplementaryData,
+  hasUnsyncedSupplementaryProfile,
   LeadershipHighlightItem,
   loadSupplementaryProfile,
+  loadUnsyncedSupplementaryProfile,
   normalizeSupplementaryProfile,
   QUALIFICATION_LEVELS,
   QualificationLevel,
   QualificationStatus,
   saveSupplementaryProfile,
+  saveUnsyncedSupplementaryProfile,
   SupplementaryProfileData,
 } from "../utils/profileMedia";
 import type { ResumeFieldKey } from "../utils/resumeParser";
@@ -517,20 +521,36 @@ export const ProfilePage: React.FC = () => {
   const [importOpen, setImportOpen] = useState(false);
 
   const [cropSrc, setCropSrc] = useState<string | null>(null);
+  const [hasUnsyncedExtras, setHasUnsyncedExtras] = useState<boolean>(() =>
+    hasUnsyncedSupplementaryProfile(user?.id)
+  );
 
   const isFirstTimeSetup = profile === null;
   const initials = getUserInitials(effectiveFullName, effectiveEmail);
   const { firstName, lastName } = splitFullName(effectiveFullName);
 
   useEffect(() => {
-    const loaded = loadSupplementaryProfile(user?.id);
+    const unsynced = loadUnsyncedSupplementaryProfile(user?.id);
+    const loaded = unsynced ?? loadSupplementaryProfile(user?.id);
+    setHasUnsyncedExtras(Boolean(unsynced));
     setExtras(loaded);
     setExtrasDraft(loaded);
   }, [user?.id]);
 
   // Hydrate supplementary profile data from PostgreSQL and auto-migrate existing browser data once
   useEffect(() => {
-    if (!profile) return;
+    if (!profile || !user?.id || profile.user_id !== user.id) return;
+
+    const unsynced = loadUnsyncedSupplementaryProfile(user.id);
+    if (unsynced) {
+      setHasUnsyncedExtras(true);
+      setExtras(unsynced);
+      if (!isEditing) {
+        setExtrasDraft(unsynced);
+      }
+      return;
+    }
+
     const rawServer = profile.supplementary_data;
     const hasServerData =
       Boolean(rawServer) &&
@@ -543,25 +563,31 @@ export const ProfilePage: React.FC = () => {
       if (!isEditing) {
         setExtrasDraft(normalized);
       }
-      saveSupplementaryProfile(user?.id, normalized);
+      saveSupplementaryProfile(user.id, normalized);
       return;
     }
 
-    const migrationKey = user?.id ?? "default";
+    const migrationKey = `${user.id}:${profile.id}`;
     if (migratedUserRef.current === migrationKey) return;
     migratedUserRef.current = migrationKey;
 
-    const localData = loadSupplementaryProfile(user?.id);
+    const localData = loadSupplementaryProfile(user.id);
     if (hasNonDefaultSupplementaryData(localData)) {
-      updateSupplementaryMutation.mutate(localData as unknown as Record<string, unknown>);
+      updateSupplementaryMutation.mutate({
+        supplementary_data: localData as unknown as Record<string, unknown>,
+        expected_user_id: user.id,
+        expected_profile_id: profile.id,
+        expected_supplementary_hash: profile.supplementary_hash ?? undefined,
+      });
     }
   }, [profile, user?.id, isEditing]);
 
   useEffect(() => {
     if (!isEditing && profile !== undefined) {
+      if (profile && user?.id && profile.user_id !== user.id) return;
       setDraft(buildDraftFromProfile(profile, effectiveFullName, effectiveEmail));
     }
-  }, [profile, isEditing, effectiveFullName, effectiveEmail]);
+  }, [profile, user?.id, isEditing, effectiveFullName, effectiveEmail]);
 
   const handlePhotoSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -581,20 +607,66 @@ export const ProfilePage: React.FC = () => {
   };
 
   const handleApplyCroppedPhoto = async (croppedUrl: string) => {
-    const updated: SupplementaryProfileData = {
-      ...(isEditing ? extrasDraft : extras),
-      avatarDataUrl: croppedUrl,
-    };
-    setExtras(updated);
-    setExtrasDraft(updated);
-    saveSupplementaryProfile(user?.id, updated);
     setCropSrc(null);
     setApiError(null);
+
+    // During initial profile setup, retain the photo locally until the profile is created via POST
+    if (isFirstTimeSetup || !profile) {
+      const nextLocal: SupplementaryProfileData = {
+        ...extrasDraft,
+        avatarDataUrl: croppedUrl,
+      };
+      setExtrasDraft(nextLocal);
+      setExtras((prev) => ({ ...prev, avatarDataUrl: croppedUrl }));
+      saveSupplementaryProfile(user?.id, { ...extras, avatarDataUrl: croppedUrl });
+      setStatusMsg("Photo ready. Save your profile below to persist it to your account.");
+      return;
+    }
+
+    // For existing profiles, commit ONLY the photo via merge=true so unsaved draft fields are not uploaded
+    const nextSavedExtras: SupplementaryProfileData = {
+      ...extras,
+      avatarDataUrl: croppedUrl,
+    };
+    setExtras(nextSavedExtras);
+    setExtrasDraft((prev) => ({ ...prev, avatarDataUrl: croppedUrl }));
+    saveSupplementaryProfile(user?.id, nextSavedExtras);
+
     try {
-      await updateSupplementaryMutation.mutateAsync(
-        updated as unknown as Record<string, unknown>
-      );
+      await updateSupplementaryMutation.mutateAsync({
+        supplementary_data: { avatarDataUrl: croppedUrl },
+        merge: true,
+        expected_user_id: user?.id,
+        expected_profile_id: profile.id,
+        expected_supplementary_hash: profile.supplementary_hash ?? undefined,
+      });
       setStatusMsg("Profile picture cropped and saved to your account.");
+    } catch (err) {
+      setApiError(parseProfileApiError(err));
+    }
+  };
+
+  const handleRetrySyncSupplementary = async () => {
+    if (!profile || !user?.id) return;
+    const unsynced = loadUnsyncedSupplementaryProfile(user.id);
+    if (!unsynced) {
+      setHasUnsyncedExtras(false);
+      return;
+    }
+    setApiError(null);
+    try {
+      await updateSupplementaryMutation.mutateAsync({
+        supplementary_data: unsynced as unknown as Record<string, unknown>,
+        expected_user_id: user.id,
+        expected_profile_id: profile.id,
+        expected_supplementary_hash: profile.supplementary_hash ?? undefined,
+      });
+      clearUnsyncedSupplementaryProfile(user.id);
+      saveSupplementaryProfile(user.id, unsynced);
+      setHasUnsyncedExtras(false);
+      setExtras(unsynced);
+      setExtrasDraft(unsynced);
+      setStatusMsg("Unsynchronized profile details have now been saved to your account.");
     } catch (err) {
       setApiError(parseProfileApiError(err));
     }
@@ -1036,6 +1108,8 @@ export const ProfilePage: React.FC = () => {
 
       try {
         await createProfileMutation.mutateAsync(payload);
+        clearUnsyncedSupplementaryProfile(user?.id);
+        setHasUnsyncedExtras(false);
         setExtras(nextExtras);
         setExtrasDraft(nextExtras);
         saveSupplementaryProfile(user?.id, nextExtras);
@@ -1062,9 +1136,14 @@ export const ProfilePage: React.FC = () => {
     const overrides = buildOverridesForProposal(parsed, profile);
     if (Object.keys(overrides).length === 0) {
       try {
-        await updateSupplementaryMutation.mutateAsync(
-          nextExtras as unknown as Record<string, unknown>
-        );
+        await updateSupplementaryMutation.mutateAsync({
+          supplementary_data: nextExtras as unknown as Record<string, unknown>,
+          expected_user_id: user?.id,
+          expected_profile_id: profile.id,
+          expected_supplementary_hash: profile.supplementary_hash ?? undefined,
+        });
+        clearUnsyncedSupplementaryProfile(user?.id);
+        setHasUnsyncedExtras(false);
         setExtras(nextExtras);
         setExtrasDraft(nextExtras);
         saveSupplementaryProfile(user?.id, nextExtras);
@@ -1104,17 +1183,24 @@ export const ProfilePage: React.FC = () => {
               : pendingExtrasForProposal.avatarDataUrl,
         };
         try {
-          await updateSupplementaryMutation.mutateAsync(
-            mergedExtras as unknown as Record<string, unknown>
-          );
+          await updateSupplementaryMutation.mutateAsync({
+            supplementary_data: mergedExtras as unknown as Record<string, unknown>,
+            expected_user_id: user?.id,
+            expected_profile_id: profile?.id,
+            expected_supplementary_hash: profile?.supplementary_hash ?? undefined,
+          });
+          clearUnsyncedSupplementaryProfile(user?.id);
+          setHasUnsyncedExtras(false);
           saveSupplementaryProfile(user?.id, mergedExtras);
           setExtras(mergedExtras);
           setExtrasDraft(mergedExtras);
           setPendingExtrasForProposal(null);
         } catch {
-          saveSupplementaryProfile(user?.id, mergedExtras);
+          saveUnsyncedSupplementaryProfile(user?.id, mergedExtras);
+          setHasUnsyncedExtras(true);
           setExtras(mergedExtras);
           setExtrasDraft(mergedExtras);
+          setPendingExtrasForProposal(null);
           supplementaryWarning = true;
         }
       }
@@ -1123,7 +1209,7 @@ export const ProfilePage: React.FC = () => {
       setLastReassessment(res);
       setStatusMsg(
         supplementaryWarning
-          ? "Eligibility profile updates confirmed and saved, but supplementary profile details could not sync to the server."
+          ? "Eligibility profile updates confirmed and saved, but supplementary details are kept locally pending retry."
           : "All profile updates confirmed and saved to your account."
       );
     } catch (err) {
@@ -1279,6 +1365,28 @@ export const ProfilePage: React.FC = () => {
               left blank.
             </span>
           </span>
+        </div>
+      )}
+
+      {hasUnsyncedExtras && profile && (
+        <div className="lg-about-banner is-error" role="status">
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+            <AlertCircle size={17} aria-hidden="true" />
+            <span>
+              Some supplementary profile edits are saved locally and have not synced to the server
+              yet.
+            </span>
+          </span>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={updateSupplementaryMutation.isPending}
+            onClick={() => void handleRetrySyncSupplementary()}
+          >
+            <RotateCcw size={14} style={{ marginRight: 6 }} />
+            {updateSupplementaryMutation.isPending ? "Syncing..." : "Retry Sync"}
+          </Button>
         </div>
       )}
 
@@ -2857,6 +2965,8 @@ export const ProfilePage: React.FC = () => {
                 onClick={async () => {
                   try {
                     await deleteProfileMutation.mutateAsync();
+                    clearUnsyncedSupplementaryProfile(user?.id);
+                    setHasUnsyncedExtras(false);
                     saveSupplementaryProfile(user?.id, DEFAULT_SUPPLEMENTARY_PROFILE);
                     setExtras(DEFAULT_SUPPLEMENTARY_PROFILE);
                     setExtrasDraft(DEFAULT_SUPPLEMENTARY_PROFILE);

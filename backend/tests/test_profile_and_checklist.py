@@ -1155,6 +1155,14 @@ async def test_supplementary_profile_persistence_and_rule6_guard(
         "academicQualifications": [{"id": "q1", "level": "Degree", "institution": "USM"}],
     }
 
+    # Supplementary PUT must NOT silently recreate a nonexistent/deleted profile
+    missing_res = await async_client.put(
+        "/api/v1/profiles/me/supplementary",
+        json={"supplementary_data": initial_supp},
+        headers=headers,
+    )
+    assert missing_res.status_code == 404
+
     create_res = await async_client.post(
         "/api/v1/profiles",
         json={
@@ -1166,17 +1174,89 @@ async def test_supplementary_profile_persistence_and_rule6_guard(
         headers=headers,
     )
     assert create_res.status_code == 201
-    assert create_res.json()["supplementary_data"] == initial_supp
+    created_body = create_res.json()
+    assert created_body["supplementary_data"] == initial_supp
+    profile_id = created_body["id"]
+    initial_hash = created_body["supplementary_hash"]
 
-    # Update supplementary data directly without disturbing eligibility fields
+    # Cross-account guard rejects mismatched expected_user_id
+    acct_err = await async_client.put(
+        "/api/v1/profiles/me/supplementary",
+        json={
+            "supplementary_data": initial_supp,
+            "expected_user_id": seeded_student["user_b_id"],
+        },
+        headers=headers,
+    )
+    assert acct_err.status_code == 409
+    assert acct_err.json()["detail"]["code"] == "account_mismatch"
+
+    # Profile-instance guard rejects mismatched expected_profile_id
+    inst_err = await async_client.put(
+        "/api/v1/profiles/me/supplementary",
+        json={
+            "supplementary_data": initial_supp,
+            "expected_profile_id": "prof_replaced_other",
+        },
+        headers=headers,
+    )
+    assert inst_err.status_code == 409
+    assert inst_err.json()["detail"]["code"] == "profile_instance_mismatch"
+
+    # Photo-only merge updates avatarDataUrl without disturbing existing fields
+    merge_res = await async_client.put(
+        "/api/v1/profiles/me/supplementary",
+        json={
+            "supplementary_data": {"avatarDataUrl": "data:image/jpeg;base64,/9j/4AAQSkZJRg=="},
+            "merge": True,
+            "expected_user_id": seeded_student["user_a_id"],
+            "expected_profile_id": profile_id,
+            "expected_supplementary_hash": initial_hash,
+        },
+        headers=headers,
+    )
+    assert merge_res.status_code == 200
+    merged_body = merge_res.json()
+    assert merged_body["supplementary_data"]["avatarDataUrl"] == (
+        "data:image/jpeg;base64,/9j/4AAQSkZJRg=="
+    )
+    assert merged_body["supplementary_data"]["disabilityNotes"] == "JKM OKU registered"
+    merged_hash = merged_body["supplementary_hash"]
+    assert merged_hash != initial_hash
+
+    # Optimistic concurrency rejects stale hash
+    stale_err = await async_client.put(
+        "/api/v1/profiles/me/supplementary",
+        json={
+            "supplementary_data": initial_supp,
+            "expected_supplementary_hash": initial_hash,
+        },
+        headers=headers,
+    )
+    assert stale_err.status_code == 409
+    assert stale_err.json()["detail"]["code"] == "supplementary_conflict"
+
+    # Supplementary save does NOT invalidate a pending eligibility change proposal
+    prop_res = await async_client.post(
+        "/api/v1/eligibility/profile-changes",
+        json={"overrides": {"cgpa": 3.85}},
+        headers=headers,
+    )
+    assert prop_res.status_code == 201
+    proposal_id = prop_res.json()["proposal_id"]
+
     updated_supp = {
-        **initial_supp,
+        **merged_body["supplementary_data"],
         "residentialAddress": "86, Tingkat Kikik 2, 13600 Perai, Pulau Pinang",
-        "avatarDataUrl": "data:image/jpeg;base64,/9j/4AAQSkZJRg==",
     }
     put_res = await async_client.put(
         "/api/v1/profiles/me/supplementary",
-        json={"supplementary_data": updated_supp},
+        json={
+            "supplementary_data": updated_supp,
+            "expected_user_id": seeded_student["user_a_id"],
+            "expected_profile_id": profile_id,
+            "expected_supplementary_hash": merged_hash,
+        },
         headers=headers,
     )
     assert put_res.status_code == 200
@@ -1185,9 +1265,16 @@ async def test_supplementary_profile_persistence_and_rule6_guard(
     assert body["household_income"] == 10000.0
     assert body["supplementary_data"] == updated_supp
 
+    confirm_res = await async_client.post(
+        f"/api/v1/eligibility/profile-changes/{proposal_id}/confirm",
+        headers=headers,
+    )
+    assert confirm_res.status_code == 200
+
     # Verify reload from DB via GET /profiles/me
     get_res = await async_client.get("/api/v1/profiles/me", headers=headers)
     assert get_res.status_code == 200
+    assert get_res.json()["cgpa"] == 3.85
     assert get_res.json()["supplementary_data"] == updated_supp
 
     # Rule 6 still enforced for direct eligibility mutations on PUT /profiles/me
@@ -1202,7 +1289,7 @@ async def test_supplementary_profile_persistence_and_rule6_guard(
     )
     assert oversized_res.status_code == 422
 
-    # Confirm audit log recorded profile_supplementary_updated
+    # Confirm audit log recorded both supplementary updates atomically
     async with async_db() as session:
         logs = (
             await session.scalars(
@@ -1212,4 +1299,4 @@ async def test_supplementary_profile_persistence_and_rule6_guard(
                 )
             )
         ).all()
-        assert len(logs) == 1
+        assert len(logs) == 2

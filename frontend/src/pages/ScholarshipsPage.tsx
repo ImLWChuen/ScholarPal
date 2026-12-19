@@ -79,8 +79,10 @@ function formatRelativePosted(iso: string | null | undefined): string {
   if (days < 7) return `Posted ${days} days ago`;
   const weeks = Math.floor(days / 7);
   if (weeks < 5) return weeks === 1 ? "Posted 1 week ago" : `Posted ${weeks} weeks ago`;
-  const months = Math.floor(days / 30);
-  if (months < 12) return months === 1 ? "Posted 1 month ago" : `Posted ${months} months ago`;
+  if (days < 365) {
+    const months = Math.max(1, Math.floor(days / 30));
+    return months === 1 ? "Posted 1 month ago" : `Posted ${months} months ago`;
+  }
   const years = Math.floor(days / 365);
   return years === 1 ? "Posted 1 year ago" : `Posted ${years} years ago`;
 }
@@ -155,6 +157,8 @@ export const ScholarshipsPage: React.FC = () => {
   );
   const [freshnessFilter, setFreshnessFilter] = useState<string>("ALL");
   const lastUrlQueryRef = useRef<string | null>(searchParams.get("q"));
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const filterToggleBtnRef = useRef<HTMLButtonElement | null>(null);
   const [eligibilityFilter, setEligibilityFilter] = useState<string>("ALL");
   const [sortMode, setSortMode] = useState<SortMode>("default");
   const [compareNotice, setCompareNotice] = useState<string | null>(null);
@@ -170,6 +174,7 @@ export const ScholarshipsPage: React.FC = () => {
     setFreshnessFilter("ALL");
     setEligibilityFilter("ALL");
     setSortMode("default");
+    filterToggleBtnRef.current?.focus();
   };
 
   useEffect(() => {
@@ -201,11 +206,14 @@ export const ScholarshipsPage: React.FC = () => {
 
   const eligibilityEvalByScholarshipId = useMemo(() => {
     const map = new Map<string, EligibilityEvaluationResult>();
+    if (!isStudent || !savedProfile) {
+      return map;
+    }
     for (const item of publishedEligibility?.items ?? []) {
       map.set(item.scholarship_id, item);
     }
     return map;
-  }, [publishedEligibility]);
+  }, [isStudent, savedProfile, publishedEligibility]);
 
   const eligibilityByScholarshipId = useMemo(() => {
     const map = new Map<string, OverallEligibility>();
@@ -378,6 +386,7 @@ export const ScholarshipsPage: React.FC = () => {
           <div className="sp-dir-search-box">
             <Search size={17} className="sp-dir-search-icon" aria-hidden="true" />
             <input
+              ref={searchInputRef}
               type="text"
               className="sp-dir-search-input"
               placeholder="Search by scholarship title, sponsor, or field of study…"
@@ -389,7 +398,10 @@ export const ScholarshipsPage: React.FC = () => {
               <button
                 type="button"
                 className="sp-dir-search-clear"
-                onClick={() => setSearchQuery("")}
+                onClick={() => {
+                  setSearchQuery("");
+                  searchInputRef.current?.focus();
+                }}
                 aria-label="Clear search"
               >
                 <X size={14} aria-hidden="true" />
@@ -399,6 +411,7 @@ export const ScholarshipsPage: React.FC = () => {
 
           <div className="sp-dir-toolbar-right">
             <button
+              ref={filterToggleBtnRef}
               type="button"
               className={`sp-filter-toggle-btn ${filtersOpen ? "is-open" : ""} ${activeFilterCount > 0 ? "has-active" : ""}`}
               aria-expanded={filtersOpen}
@@ -425,7 +438,10 @@ export const ScholarshipsPage: React.FC = () => {
               <button
                 type="button"
                 className="sp-active-tag"
-                onClick={() => handleStudyLevelChange("ALL")}
+                onClick={() => {
+                  handleStudyLevelChange("ALL");
+                  filterToggleBtnRef.current?.focus();
+                }}
               >
                 <span>Level: {studyLevelFilter}</span>
                 <X size={12} aria-hidden="true" />
@@ -435,7 +451,10 @@ export const ScholarshipsPage: React.FC = () => {
               <button
                 type="button"
                 className="sp-active-tag"
-                onClick={() => setFreshnessFilter("ALL")}
+                onClick={() => {
+                  setFreshnessFilter("ALL");
+                  filterToggleBtnRef.current?.focus();
+                }}
               >
                 <span>
                   Freshness:{" "}
@@ -448,7 +467,10 @@ export const ScholarshipsPage: React.FC = () => {
               <button
                 type="button"
                 className="sp-active-tag"
-                onClick={() => setEligibilityFilter("ALL")}
+                onClick={() => {
+                  setEligibilityFilter("ALL");
+                  filterToggleBtnRef.current?.focus();
+                }}
               >
                 <span>Eligibility: {eligibilityFilter}</span>
                 <X size={12} aria-hidden="true" />
@@ -458,7 +480,10 @@ export const ScholarshipsPage: React.FC = () => {
               <button
                 type="button"
                 className="sp-active-tag"
-                onClick={() => setSortMode("default")}
+                onClick={() => {
+                  setSortMode("default");
+                  filterToggleBtnRef.current?.focus();
+                }}
               >
                 <span>
                   Sort: {sortMode === "deadline_asc" ? "Nearest Deadline" : "Title (A–Z)"}
@@ -662,11 +687,11 @@ export const ScholarshipsPage: React.FC = () => {
             const shortEligibilityLabel = isAdmin
               ? "Admin preview"
               : overallResult === OverallEligibility.MEETS_RECORDED_REQUIREMENTS
-                ? "Eligible"
+                ? "Meets recorded requirements"
                 : overallResult === OverallEligibility.DOES_NOT_MEET_RECORDED_REQUIREMENTS
-                  ? "Not Eligible"
+                  ? "Does not meet recorded requirements"
                   : overallResult === OverallEligibility.NEEDS_CLARIFICATION
-                    ? "Needs Clarification"
+                    ? "Needs clarification"
                     : !isAuthenticated
                       ? "Sign in to check"
                       : !savedProfile
@@ -777,9 +802,7 @@ export const ScholarshipsPage: React.FC = () => {
                       <div className="sp-sch-meta-copy">
                         <span className="sp-sch-meta-label">Last Verified</span>
                         <span className="sp-sch-meta-val">
-                          {formatScholarshipDate(
-                            sch.last_reviewed_at ?? sch.last_checked_at ?? sch.last_verified_at
-                          )}
+                          {formatScholarshipDate(sch.last_verified_at)}
                         </span>
                       </div>
                     </div>
