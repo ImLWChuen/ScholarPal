@@ -190,11 +190,13 @@ def proposal_block(result: ProfileChangeProposalResponse) -> ProposalCardBlock:
 def result_from_proposal_result(result: dict[str, object]) -> list[ChatBlock]:
     """Render stored confirm impact only; the assistant never confirms or writes."""
     try:
+        now = datetime.now(UTC)
         response = ProfileChangeProposalResponse.model_validate(
             {
                 "proposal_id": result["proposal_id"],
                 "status": "confirmed",
-                "expires_at": datetime.now(UTC),
+                "server_now": now,
+                "expires_at": now,
                 "changes": result["applied_changes"],
                 "impact": result["impact"],
             }

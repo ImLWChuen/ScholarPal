@@ -6,6 +6,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db, require_student
@@ -16,7 +17,7 @@ from app.domain.applications_interviews.schemas import (
     InterviewRead,
     InterviewUpdate,
 )
-from app.domain.audit_notifications.models import Notification
+from app.domain.audit_notifications.models import Notification, Reminder
 from app.domain.profile_preparation.models import User
 from app.repositories import (
     application_repository,
@@ -235,6 +236,17 @@ async def update_interview(
         "status": updated.status,
     }
     if before_snapshot != after_snapshot:
+        if (
+            before_snapshot["scheduled_at"] != after_snapshot["scheduled_at"]
+            or after_snapshot["status"] in INACTIVE_INTERVIEW_STATUSES
+        ):
+            await db.execute(
+                delete(Reminder).where(
+                    Reminder.interview_id == updated.id,
+                    Reminder.is_sent.is_(False),
+                )
+            )
+            await db.commit()
         await audit_log_repository.record_event(
             db,
             actor_id=current_user.id,
@@ -272,7 +284,7 @@ async def update_interview(
                 is_read=False,
             ),
         )
-    if serialized.has_conflict:
+    if before_snapshot != after_snapshot and serialized.has_conflict:
         await notification_repository.create(
             db,
             Notification(

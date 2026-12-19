@@ -48,6 +48,7 @@ vi.mock("../features/applications/hooks", () => ({
 vi.mock("../features/preparation/hooks", () => ({
   useApplicationChecklist: () => ({ data: undefined, isLoading: false, isError: false }),
   useCreateChecklistItem: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useDeleteChecklistItem: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false }),
   useSyncChecklistRequirements: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useUpdateChecklistItem: () => ({ mutateAsync: vi.fn(), isPending: false }),
 }));

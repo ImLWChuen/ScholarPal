@@ -272,4 +272,36 @@ describe("Phase 4 eligibility and profile flows", () => {
     expect((await screen.findByRole("alert")).textContent).toMatch(error);
     expect(api.createMyProfile).not.toHaveBeenCalled();
   });
+
+  it("handles getMyProfile returning null cleanly on EligibilityPage without firing saved eligibility", async () => {
+    api.getMyProfile.mockResolvedValue(null);
+    renderPage(<EligibilityPage />);
+
+    expect(await screen.findByText(/Create your student profile/i)).toBeTruthy();
+    expect(api.getSavedEligibility).not.toHaveBeenCalled();
+  });
+
+  it("handles getMyProfile returning null as create mode on ProfileChangePage", async () => {
+    const user = userEvent.setup();
+    api.getMyProfile.mockResolvedValue(null);
+    api.createMyProfile.mockResolvedValue({
+      id: "profile-created",
+      user_id: "student-1",
+      cgpa: 3.85,
+      household_income: 5000,
+      study_level: "Undergraduate",
+      field_of_study: "Engineering",
+      nationality: "Malaysian",
+      academic_results: null,
+      created_at: "2026-04-12T00:00:00Z",
+      updated_at: "2026-04-12T00:00:00Z",
+    });
+    renderPage(<ProfileChangePage />);
+
+    const createBtn = await screen.findByRole("button", { name: "Create profile" });
+    expect(createBtn).toBeTruthy();
+    await user.click(createBtn);
+
+    await waitFor(() => expect(api.createMyProfile).toHaveBeenCalledTimes(1));
+  });
 });

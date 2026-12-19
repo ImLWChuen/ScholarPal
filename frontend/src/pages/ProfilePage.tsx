@@ -25,6 +25,7 @@ import {
   useConfirmProfileChange,
   useCreateProfile,
   useCreateProfileChangeProposal,
+  useDeleteMyProfile,
   useMyProfile,
 } from "../features/profile/hooks";
 import { StudyLevel } from "../types";
@@ -498,6 +499,11 @@ export const ProfilePage: React.FC = () => {
   const createProposalMutation = useCreateProfileChangeProposal();
   const confirmProposalMutation = useConfirmProfileChange();
   const cancelProposalMutation = useCancelProfileChange();
+  const deleteProfileMutation = useDeleteMyProfile();
+
+  const [pendingExtrasForProposal, setPendingExtrasForProposal] =
+    useState<SupplementaryProfileData | null>(null);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
   const [extras, setExtras] = useState<SupplementaryProfileData>(() =>
     loadSupplementaryProfile(user?.id)
@@ -508,7 +514,7 @@ export const ProfilePage: React.FC = () => {
 
   const effectiveFullName =
     extras.displayNameOverride.trim() || user?.full_name || "ScholarPal Student";
-  const effectiveEmail = extras.emailOverride.trim() || user?.email || "";
+  const effectiveEmail = user?.email || "";
 
   const [isEditing, setIsEditing] = useState(false);
   const [draft, setDraft] = useState<ProfileDraft>(() =>
@@ -885,9 +891,6 @@ export const ProfilePage: React.FC = () => {
     }));
   };
 
-  const emailChanged =
-    draft.primaryEmail.trim().toLowerCase() !== effectiveEmail.trim().toLowerCase();
-
   const isMalaysianContext =
     draft.nationality === "Malaysian" ||
     draft.citizenship === "Malaysian Citizen" ||
@@ -908,25 +911,6 @@ export const ProfilePage: React.FC = () => {
     if (!draft.firstName.trim()) {
       setValidationError("First Name cannot be empty.");
       return null;
-    }
-
-    const nextEmail = draft.primaryEmail.trim();
-    if (!nextEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextEmail)) {
-      setValidationError("Please enter a valid Primary Email address.");
-      return null;
-    }
-
-    if (emailChanged) {
-      if (draft.confirmNewEmail.trim().toLowerCase() !== nextEmail.toLowerCase()) {
-        setValidationError("Confirm New Email must match your new Primary Email.");
-        return null;
-      }
-      if (!draft.emailChangePassword.trim()) {
-        setValidationError(
-          "Please enter your current password to confirm your email change for future logins."
-        );
-        return null;
-      }
     }
 
     let parsedCgpa: number | null = null;
@@ -1037,11 +1021,8 @@ export const ProfilePage: React.FC = () => {
     const nextExtras: SupplementaryProfileData = {
       ...extrasDraft,
       displayNameOverride: combinedName,
-      emailOverride: draft.primaryEmail.trim(),
+      emailOverride: "",
     };
-    setExtras(nextExtras);
-    setExtrasDraft(nextExtras);
-    saveSupplementaryProfile(user?.id, nextExtras);
 
     if (isFirstTimeSetup) {
       const payload: StudentProfileCreateRequest = {
@@ -1058,11 +1039,10 @@ export const ProfilePage: React.FC = () => {
 
       try {
         await createProfileMutation.mutateAsync(payload);
-        setStatusMsg(
-          emailChanged
-            ? "Profile saved. Your updated email and password will be required for future logins."
-            : "Your scholarship student profile has been created and saved."
-        );
+        setExtras(nextExtras);
+        setExtrasDraft(nextExtras);
+        saveSupplementaryProfile(user?.id, nextExtras);
+        setStatusMsg("Your scholarship student profile has been created and saved.");
         setIsEditing(false);
       } catch (err) {
         const parsedErr = parseProfileApiError(err);
@@ -1084,17 +1064,17 @@ export const ProfilePage: React.FC = () => {
 
     const overrides = buildOverridesForProposal(parsed, profile);
     if (Object.keys(overrides).length === 0) {
-      setStatusMsg(
-        emailChanged
-          ? "Saved! Your updated email and password will be required for future logins."
-          : "Saved your profile, leadership highlights, and academic qualifications."
-      );
+      setExtras(nextExtras);
+      setExtrasDraft(nextExtras);
+      saveSupplementaryProfile(user?.id, nextExtras);
+      setStatusMsg("Saved your profile, leadership highlights, and academic qualifications.");
       setIsEditing(false);
       return;
     }
 
     try {
       const proposal = await createProposalMutation.mutateAsync(overrides);
+      setPendingExtrasForProposal(nextExtras);
       setActiveProposal(proposal);
     } catch (err) {
       setApiError(parseProfileApiError(err));
@@ -1107,6 +1087,12 @@ export const ProfilePage: React.FC = () => {
     setApiError(null);
     try {
       const res = await confirmProposalMutation.mutateAsync(activeProposal.proposal_id);
+      if (pendingExtrasForProposal) {
+        setExtras(pendingExtrasForProposal);
+        setExtrasDraft(pendingExtrasForProposal);
+        saveSupplementaryProfile(user?.id, pendingExtrasForProposal);
+        setPendingExtrasForProposal(null);
+      }
       setActiveProposal(null);
       setIsEditing(false);
       setLastReassessment(res);
@@ -1125,6 +1111,7 @@ export const ProfilePage: React.FC = () => {
       // Allow dismissing UI even if already expired/cancelled
     }
     setActiveProposal(null);
+    setPendingExtrasForProposal(null);
   };
 
   if (isLoading) {
@@ -1337,8 +1324,8 @@ export const ProfilePage: React.FC = () => {
             <Sparkles size={17} aria-hidden="true" />
             <span>
               <strong>Set up your scholarship profile:</strong> Fill in your academic and
-              eligibility details below. Household income is optional (Rule 5) and stays
-              undisclosed if left blank.
+              eligibility details below. Household income is optional and remains undisclosed if
+              left blank.
             </span>
           </span>
         </div>
@@ -1815,22 +1802,12 @@ export const ProfilePage: React.FC = () => {
           <div className="lg-about-fields-grid">
             <div className="lg-about-field is-full">
               <div className="lg-field-label-row">
-                <label className="lg-about-label" htmlFor="sp-primary-email">
-                  Primary Email
-                </label>
-                <FieldRequirementTag required={true} show={showEditMode} />
+                <span className="lg-about-label">Account Login Email</span>
               </div>
               {showEditMode ? (
-                <input
-                  id="sp-primary-email"
-                  type="email"
-                  className="lg-about-input"
-                  value={draft.primaryEmail}
-                  onChange={(e) =>
-                    setDraft((p) => ({ ...p, primaryEmail: e.target.value }))
-                  }
-                  placeholder="you@example.com"
-                />
+                <div className="lg-about-readonly-box" title="Account login email is managed by authentication">
+                  {effectiveEmail || "—"} (Login credential — read-only)
+                </div>
               ) : (
                 <span className="lg-about-value">{effectiveEmail || "—"}</span>
               )}
@@ -1860,52 +1837,6 @@ export const ProfilePage: React.FC = () => {
                 </span>
               )}
             </div>
-
-            {/* Email Change Confirmation + Current Password for future logins */}
-            {showEditMode && emailChanged && (
-              <div className="lg-email-confirm-box">
-                <p className="lg-email-confirm-note">
-                  <strong>Confirm Email Change:</strong> Your new Primary Email and current
-                  password will be required for all future logins.
-                </p>
-                <div className="lg-about-field">
-                  <div className="lg-field-label-row">
-                    <label className="lg-about-label" htmlFor="sp-confirm-email">
-                      Confirm New Email
-                    </label>
-                    <FieldRequirementTag required={true} show={showEditMode} />
-                  </div>
-                  <input
-                    id="sp-confirm-email"
-                    type="email"
-                    className="lg-about-input"
-                    value={draft.confirmNewEmail}
-                    onChange={(e) =>
-                      setDraft((p) => ({ ...p, confirmNewEmail: e.target.value }))
-                    }
-                    placeholder="Re-enter new email"
-                  />
-                </div>
-                <div className="lg-about-field">
-                  <div className="lg-field-label-row">
-                    <label className="lg-about-label" htmlFor="sp-email-password">
-                      Password (for future logins)
-                    </label>
-                    <FieldRequirementTag required={true} show={showEditMode} />
-                  </div>
-                  <input
-                    id="sp-email-password"
-                    type="password"
-                    className="lg-about-input"
-                    value={draft.emailChangePassword}
-                    onChange={(e) =>
-                      setDraft((p) => ({ ...p, emailChangePassword: e.target.value }))
-                    }
-                    placeholder="Enter your account password"
-                  />
-                </div>
-              </div>
-            )}
 
             <div className="lg-about-field is-full">
               <div className="lg-field-label-row">
@@ -1989,33 +1920,43 @@ export const ProfilePage: React.FC = () => {
             <div className="lg-about-field">
               <div className="lg-field-label-row">
                 <label className="lg-about-label" htmlFor="sp-income">
-                  Household Income
+                  Monthly Household Income (MYR)
                 </label>
                 <FieldRequirementTag required={false} show={showEditMode} />
               </div>
               {showEditMode ? (
-                <select
-                  id="sp-income"
-                  className="lg-about-select"
-                  value={draft.householdIncomeDraft}
-                  onChange={(e) =>
-                    setDraft((p) => ({ ...p, householdIncomeDraft: e.target.value }))
-                  }
-                >
-                  {HOUSEHOLD_INCOME_OPTIONS.map((opt) => (
-                    <option key={opt.value || "undisclosed"} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
-                  {draft.householdIncomeDraft &&
-                    !HOUSEHOLD_INCOME_OPTIONS.some(
-                      (o) => o.value === draft.householdIncomeDraft
-                    ) && (
-                      <option value={draft.householdIncomeDraft}>
-                        RM {Number(draft.householdIncomeDraft).toLocaleString()}
+                <div style={{ display: "flex", flexDirection: "column", gap: "0.4rem" }}>
+                  <input
+                    id="sp-income"
+                    type="number"
+                    min="0"
+                    step="100"
+                    className="lg-about-input"
+                    value={draft.householdIncomeDraft}
+                    onChange={(e) =>
+                      setDraft((p) => ({ ...p, householdIncomeDraft: e.target.value }))
+                    }
+                    placeholder="Leave blank if undisclosed"
+                  />
+                  <select
+                    aria-label="Quick household income bracket preset"
+                    className="lg-about-select"
+                    value={
+                      HOUSEHOLD_INCOME_OPTIONS.some((o) => o.value === draft.householdIncomeDraft)
+                        ? draft.householdIncomeDraft
+                        : ""
+                    }
+                    onChange={(e) =>
+                      setDraft((p) => ({ ...p, householdIncomeDraft: e.target.value }))
+                    }
+                  >
+                    {HOUSEHOLD_INCOME_OPTIONS.map((opt) => (
+                      <option key={opt.value || "undisclosed"} value={opt.value}>
+                        {opt.value ? `Preset: ${opt.label}` : "Clear / Not disclosed"}
                       </option>
-                    )}
-                </select>
+                    ))}
+                  </select>
+                </div>
               ) : (
                 <span
                   className={`lg-about-value ${
@@ -2619,7 +2560,142 @@ export const ProfilePage: React.FC = () => {
             ))}
           </div>
         )}
+
+        {/* Saved Backend Subject Grades Summary (visible if imported/entered via API) */}
+        {draft.academicResults.length > 0 && (
+          <div className="lg-about-grades-block" style={{ marginTop: "0.9rem" }}>
+            <span className="lg-about-label">Recorded Eligibility Subject Grades</span>
+            <div className="lg-grade-pills">
+              {draft.academicResults.map(([subj, grade]) => (
+                <span key={subj} className="lg-grade-pill">
+                  <span>{subj}</span>
+                  <strong>{grade}</strong>
+                  {showEditMode && (
+                    <button
+                      type="button"
+                      className="lg-grade-remove-btn"
+                      onClick={() =>
+                        setDraft((p) => ({
+                          ...p,
+                          academicResults: p.academicResults.filter(([s]) => s !== subj),
+                        }))
+                      }
+                      aria-label={`Remove recorded grade ${subj}`}
+                    >
+                      <X size={13} aria-hidden="true" />
+                    </button>
+                  )}
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
       </section>
+
+      {/* Profile Management & Deletion Footer (per Privacy Notice) */}
+      {!isFirstTimeSetup && profile && (
+        <section
+          className="lg-about-card"
+          style={{
+            display: "flex",
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: "0.85rem",
+          }}
+          aria-label="Profile data controls"
+        >
+          <div>
+            <h3 className="lg-about-card-title" style={{ fontSize: "0.95rem" }}>
+              Profile Data &amp; Privacy Controls
+            </h3>
+            <p className="lg-about-card-sub">
+              Use the full proposal editor or delete your stored student profile record at any time.
+            </p>
+          </div>
+          <div style={{ display: "flex", gap: "0.55rem", flexWrap: "wrap" }}>
+            <Link to="/profile/changes" className="btn btn-outline btn-sm">
+              Advanced Profile-Change Editor
+            </Link>
+            <Button
+              type="button"
+              variant="danger"
+              size="sm"
+              onClick={() => setConfirmDeleteOpen(true)}
+              disabled={deleteProfileMutation.isPending}
+            >
+              <Trash2 size={14} style={{ marginRight: 5 }} /> Delete Saved Profile
+            </Button>
+          </div>
+        </section>
+      )}
+
+      {confirmDeleteOpen && (
+        <div
+          className="lg-modal-backdrop"
+          role="presentation"
+          onClick={() => setConfirmDeleteOpen(false)}
+        >
+          <div
+            className="lg-modal-card"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-profile-title"
+            style={{ maxWidth: 440 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="lg-modal-header">
+              <h3 id="delete-profile-title" style={{ margin: 0 }}>
+                Delete Your Saved Profile?
+              </h3>
+              <button
+                type="button"
+                className="lg-collapse-btn"
+                onClick={() => setConfirmDeleteOpen(false)}
+                aria-label="Close delete confirmation"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <p className="text-muted" style={{ margin: 0 }}>
+              This deletes your saved student profile from ScholarPal&apos;s database. Your user
+              account remains active, and you can recreate your profile anytime.
+            </p>
+            <div className="lg-modal-actions">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setConfirmDeleteOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                variant="danger"
+                size="sm"
+                disabled={deleteProfileMutation.isPending}
+                onClick={async () => {
+                  try {
+                    await deleteProfileMutation.mutateAsync();
+                    setConfirmDeleteOpen(false);
+                    setActiveProposal(null);
+                    setPendingExtrasForProposal(null);
+                    setIsEditing(true);
+                    setStatusMsg("Your saved student profile has been deleted.");
+                  } catch (err) {
+                    setApiError(parseProfileApiError(err));
+                    setConfirmDeleteOpen(false);
+                  }
+                }}
+              >
+                {deleteProfileMutation.isPending ? "Deleting..." : "Confirm Delete"}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </form>
   );
 };

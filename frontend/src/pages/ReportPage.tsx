@@ -1,11 +1,13 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   CheckCircle2,
   Flag,
   HelpCircle,
   LifeBuoy,
   Send,
+  Trash2,
 } from "lucide-react";
+import { Button } from "../components/ui";
 import { useAuth } from "../features/auth/AuthContext";
 import "../styles/liquid-glass-dashboard.css";
 
@@ -15,6 +17,22 @@ interface SupportTicket {
   subject: string;
   description: string;
   createdAt: string;
+}
+
+function getTicketStorageKey(userId?: string | null): string {
+  return `sp_support_tickets:${userId || "guest"}`;
+}
+
+function loadSavedTickets(userId?: string | null): SupportTicket[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(getTicketStorageKey(userId));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as SupportTicket[]) : [];
+  } catch {
+    return [];
+  }
 }
 
 const REPORT_CATEGORIES = [
@@ -32,7 +50,7 @@ const QUICK_FAQS = [
   },
   {
     q: "Can ScholarPal submit my scholarship application automatically?",
-    a: "No (Rule 7). ScholarPal helps you discover, prepare checklists, and track stages, while final submissions must always be completed directly on the official provider portal.",
+    a: "No. ScholarPal helps you discover, prepare checklists, and track stages, while final submissions must always be completed directly on the official provider portal.",
   },
   {
     q: "How do I report an outdated scholarship deadline or broken portal link?",
@@ -45,8 +63,23 @@ export function ReportPage(): React.ReactElement {
   const [category, setCategory] = useState(REPORT_CATEGORIES[0]);
   const [subject, setSubject] = useState("");
   const [description, setDescription] = useState("");
-  const [submittedTickets, setSubmittedTickets] = useState<SupportTicket[]>([]);
+  const [submittedTickets, setSubmittedTickets] = useState<SupportTicket[]>(() =>
+    loadSavedTickets(user?.id)
+  );
   const [justSubmitted, setJustSubmitted] = useState(false);
+
+  useEffect(() => {
+    setSubmittedTickets(loadSavedTickets(user?.id));
+  }, [user?.id]);
+
+  const persistTickets = (next: SupportTicket[]) => {
+    setSubmittedTickets(next);
+    try {
+      window.localStorage.setItem(getTicketStorageKey(user?.id), JSON.stringify(next));
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -64,7 +97,7 @@ export function ReportPage(): React.ReactElement {
       }),
     };
 
-    setSubmittedTickets((prev) => [newTicket, ...prev]);
+    persistTickets([newTicket, ...submittedTickets]);
     setSubject("");
     setDescription("");
     setJustSubmitted(true);
@@ -119,8 +152,7 @@ export function ReportPage(): React.ReactElement {
               <select
                 value={category}
                 onChange={(e) => setCategory(e.target.value)}
-                className="lg-search-input"
-                style={{ paddingLeft: "0.95rem", borderRadius: 14 }}
+                className="lg-about-select"
               >
                 {REPORT_CATEGORIES.map((cat) => (
                   <option key={cat} value={cat}>
@@ -141,8 +173,7 @@ export function ReportPage(): React.ReactElement {
                   setJustSubmitted(false);
                 }}
                 placeholder="Brief summary of the issue or question"
-                className="lg-search-input"
-                style={{ paddingLeft: "0.95rem", borderRadius: 14 }}
+                className="lg-about-input"
               />
             </label>
 
@@ -157,33 +188,33 @@ export function ReportPage(): React.ReactElement {
                   setJustSubmitted(false);
                 }}
                 placeholder="Include steps to reproduce, scholarship name, or what you need help with..."
-                className="lg-search-input"
-                style={{
-                  height: "auto",
-                  padding: "0.75rem 0.95rem",
-                  borderRadius: 16,
-                  resize: "vertical",
-                }}
+                className="lg-rich-textarea"
               />
             </label>
 
             <div>
-              <button
-                type="submit"
-                className="lg-events-cta"
-                style={{ gap: 7, cursor: "pointer", padding: "0.65rem 1.35rem" }}
-              >
-                <Send size={15} aria-hidden="true" />
-                <span>Submit Report</span>
-              </button>
+              <Button type="submit" variant="primary" size="sm">
+                <Send size={15} style={{ marginRight: 6 }} aria-hidden="true" />
+                Submit Report
+              </Button>
             </div>
           </form>
 
           {submittedTickets.length > 0 && (
             <div className="lg-live-list" style={{ marginTop: "0.5rem" }}>
-              <p className="lg-panel-subtitle" style={{ fontWeight: 700 }}>
-                Your recent submissions
-              </p>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                <p className="lg-panel-subtitle" style={{ fontWeight: 700 }}>
+                  Saved report log (stored locally in this browser)
+                </p>
+                <button
+                  type="button"
+                  className="lg-see-all"
+                  style={{ background: "transparent", border: 0, cursor: "pointer" }}
+                  onClick={() => persistTickets([])}
+                >
+                  Clear all
+                </button>
+              </div>
               {submittedTickets.map((t) => (
                 <div key={t.id} className="lg-live-item">
                   <div className="lg-live-item-main">
@@ -194,6 +225,17 @@ export function ReportPage(): React.ReactElement {
                       {t.category} · {t.createdAt} MYT
                     </small>
                   </div>
+                  <button
+                    type="button"
+                    className="lg-collapse-btn"
+                    title="Remove report entry"
+                    aria-label={`Remove ${t.id}`}
+                    onClick={() =>
+                      persistTickets(submittedTickets.filter((entry) => entry.id !== t.id))
+                    }
+                  >
+                    <Trash2 size={13} />
+                  </button>
                 </div>
               ))}
             </div>

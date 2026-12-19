@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
   CheckCircle2,
@@ -14,6 +15,7 @@ import {
 import {
   AdminReviewDraftUpdateRequestDto,
   RequirementVerificationInsightDto,
+  dismissAdminClarification,
   updateAdminReviewDraft,
   reverifyAdminReview,
   AdminReviewDecision,
@@ -30,6 +32,7 @@ import {
 import { ApiError } from "../api/client";
 import { JevVerdictBadge, VersionStatusBadge } from "../components/StatusBadges";
 import { Badge, Button, Card } from "../components/ui";
+import { eligibilityKeys } from "../features/profile/hooks";
 import { FreshnessStatus, RetrievalStatus, VersionStatus } from "../types";
 
 type QueueFilter = "reviewable" | VersionStatus | "needs_clarification" | "all";
@@ -159,31 +162,43 @@ function DraftEditor({detail,busy,cancel,save}: {
       <label>Description<textarea name="description" maxLength={10000} defaultValue={detail.description ?? ""}/></label>
     </div>
     <h4>Requirements</h4>
-    {rules.map(({key,row},i) => <fieldset key={key} className="review-editor-grid"><legend>Requirement {i+1}</legend>
-      <label>Type<select name={key+"-type"} defaultValue={row?.type}>{ruleTypes.map(t=><option key={t}>{t}</option>)}</select></label>
-      <label>Operator<select name={key+"-operator"} defaultValue={row?.operator}>{ruleOperators.map(o=><option key={o}>{o}</option>)}</select></label>
-      <label>Value (text or JSON)<input required name={key+"-value"} defaultValue={JSON.stringify(row?.value)}/></label>
-      <label>Source excerpt<textarea name={key+"-excerpt"} defaultValue={row?.source_excerpt ?? ""}/></label>
+    {rules.map(({key,row},i) => {
+      const typeOptions = row?.type && !ruleTypes.includes(row.type) ? [row.type, ...ruleTypes] : ruleTypes;
+      const opOptions = row?.operator && !ruleOperators.includes(row.operator) ? [row.operator, ...ruleOperators] : ruleOperators;
+      const valueDefault =
+        row?.value === undefined || row?.value === null
+          ? ""
+          : typeof row.value === "string"
+            ? row.value
+            : JSON.stringify(row.value);
+      return <fieldset key={key} className="review-editor-grid"><legend>Requirement {i+1}</legend>
+      <label>Type<select className="input-field" name={key+"-type"} defaultValue={row?.type}>{typeOptions.map(t=><option key={t}>{t}</option>)}</select></label>
+      <label>Operator<select className="input-field" name={key+"-operator"} defaultValue={row?.operator}>{opOptions.map(o=><option key={o}>{o}</option>)}</select></label>
+      <label>Value (text or JSON)<input className="input-field" required name={key+"-value"} defaultValue={valueDefault}/></label>
+      <label>Source excerpt<textarea className="input-field" name={key+"-excerpt"} defaultValue={row?.source_excerpt ?? ""}/></label>
       <label><input type="checkbox" name={key+"-mandatory"} defaultChecked={row?.is_mandatory ?? true}/> Mandatory</label>
       <label><input type="checkbox" name={key+"-subjective"} defaultChecked={row?.is_subjective}/> Subjective</label>
-      <button type="button" onClick={()=>setRules(r=>r.filter(x=>x.key!==key))}>Remove requirement</button>
-    </fieldset>)}
-    <button type="button" onClick={()=>setRules(r=>[...r,{key:crypto.randomUUID()}])}>Add requirement</button>
+      <Button type="button" size="sm" variant="danger" onClick={()=>setRules(r=>r.filter(x=>x.key!==key))}>Remove requirement</Button>
+    </fieldset>;
+    })}
+    <Button type="button" size="sm" variant="outline" onClick={()=>setRules(r=>[...r,{key:crypto.randomUUID()}])}>Add requirement</Button>
     <h4>Required documents</h4>
     {docs.map(({key,row},i)=><fieldset key={key} className="review-editor-grid"><legend>Document {i+1}</legend>
-      <label>Name<input required maxLength={255} name={key+"-name"} defaultValue={row?.name}/></label>
-      <label>Description<textarea name={key+"-description"} defaultValue={row?.description ?? ""}/></label>
-      <label>Format instructions<textarea name={key+"-format"} defaultValue={row?.format_instructions ?? ""}/></label>
+      <label>Name<input className="input-field" required maxLength={255} name={key+"-name"} defaultValue={row?.name}/></label>
+      <label>Description<textarea className="input-field" name={key+"-description"} defaultValue={row?.description ?? ""}/></label>
+      <label>Format instructions<textarea className="input-field" name={key+"-format"} defaultValue={row?.format_instructions ?? ""}/></label>
       <label><input type="checkbox" name={key+"-mandatory"} defaultChecked={row?.is_mandatory ?? true}/> Mandatory</label>
-      <button type="button" onClick={()=>setDocs(d=>d.filter(x=>x.key!==key))}>Remove document</button>
+      <Button type="button" size="sm" variant="danger" onClick={()=>setDocs(d=>d.filter(x=>x.key!==key))}>Remove document</Button>
     </fieldset>)}
-    <button type="button" onClick={()=>setDocs(d=>[...d,{key:crypto.randomUUID()}])}>Add document</button>
-    <label>Revision notes<textarea name="notes" maxLength={2000}/></label>
+    <Button type="button" size="sm" variant="outline" onClick={()=>setDocs(d=>[...d,{key:crypto.randomUUID()}])}>Add document</Button>
+    <label>Revision notes<textarea className="input-field" name="notes" maxLength={2000}/></label>
     {error && <p role="alert">{error}</p>}
     <p>Publication requires a separate approval.</p>
-    <div className="review-edit-actions"><button type="submit">Save Draft</button>
-      <button type="submit" value="verify">Save &amp; Re-verify</button>
-      <button type="button" onClick={cancel}>Cancel</button></div>
+    <div className="review-edit-actions" style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+      <Button type="submit" size="sm" variant="primary">Save Draft</Button>
+      <Button type="submit" size="sm" variant="secondary" value="verify">Save &amp; Re-verify</Button>
+      <Button type="button" size="sm" variant="outline" onClick={cancel}>Cancel</Button>
+    </div>
   </fieldset></form>;
 }
 
@@ -242,6 +257,9 @@ export const AdminPage: React.FC = () => {
   const [reviews, setReviews] = useState<AdminReviewQueueItemDto[]>([]);
   const [retrievalSources, setRetrievalSources] = useState<RetrievalSourceSummaryDto[]>([]);
   const [selectedSourceId, setSelectedSourceId] = useState<string | null>(null);
+  const queryClient = useQueryClient();
+  const [providerFilter, setProviderFilter] = useState<string>("");
+  const [hasMoreReviews, setHasMoreReviews] = useState<boolean>(false);
   const [retrievalPage, setRetrievalPage] = useState<number>(0);
   const [retrievals, setRetrievals] = useState<RetrievalHistoryItemDto[]>([]);
   const [detailsById, setDetailsById] = useState<Record<string, AdminReviewDetailDto>>({});
@@ -276,7 +294,7 @@ export const AdminPage: React.FC = () => {
   const cacheGenRef = useRef(0);
   const detailReqByIdRef = useRef<Record<string, number>>({});
 
-  const loadQueue = useCallback(async (filter: QueueFilter, targetPage: number) => {
+  const loadQueue = useCallback(async (filter: QueueFilter, targetPage: number, provider?: string) => {
     const reqId = ++queueReqIdRef.current;
     setLoadingReviews(true);
     setReviewsError(null);
@@ -284,12 +302,14 @@ export const AdminPage: React.FC = () => {
       const apiStatus = filter === "reviewable" ? undefined : filter;
       const queueItems = await listAdminReviews({
         status: apiStatus,
+        provider: provider?.trim() || undefined,
         skip: targetPage * PAGE_SIZE,
-        limit: PAGE_SIZE,
+        limit: PAGE_SIZE + 1,
       });
       if (queueReqIdRef.current !== reqId) return;
       cacheGenRef.current += 1;
-      setReviews(queueItems);
+      setHasMoreReviews(queueItems.length > PAGE_SIZE);
+      setReviews(queueItems.slice(0, PAGE_SIZE));
       setDetailsById({});
       setExpandedId(null);
     } catch (err) {
@@ -372,8 +392,8 @@ export const AdminPage: React.FC = () => {
   );
 
   useEffect(() => {
-    void loadQueue(statusFilter, page).catch(() => undefined);
-  }, [statusFilter, page, loadQueue]);
+    void loadQueue(statusFilter, page, providerFilter).catch(() => undefined);
+  }, [statusFilter, page, providerFilter, loadQueue]);
 
   useEffect(() => {
     void loadRetrievalSources();
@@ -385,8 +405,30 @@ export const AdminPage: React.FC = () => {
 
   const handleRefreshAll = () => {
     setRefreshWarning(null);
-    void loadQueue(statusFilterRef.current, pageRef.current).catch(() => undefined);
+    void loadQueue(statusFilterRef.current, pageRef.current, providerFilter).catch(() => undefined);
     void loadRetrievalSources(true);
+  };
+
+  const handleDismissClarification = async (clarificationId: string) => {
+    setSubmittingIds((prev) => ({ ...prev, [clarificationId]: true }));
+    setBanner(null);
+    try {
+      const res = await dismissAdminClarification(
+        clarificationId,
+        notesById[clarificationId]?.trim() || undefined
+      );
+      setBanner({
+        kind: "success",
+        message: `Clarification dismissed (${res.review_status}, audit: ${res.audit_log_id}).`,
+      });
+      setNotesById((prev) => omitKey(prev, clarificationId));
+      await loadQueue(statusFilterRef.current, pageRef.current, providerFilter);
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.message : "Failed to dismiss clarification.";
+      setBanner({ kind: "danger", message: msg });
+    } finally {
+      setSubmittingIds((prev) => omitKey(prev, clarificationId));
+    }
   };
 
   const handleSelectSource = (sourceId: string) => {
@@ -455,11 +497,14 @@ export const AdminPage: React.FC = () => {
         message: `Version v${item.version_number ?? "?"} (${item.title}) transitioned to "${res.review_status}" (audit: ${res.audit_log_id}).`,
       });
       setNotesById((prev) => omitKey(prev, versionId));
+      if (res.review_status === VersionStatus.APPROVED) {
+        void queryClient.invalidateQueries({ queryKey: eligibilityKeys.publishedList() });
+      }
 
       const currentFilter = statusFilterRef.current;
       const currentPage = pageRef.current;
       try {
-        await loadQueue(currentFilter, currentPage);
+        await loadQueue(currentFilter, currentPage, providerFilter);
         if (wasExpanded && isVisibleInFilter(currentFilter, res.review_status)) {
           const refreshed = await getAdminReviewDetail(versionId);
           setExpandedId(versionId);
@@ -712,18 +757,41 @@ export const AdminPage: React.FC = () => {
         title="Scholarship Version Review Queue"
         subtitle="Compare extracted draft fields against captured snapshots and record auditable sign-offs"
       >
-        <div className="review-filter-bar" role="group" aria-label="Review status filter">
-          {FILTER_OPTIONS.map((opt) => (
-            <button
-              key={opt.value}
-              type="button"
-              aria-pressed={statusFilter === opt.value}
-              className={`review-filter-pill ${statusFilter === opt.value ? "active" : ""}`}
-              onClick={() => handleFilterChange(opt.value)}
-            >
-              {opt.label}
-            </button>
-          ))}
+        <div
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: "0.75rem",
+            marginBottom: "1rem",
+          }}
+        >
+          <div className="review-filter-bar" role="group" aria-label="Review status filter" style={{ marginBottom: 0 }}>
+            {FILTER_OPTIONS.map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                aria-pressed={statusFilter === opt.value}
+                className={`review-filter-pill ${statusFilter === opt.value ? "active" : ""}`}
+                onClick={() => handleFilterChange(opt.value)}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+          <input
+            type="search"
+            className="input-field"
+            style={{ width: 220, height: 36 }}
+            placeholder="Filter by provider…"
+            aria-label="Filter review queue by provider"
+            value={providerFilter}
+            onChange={(e) => {
+              setProviderFilter(e.target.value);
+              setPage(0);
+            }}
+          />
         </div>
 
         {reviewsError ? (
@@ -971,11 +1039,32 @@ export const AdminPage: React.FC = () => {
 
                   {/* Administrator Sign-off Actions */}
                   {isClarificationOnly ? (
-                    <div className="review-actions-bar">
+                    <div className="review-actions-bar" style={{ justifyContent: "space-between", gap: "0.75rem" }}>
                       <span className="text-sm text-muted">
-                        Missing application cycle — resolve or re-extract this source with an open
-                        application cycle before publishing.
+                        Missing application cycle — re-extract with an open cycle before publishing,
+                        or dismiss this clarification if no longer active.
                       </span>
+                      <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>
+                        <input
+                          type="text"
+                          className="review-notes-input"
+                          style={{ maxWidth: 240 }}
+                          placeholder="Dismissal reason (optional)…"
+                          value={notesById[itemId] ?? ""}
+                          onChange={(e) =>
+                            setNotesById((prev) => ({ ...prev, [itemId]: e.target.value }))
+                          }
+                          disabled={isSubmitting}
+                        />
+                        <Button
+                          variant="danger"
+                          size="sm"
+                          disabled={isSubmitting}
+                          onClick={() => void handleDismissClarification(itemId)}
+                        >
+                          <XCircle size={14} style={{ marginRight: 4 }} /> Dismiss Clarification
+                        </Button>
+                      </div>
                     </div>
                   ) : (
                     <div className="review-actions-bar">
@@ -1042,10 +1131,10 @@ export const AdminPage: React.FC = () => {
           </div>
         )}
 
-        {(page > 0 || reviews.length === PAGE_SIZE) && (
+        {(page > 0 || hasMoreReviews) && (
           <PaginationControls
             page={page}
-            canNext={reviews.length === PAGE_SIZE}
+            canNext={hasMoreReviews}
             loading={loadingReviews}
             onPageChange={setPage}
           />

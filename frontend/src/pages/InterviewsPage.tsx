@@ -3,15 +3,18 @@ import { Link, useLocation } from "react-router-dom";
 import {
   AlertCircle,
   AlertTriangle,
+  Bell,
   Calendar,
   CheckCircle2,
   Clock,
   Edit3,
+  ExternalLink,
   FileText,
   MapPin,
   Plus,
   RotateCcw,
   Trash2,
+  X,
 } from "lucide-react";
 import { parseProfileApiError } from "../api/profiles";
 import { Badge, Button, Card, Input } from "../components/ui";
@@ -22,6 +25,7 @@ import {
   useInterviews,
   useUpdateInterview,
 } from "../features/applications/interviewHooks";
+import { useCreateReminder } from "../features/notifications/hooks";
 import type { InterviewRead } from "../types/api";
 
 type ViewFilter = "all" | "today" | "upcoming" | "completed" | "history";
@@ -52,6 +56,15 @@ const dateKeyMytFmt = new Intl.DateTimeFormat("en-CA", {
   day: "2-digit",
 });
 
+function defaultTomorrowMytInput(): string {
+  const tomorrow = new Date(Date.now() + 86400000);
+  const datePart = dateKeyMytFmt.format(tomorrow);
+  return `${datePart}T10:00`;
+}
+
+function isHttpUrl(value: string): boolean {
+  return /^https?:\/\/\S+$/i.test(value.trim());
+}
 function toUtcIsoFromMytLocal(localValue: string): string | null {
   const trimmed = localValue.trim();
   if (!trimmed) return null;
@@ -100,15 +113,17 @@ export const InterviewsPage: React.FC = () => {
   const createInterviewMutation = useCreateInterview();
   const updateInterviewMutation = useUpdateInterview();
   const deleteInterviewMutation = useDeleteInterview();
+  const createReminderMutation = useCreateReminder();
 
   const [viewFilter, setViewFilter] = useState<ViewFilter>("all");
   const [showForm, setShowForm] = useState(false);
   const [editingInterview, setEditingInterview] = useState<InterviewRead | null>(null);
+  const [pendingDeleteInterview, setPendingDeleteInterview] = useState<InterviewRead | null>(null);
 
   // Form fields
   const [applicationId, setApplicationId] = useState("");
   const [roundName, setRoundName] = useState("First Round");
-  const [scheduledAtLocal, setScheduledAtLocal] = useState("2026-12-15T10:00");
+  const [scheduledAtLocal, setScheduledAtLocal] = useState(() => defaultTomorrowMytInput());
   const [durationMinutes, setDurationMinutes] = useState(60);
   const [format, setFormat] = useState("online");
   const [locationOrLink, setLocationOrLink] = useState("");
@@ -210,7 +225,7 @@ export const InterviewsPage: React.FC = () => {
     setEditingInterview(null);
     setApplicationId(applications[0]?.id ?? "");
     setRoundName("First Round");
-    setScheduledAtLocal("2026-12-15T10:00");
+    setScheduledAtLocal(defaultTomorrowMytInput());
     setDurationMinutes(60);
     setFormat("online");
     setLocationOrLink("");
@@ -306,16 +321,35 @@ export const InterviewsPage: React.FC = () => {
     }
   };
 
-  const handleDelete = async (item: InterviewRead) => {
-    const label = `${item.scholarship_title || item.application_id} (${item.round_name})`;
-    if (!window.confirm(`Remove interview "${label}"?`)) {
-      return;
-    }
+  const handleDelete = (item: InterviewRead) => {
+    setFormError(null);
+    setPendingDeleteInterview(item);
+  };
+
+  const confirmDeleteInterview = async () => {
+    if (!pendingDeleteInterview) return;
     setFormError(null);
     setFeedbackBanner(null);
     try {
-      await deleteInterviewMutation.mutateAsync(item.id);
+      await deleteInterviewMutation.mutateAsync(pendingDeleteInterview.id);
+      setPendingDeleteInterview(null);
       setFeedbackBanner("Interview deleted.");
+    } catch (err) {
+      setFormError(parseProfileApiError(err).message);
+      setPendingDeleteInterview(null);
+    }
+  };
+
+  const handleScheduleInterviewReminder = async (item: InterviewRead) => {
+    setFormError(null);
+    setFeedbackBanner(null);
+    try {
+      await createReminderMutation.mutateAsync({
+        application_id: item.application_id,
+        interview_id: item.id,
+        days_before: 1,
+      });
+      setFeedbackBanner("In-app reminder scheduled for 1 day before this interview.");
     } catch (err) {
       setFormError(parseProfileApiError(err).message);
     }
@@ -685,7 +719,19 @@ export const InterviewsPage: React.FC = () => {
                     {item.location_or_link && (
                       <div className="meta-item">
                         <MapPin size={14} />
-                        <span>{item.location_or_link}</span>
+                        {isHttpUrl(item.location_or_link) ? (
+                          <a
+                            href={item.location_or_link.trim()}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="portal-link"
+                            style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
+                          >
+                            Join Meeting Link <ExternalLink size={12} />
+                          </a>
+                        ) : (
+                          <span>{item.location_or_link}</span>
+                        )}
                       </div>
                     )}
                   </div>
@@ -702,8 +748,21 @@ export const InterviewsPage: React.FC = () => {
 
                 <div
                   className="interview-right-col"
-                  style={{ display: "flex", gap: "0.4rem", alignItems: "center" }}
+                  style={{ display: "flex", gap: "0.4rem", alignItems: "center", flexWrap: "wrap" }}
                 >
+                  {(item.status ?? "scheduled").toLowerCase() !== "completed" &&
+                    (item.status ?? "scheduled").toLowerCase() !== "cancelled" && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={createReminderMutation.isPending}
+                        onClick={() => void handleScheduleInterviewReminder(item)}
+                        title="Schedule in-app reminder 1 day before interview"
+                      >
+                        <Bell size={13} style={{ marginRight: 4 }} /> Remind
+                      </Button>
+                    )}
                   {(item.status ?? "scheduled").toLowerCase() !== "completed" && (
                     <Button
                       type="button"
@@ -738,6 +797,64 @@ export const InterviewsPage: React.FC = () => {
               </div>
             );
           })}
+        </div>
+      )}
+
+      {pendingDeleteInterview && (
+        <div
+          className="lg-modal-backdrop"
+          role="presentation"
+          onClick={() => setPendingDeleteInterview(null)}
+        >
+          <div
+            className="lg-modal-card"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-interview-title"
+            style={{ maxWidth: 440 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="lg-modal-header">
+              <h3 id="delete-interview-title" style={{ margin: 0 }}>
+                Remove Scheduled Interview?
+              </h3>
+              <button
+                type="button"
+                className="lg-collapse-btn"
+                onClick={() => setPendingDeleteInterview(null)}
+                aria-label="Close delete dialog"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <p className="text-muted" style={{ margin: 0 }}>
+              Remove{" "}
+              <strong>
+                {pendingDeleteInterview.scholarship_title || pendingDeleteInterview.application_id} (
+                {pendingDeleteInterview.round_name})
+              </strong>{" "}
+              from your interview schedule?
+            </p>
+            <div className="lg-modal-actions">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setPendingDeleteInterview(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                variant="danger"
+                size="sm"
+                disabled={deleteInterviewMutation.isPending}
+                onClick={() => void confirmDeleteInterview()}
+              >
+                {deleteInterviewMutation.isPending ? "Deleting..." : "Delete Interview"}
+              </Button>
+            </div>
+          </div>
         </div>
       )}
     </div>
