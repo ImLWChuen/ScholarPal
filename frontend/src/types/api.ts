@@ -489,6 +489,13 @@ export interface CgpaOrSpmValue {
   spm_a_count?: number | string | boolean | null;
 }
 
+export interface ChangePasswordRequest {
+  /** Current account password */
+  current_password: string;
+  /** New account password */
+  new_password: string;
+}
+
 export interface ChatCheckAction {
   kind: "check" | "choose_scholarship";
   scholarship_id?: string | null;
@@ -1784,6 +1791,36 @@ export interface StudentProfileUpdate {
   cgpa?: number | null;
 }
 
+export interface SupportReportAdminUpdate {
+  status?: string | null;
+  admin_notes?: string | null;
+}
+
+export interface SupportReportCreateRequest {
+  category: string;
+  subject: string;
+  description: string;
+  scholarship_id?: string | null;
+}
+
+export interface SupportReportRead {
+  id: string;
+  user_id: string;
+  scholarship_id?: string | null;
+  scholarship_title?: string | null;
+  category: string;
+  subject: string;
+  description: string;
+  status: string;
+  admin_notes?: string | null;
+  resolved_by?: string | null;
+  resolved_at?: string | null;
+  reporter_name?: string | null;
+  reporter_email?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface TextBlock {
   type?: string;
   text: string;
@@ -1895,6 +1932,7 @@ export interface components {
     AwardOfferRead: AwardOfferRead;
     AwardOfferUpdate: AwardOfferUpdate;
     CgpaOrSpmValue: CgpaOrSpmValue;
+    ChangePasswordRequest: ChangePasswordRequest;
     ChatCheckAction: ChatCheckAction;
     ChatMessageRequest: ChatMessageRequest;
     ChatMessageResponse: ChatMessageResponse;
@@ -2030,6 +2068,9 @@ export interface components {
     StudentProfileRead: StudentProfileRead;
     StudentProfileUpdate: StudentProfileUpdate;
     StudyLevel: StudyLevel;
+    SupportReportAdminUpdate: SupportReportAdminUpdate;
+    SupportReportCreateRequest: SupportReportCreateRequest;
+    SupportReportRead: SupportReportRead;
     TextBlock: TextBlock;
     TokenResponse: TokenResponse;
     UnresolvedReason: UnresolvedReason;

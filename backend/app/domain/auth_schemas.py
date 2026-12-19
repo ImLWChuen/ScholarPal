@@ -69,6 +69,13 @@ class ResetPasswordRequest(BaseModel):
     new_password: str = Field(..., min_length=6, description="New account password")
 
 
+class ChangePasswordRequest(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    current_password: str = Field(..., min_length=1, description="Current account password")
+    new_password: str = Field(..., min_length=6, description="New account password")
+
+
 class OAuthCompleteRegistrationRequest(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
