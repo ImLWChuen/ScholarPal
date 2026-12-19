@@ -193,7 +193,21 @@ SAMPLE_VERSIONS = [
         "version_number": 1,
         "title": "Yayasan Khazanah Global Scholarship Programme 2026",
         "description": "Full scholarship for premier undergraduate degrees abroad.",
-        "coverage_details": {"tuition": "Full", "living_allowance": True, "airfare": True},
+        "coverage_details": {
+            "currency": "MYR",
+            "tuition": "Full",
+            "monthly_allowance": 3500,
+            "living_allowance": True,
+            "airfare": True,
+            "bond_years": 5,
+            "duration": "Up to 4 years (full undergraduate degree)",
+            "renewal_terms": "Maintain Second Class Upper / CGPA 3.50+ each academic year",
+            "notes": "Service bond with Khazanah Nasional or designated GLCs upon graduation.",
+            "other_benefits": ["Return airfare", "Leadership development programme", "Mentorship"],
+            "summary": (
+                "Full overseas tuition, living stipend, return flights, and leadership training."
+            ),
+        },
         "deadline": datetime(2026, 6, 30, 23, 59, 59, tzinfo=UTC),
         "status": VersionStatus.APPROVED.value,
         "approved_by": "admin-demo-001",
@@ -206,8 +220,49 @@ SAMPLE_VERSIONS = [
         "version_number": 1,
         "title": "JPA Program Penajaan Nasional (PPN) 2026",
         "description": "Federal civil service sponsorship for top SPM scorers.",
-        "coverage_details": {"tuition": "Full", "stipend": "Monthly", "book_allowance": True},
+        "coverage_details": {
+            "currency": "MYR",
+            "tuition": "Full",
+            "monthly_allowance": 2200,
+            "stipend": "Monthly",
+            "book_allowance": True,
+            "bond_years": 6,
+            "duration": "Pre-university + Undergraduate duration (4–5 years)",
+            "renewal_terms": "Maintain CGPA 3.30+ and good academic standing each semester",
+            "notes": "Convertible loan / civil service bond per JPA sponsorship agreement.",
+            "other_benefits": ["Book allowance", "Thesis allowance", "Return airfare (overseas)"],
+            "summary": "Federal tuition coverage with monthly stipend and academic allowances.",
+        },
         "deadline": datetime(2026, 7, 15, 23, 59, 59, tzinfo=UTC),
+        "status": VersionStatus.APPROVED.value,
+        "approved_by": "admin-demo-001",
+        "approved_at": datetime.now(UTC),
+    },
+    {
+        "id": "ver-petronas-pesp-2026-v1",
+        "scholarship_id": "sch-petronas-pesp-2026",
+        "application_cycle": "2026",
+        "version_number": 1,
+        "title": "Petronas Education Sponsorship Programme (PESP) 2026",
+        "description": (
+            "Education sponsorship for high-achieving Malaysian students in STEM "
+            "and energy-related fields."
+        ),
+        "coverage_details": {
+            "currency": "MYR",
+            "tuition": "Full tuition at UTP or approved partner universities",
+            "monthly_allowance": 1500,
+            "bond_years": 4,
+            "duration": "Foundation + Undergraduate degree (up to 5 years)",
+            "renewal_terms": "Maintain minimum CGPA 3.00 each semester with satisfactory conduct",
+            "notes": "Service bond with PETRONAS upon graduation.",
+            "other_benefits": ["Laptop grant", "Book allowance", "Industrial internship placement"],
+            "summary": (
+                "Full tuition, monthly subsistence allowance, laptop grant, "
+                "and PETRONAS career track."
+            ),
+        },
+        "deadline": datetime(2026, 5, 31, 23, 59, 59, tzinfo=UTC),
         "status": VersionStatus.APPROVED.value,
         "approved_by": "admin-demo-001",
         "approved_at": datetime.now(UTC),
@@ -785,15 +840,22 @@ def seed_data_sync(session: Session) -> None:
     # 3. Scholarships
     all_scholarships = SAMPLE_SCHOLARSHIPS + FIXTURE_SCHOLARSHIPS
     for item in all_scholarships:
+        payload = dict(item)
+        if payload.get("status") == "demo" and "is_demo" not in payload:
+            payload["is_demo"] = True
         existing = (
-            session.execute(select(Scholarship).where(Scholarship.id == item["id"]))
+            session.execute(select(Scholarship).where(Scholarship.id == payload["id"]))
             .scalars()
             .first()
         )
         can_backfill = True
-        if existing is not None and item.get("programme_key") and not existing.programme_key:
-            can_backfill = _deduplicate_crawled_twin_sync(session, existing, item["programme_key"])
-        _sync_scholarship_record(session, existing, item, can_backfill_programme_key=can_backfill)
+        if existing is not None and payload.get("programme_key") and not existing.programme_key:
+            can_backfill = _deduplicate_crawled_twin_sync(
+                session, existing, payload["programme_key"]
+            )
+        _sync_scholarship_record(
+            session, existing, payload, can_backfill_programme_key=can_backfill
+        )
     session.flush()
 
     # 4. Scholarship Versions

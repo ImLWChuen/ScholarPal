@@ -2599,6 +2599,22 @@
         ],
         "parameters": [
           {
+            "name": "application_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Application Id"
+            }
+          },
+          {
             "name": "skip",
             "in": "query",
             "required": false,
@@ -2654,7 +2670,7 @@
           "Tasks"
         ],
         "summary": "Create Task",
-        "description": "Create a new task for an application owned by the current student.\nReturns 404 if application does not exist or belongs to another student.",
+        "description": "Create a new task for an application owned by the current student.\nReturns 404 if application does not exist or belongs to another student.\nReturns 409 if a task with the same task_key already exists on this application.",
         "operationId": "create_task_api_v1_tasks_post",
         "security": [
           {
@@ -3288,7 +3304,7 @@
           "Offers"
         ],
         "summary": "Create Offer",
-        "description": "Create a new award offer for an application owned by the current student.\nReturns 404 if application does not exist or belongs to another student.",
+        "description": "Create a new award offer for an application owned by the current student.\nReturns 404 if application does not exist or belongs to another student.\nReturns 409 if an award offer already exists for the application.",
         "operationId": "create_offer_api_v1_offers_post",
         "security": [
           {
@@ -4822,6 +4838,70 @@
         }
       }
     },
+    "/api/v1/admin/reviews/clarifications/{clarification_id}/dismiss": {
+      "post": {
+        "tags": [
+          "Admin Reviews"
+        ],
+        "summary": "Dismiss Versionless Clarification",
+        "description": "Dismiss a versionless clarification record (e.g., missing application cycle).",
+        "operationId": "dismiss_versionless_clarification_api_v1_admin_reviews_clarifications__clarification_id__dismiss_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "clarification_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Clarification Id"
+            }
+          },
+          {
+            "name": "notes",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Notes"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Dismiss Versionless Clarification Api V1 Admin Reviews Clarifications  Clarification Id  Dismiss Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/health": {
       "get": {
         "tags": [
@@ -6293,8 +6373,22 @@
           },
           "currency": {
             "type": "string",
+            "maxLength": 3,
+            "minLength": 3,
             "title": "Currency",
             "default": "MYR"
+          },
+          "coverage_terms": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coverage Terms"
           },
           "bond_duration_years": {
             "anyOf": [
@@ -6365,6 +6459,18 @@
             "type": "string",
             "title": "Currency",
             "default": "MYR"
+          },
+          "coverage_terms": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coverage Terms"
           },
           "bond_duration_years": {
             "anyOf": [
@@ -6448,13 +6554,27 @@
           "currency": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 3,
+                "minLength": 3
               },
               {
                 "type": "null"
               }
             ],
             "title": "Currency"
+          },
+          "coverage_terms": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coverage Terms"
           },
           "bond_duration_years": {
             "anyOf": [
@@ -7317,6 +7437,28 @@
               }
             ],
             "title": "Bond Notes"
+          },
+          "funding_duration": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Funding Duration"
+          },
+          "renewal_terms": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Renewal Terms"
           },
           "other_benefits": {
             "items": {
@@ -15202,6 +15344,19 @@
             "default": "MYR",
             "title": "Currency",
             "type": "string"
+          },
+          "coverage_terms": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Coverage Terms"
           },
           "bond_duration_years": {
             "anyOf": [

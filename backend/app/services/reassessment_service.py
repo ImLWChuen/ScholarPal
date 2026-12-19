@@ -9,12 +9,12 @@ from collections import Counter, defaultdict
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.db import AsyncSessionLocal
 from app.domain.applications_interviews.models import Application, ApplicationStage, ApplicationTask
-from app.domain.audit_notifications.models import AuditLog, Notification
+from app.domain.audit_notifications.models import AuditLog, Notification, Reminder
 from app.domain.eligibility_impact.engine import evaluate_requirements
 from app.domain.eligibility_impact.models import Requirement
 from app.domain.eligibility_impact.registry import ProfileView, RequirementView
@@ -170,6 +170,20 @@ async def reassess_after_publish(
         .order_by(ScholarshipVersion.version_number.desc())
         .limit(1)
     )
+    if old is None:
+        new_ts = new.approved_at or new.created_at
+        effective_ts = func.coalesce(ScholarshipVersion.approved_at, ScholarshipVersion.created_at)
+        old = await db.scalar(
+            select(ScholarshipVersion)
+            .where(
+                ScholarshipVersion.scholarship_id == scholarship_id,
+                ScholarshipVersion.id != new.id,
+                ScholarshipVersion.status == VersionStatus.APPROVED.value,
+                effective_ts < new_ts,
+            )
+            .order_by(effective_ts.desc(), ScholarshipVersion.version_number.desc())
+            .limit(1)
+        )
     version_ids = [version.id for version in (old, new) if version is not None]
     reqs_by_version: dict[str, list[Requirement]] = defaultdict(list)
     docs_by_version: dict[str, list[RequiredDocument]] = defaultdict(list)
@@ -256,6 +270,8 @@ async def reassess_after_publish(
                         )
                     )
                 task_key = f"reassess:version:{new_version_id}"
+                deadline_changed = old is not None and old.deadline != new.deadline
+                published_cutoff = new.approved_at or new.created_at
                 for app in user_apps:
                     existing = await db.scalar(
                         select(ApplicationTask.id).where(
@@ -264,6 +280,17 @@ async def reassess_after_publish(
                         )
                     )
                     if existing is None:
+                        if deadline_changed:
+                            await db.execute(
+                                delete(Reminder).where(
+                                    Reminder.application_id == app.id,
+                                    Reminder.reminder_type == "deadline",
+                                    Reminder.is_sent.is_(False),
+                                    Reminder.reminder_key.is_not(None),
+                                    Reminder.reminder_key.like(f"deadline:{app.id}:%"),
+                                    Reminder.created_at <= published_cutoff,
+                                )
+                            )
                         db.add(
                             ApplicationTask(
                                 id=f"task_{uuid.uuid4().hex[:16]}",

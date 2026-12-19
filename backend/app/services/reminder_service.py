@@ -21,7 +21,7 @@ from app.domain.applications_interviews.models import (
     ApplicationStage,
     Interview,
 )
-from app.domain.audit_notifications.models import Notification, Reminder
+from app.domain.audit_notifications.models import AuditLog, Notification, Reminder
 from app.domain.scholarship_discovery.models import Scholarship
 from app.repositories.base import with_row_lock
 from app.services.scholarship_catalogue import (
@@ -72,6 +72,19 @@ async def _create_reminder_idempotent(
         )
     ).scalar_one_or_none()
     if existing is not None:
+        return False
+
+    cancelled = (
+        await db.execute(
+            select(AuditLog.id).where(
+                AuditLog.actor_id == user_id,
+                AuditLog.action == "reminder_cancelled",
+                AuditLog.entity_type == "reminder_key",
+                AuditLog.entity_id == reminder_key,
+            )
+        )
+    ).scalar_one_or_none()
+    if cancelled is not None:
         return False
 
     reminder = Reminder(
@@ -166,12 +179,17 @@ async def generate_interview_reminders(
         .where(Interview.status.in_(ACTIVE_INTERVIEW_STATUSES))
     )
     rows = (await db.execute(stmt)).all()
+    approved_by_scholarship = await load_latest_approved_versions(
+        db, [scholarship.id for _, _, scholarship in rows]
+    )
 
     for interview, app_obj, scholarship in rows:
         scheduled_utc = _as_utc(interview.scheduled_at)
         if scheduled_utc < now_utc:
             continue
 
+        approved_ver = approved_by_scholarship.get(scholarship.id)
+        title = resolve_effective_title(scholarship, approved_ver) or scholarship.title
         for days_before in intervals_days:
             if days_before < 0:
                 continue
@@ -179,7 +197,7 @@ async def generate_interview_reminders(
             label = "today" if days_before == 0 else f"in {days_before} day(s)"
             key = f"interview:{interview.id}:{days_before}d:{scheduled_utc.isoformat()}"
             msg = (
-                f"Interview ({interview.round_name}) for {scholarship.title} "
+                f"Interview ({interview.round_name}) for {title} "
                 f"is {label} at {_format_myt(scheduled_utc)}."
             )
             if await _create_reminder_idempotent(

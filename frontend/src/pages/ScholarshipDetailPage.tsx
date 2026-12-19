@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -14,6 +14,7 @@ import {
   RotateCcw,
   ShieldAlert,
   Sparkles,
+  Trash2,
 } from "lucide-react";
 import { ApiError } from "../api/client";
 import { parseProfileApiError } from "../api/profiles";
@@ -36,6 +37,7 @@ import { useAuth } from "../features/auth/AuthContext";
 import {
   useApplicationChecklist,
   useCreateChecklistItem,
+  useDeleteChecklistItem,
   useSyncChecklistRequirements,
   useUpdateChecklistItem,
 } from "../features/preparation/hooks";
@@ -65,15 +67,36 @@ import {
 
 export const ScholarshipDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
+  const { hash } = useLocation();
   const navigate = useNavigate();
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, user } = useAuth();
+  const isAdmin = user?.role === "administrator";
+  const isStudent = isAuthenticated && !isAdmin;
 
   const [activeTab, setActiveTab] = useState<"overview" | "eligibility" | "whatif" | "checklist">(
-    "eligibility"
+    () => {
+      const normalized = hash.replace(/^#/, "").toLowerCase();
+      if (normalized === "checklist" || normalized === "whatif" || normalized === "overview") {
+        return normalized;
+      }
+      return "eligibility";
+    }
   );
 
+  useEffect(() => {
+    const normalized = hash.replace(/^#/, "").toLowerCase();
+    if (
+      normalized === "checklist" ||
+      normalized === "whatif" ||
+      normalized === "overview" ||
+      normalized === "eligibility"
+    ) {
+      setActiveTab(normalized);
+    }
+  }, [hash]);
+
   // Persisted student profile and published scholarship from live API
-  const { data: savedProfile } = useMyProfile(isAuthenticated);
+  const { data: savedProfile } = useMyProfile(isStudent);
   const {
     data: publishedScholarships = [],
     isLoading: isListLoading,
@@ -99,7 +122,7 @@ export const ScholarshipDetailPage: React.FC = () => {
   // What-If Simulator Temporary State (Figure 12 Workflow)
   const [simulatedCgpaDraft, setSimulatedCgpaDraft] = useState<string>("");
   const [simulatedIncomeDraft, setSimulatedIncomeDraft] = useState<string>("");
-  const [simulatedStudyLevel, setSimulatedStudyLevel] = useState<string>(StudyLevel.UNDERGRADUATE);
+  const [simulatedStudyLevel, setSimulatedStudyLevel] = useState<string>("");
   const [simulatedField, setSimulatedField] = useState<string>("");
   const [hasSimulated, setHasSimulated] = useState<boolean>(false);
   const [whatIfResult, setWhatIfResult] = useState<EligibilityWhatIfResponse | null>(null);
@@ -112,7 +135,7 @@ export const ScholarshipDetailPage: React.FC = () => {
   const [notesDraft, setNotesDraft] = useState<string>("");
   const [fileNameDraft, setFileNameDraft] = useState<string>("");
 
-  const { data: applications = [] } = useApplications(isAuthenticated);
+  const { data: applications = [] } = useApplications(isStudent);
   const createApplicationMutation = useCreateApplication();
   const updateApplicationMutation = useUpdateApplication();
 
@@ -127,10 +150,11 @@ export const ScholarshipDetailPage: React.FC = () => {
     isLoading: isChecklistLoading,
     isError: isChecklistError,
     error: checklistLoadError,
-  } = useApplicationChecklist(existingApp?.id, isAuthenticated && Boolean(existingApp?.id));
+  } = useApplicationChecklist(existingApp?.id, isStudent && Boolean(existingApp?.id));
 
   const updateChecklistMutation = useUpdateChecklistItem(existingApp?.id ?? "");
   const createChecklistMutation = useCreateChecklistItem(existingApp?.id ?? "");
+  const deleteChecklistMutation = useDeleteChecklistItem(existingApp?.id ?? "");
   const syncChecklistMutation = useSyncChecklistRequirements(existingApp?.id ?? "");
 
   // Live deterministic eligibility from backend when an approved scholarship version exists
@@ -141,7 +165,7 @@ export const ScholarshipDetailPage: React.FC = () => {
     error: eligibilityError,
   } = useScholarshipEligibility(
     id,
-    isAuthenticated && Boolean(savedProfile) && Boolean(publishedScholarship)
+    isStudent && Boolean(savedProfile) && Boolean(publishedScholarship)
   );
 
   useEffect(() => {
@@ -150,7 +174,7 @@ export const ScholarshipDetailPage: React.FC = () => {
       setSimulatedIncomeDraft(
         savedProfile?.household_income != null ? String(savedProfile.household_income) : ""
       );
-      setSimulatedStudyLevel(savedProfile?.study_level ?? StudyLevel.UNDERGRADUATE);
+      setSimulatedStudyLevel(savedProfile?.study_level ?? "");
       setSimulatedField(savedProfile?.field_of_study ?? "");
     }
   }, [savedProfile, hasSimulated]);
@@ -372,7 +396,7 @@ export const ScholarshipDetailPage: React.FC = () => {
       return;
     }
     if (!publishedScholarship) {
-      setWhatIfError("This prototype scholarship is not in the published backend catalogue.");
+      setWhatIfError("This scholarship is not currently published in the approved catalogue.");
       return;
     }
     const overrides = getChangedOverrides();
@@ -543,7 +567,13 @@ export const ScholarshipDetailPage: React.FC = () => {
             </span>
           </div>
 
-          {!existingApp ? (
+          {isAdmin ? (
+            <Link to="/admin">
+              <Button variant="outline" size="sm">
+                Open Admin Review Queue
+              </Button>
+            </Link>
+          ) : !existingApp ? (
             <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
               <Button
                 variant="outline"
@@ -592,7 +622,7 @@ export const ScholarshipDetailPage: React.FC = () => {
           onClick={() => setActiveTab("eligibility")}
         >
           <CheckCircle2 size={16} />
-          <span>Eligibility Explanation Panel (Rule 2)</span>
+          <span>Eligibility Explanation</span>
         </button>
 
         <button
@@ -601,7 +631,7 @@ export const ScholarshipDetailPage: React.FC = () => {
           onClick={() => setActiveTab("whatif")}
         >
           <Sparkles size={16} />
-          <span>What-If Simulation (Figure 12)</span>
+          <span>What-If Simulation</span>
         </button>
 
         <button
@@ -637,7 +667,7 @@ export const ScholarshipDetailPage: React.FC = () => {
             </div>
             <div className="verdict-banner-right">
               <span className="rule-compliance-tag">
-                Complies with Non-Negotiable Rule 2 (No LLM hallucinations)
+                Verified via deterministic eligibility rules
               </span>
             </div>
           </div>
@@ -663,7 +693,7 @@ export const ScholarshipDetailPage: React.FC = () => {
             {!isAuthenticated ? (
               <p>Sign in and complete your profile to check recorded requirements.</p>
             ) : !publishedScholarship ? (
-              <p>This prototype scholarship is not in the published backend catalogue.</p>
+              <p>This scholarship is not currently published in the approved catalogue.</p>
             ) : !savedProfile ? (
               <p>
                 Create your student profile on the <Link to="/profile">profile page</Link> before
@@ -795,6 +825,7 @@ export const ScholarshipDetailPage: React.FC = () => {
                     setWhatIfResult(null);
                   }}
                 >
+                  <option value="">Not specified</option>
                   <option value={StudyLevel.UNDERGRADUATE}>Undergraduate</option>
                   <option value={StudyLevel.POSTGRADUATE}>Postgraduate</option>
                   <option value={StudyLevel.PRE_UNIVERSITY}>
@@ -914,19 +945,46 @@ export const ScholarshipDetailPage: React.FC = () => {
                   </div>
                   {whatIfImpact?.changed_requirements?.length ? (
                     <div className="criteria-diff-list">
-                      {whatIfImpact.changed_requirements.map((change) => (
-                        <div key={change.requirement_id} className="diff-item-row diff-highlight">
-                          <div className="diff-item-left">
-                            <strong>Requirement outcome changed</strong>
-                            <p className="diff-item-reason">{change.requirement_id}</p>
+                      {whatIfImpact.changed_requirements.map((change) => {
+                        const matchedEval =
+                          whatIfImpact.after.evaluations.find(
+                            (e) => e.requirement_id === change.requirement_id
+                          ) ??
+                          whatIfImpact.before.evaluations.find(
+                            (e) => e.requirement_id === change.requirement_id
+                          );
+                        const formatOutcome = (state?: string | null) =>
+                          state
+                            ? state.charAt(0).toUpperCase() + state.slice(1).replaceAll("_", " ")
+                            : "Unknown";
+                        return (
+                          <div key={change.requirement_id} className="diff-item-row diff-highlight">
+                            <div className="diff-item-left">
+                              <strong>
+                                {matchedEval?.criterion_name ?? "Requirement outcome changed"}
+                              </strong>
+                              {matchedEval?.source_excerpt && (
+                                <p className="diff-item-reason">{matchedEval.source_excerpt}</p>
+                              )}
+                            </div>
+                            <div className="diff-item-right">
+                              <Badge variant="neutral">{formatOutcome(change.state_before)}</Badge>
+                              <span aria-hidden="true"> → </span>
+                              <Badge
+                                variant={
+                                  change.state_after === "satisfied"
+                                    ? "success"
+                                    : change.state_after === "unmet"
+                                      ? "danger"
+                                      : "warning"
+                                }
+                              >
+                                {formatOutcome(change.state_after)}
+                              </Badge>
+                            </div>
                           </div>
-                          <div className="diff-item-right">
-                            <span>{change.state_before ?? "Unknown"}</span>
-                            <span aria-hidden="true"> → </span>
-                            <span>{change.state_after ?? "Unknown"}</span>
-                          </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   ) : (
                     <p>
@@ -1113,16 +1171,37 @@ export const ScholarshipDetailPage: React.FC = () => {
                                   </div>
                                 )}
                                 {item.notes && <div>Notes: {item.notes}</div>}
-                                <button
-                                  type="button"
-                                  className="signin-register-link"
-                                  style={{ marginTop: "0.25rem", fontSize: "0.82rem" }}
-                                  onClick={() => handleOpenItemEditor(item)}
-                                >
-                                  {item.notes || item.file_name
-                                    ? "Edit notes / file ref"
-                                    : "Add notes / file ref"}
-                                </button>
+                                <div style={{ display: "flex", gap: "0.75rem", alignItems: "center", marginTop: "0.25rem" }}>
+                                  <button
+                                    type="button"
+                                    className="signin-register-link"
+                                    style={{ fontSize: "0.82rem" }}
+                                    onClick={() => handleOpenItemEditor(item)}
+                                  >
+                                    {item.notes || item.file_name
+                                      ? "Edit notes / file ref"
+                                      : "Add notes / file ref"}
+                                  </button>
+                                  {(item.is_current_version === false ||
+                                    item.is_mandatory === false) &&
+                                    existingApp && (
+                                    <button
+                                      type="button"
+                                      className="signin-register-link"
+                                      style={{ fontSize: "0.82rem", color: "#b91c1c" }}
+                                      disabled={deleteChecklistMutation.isPending}
+                                      onClick={() =>
+                                        deleteChecklistMutation.mutate(item.id, {
+                                          onError: (err) =>
+                                            setChecklistError(parseProfileApiError(err).message),
+                                        })
+                                      }
+                                    >
+                                      <Trash2 size={12} style={{ verticalAlign: "-2px", marginRight: 3 }} />
+                                      Delete item
+                                    </button>
+                                  )}
+                                </div>
                               </div>
                             ) : (
                               <div
