@@ -88,6 +88,28 @@ class ComparisonCostInput(BaseModel):
 
 
 class ComparisonAddItemRequest(ComparisonItemRef, ComparisonCostInput):
+    model_config = ConfigDict(
+        extra="forbid",
+        allow_inf_nan=False,
+        json_schema_extra={
+            "anyOf": [
+                {
+                    "properties": {
+                        "replace_item_type": {"type": "null"},
+                        "replace_item_id": {"type": "null"},
+                    }
+                },
+                {
+                    "required": ["replace_item_type", "replace_item_id"],
+                    "properties": {
+                        "replace_item_type": {"not": {"type": "null"}},
+                        "replace_item_id": {"not": {"type": "null"}},
+                    },
+                },
+            ]
+        },
+    )
+
     replace_item_type: ComparisonItemType | None = None
     replace_item_id: str | None = Field(default=None, min_length=1, max_length=128)
 
@@ -167,3 +189,18 @@ class ComparisonBoardResponse(BaseModel):
     items: list[ComparisonItemRef] = Field(default_factory=list)
     pruned_items: list[ComparisonItemRef] = Field(default_factory=list)
     matrix: ComparisonMatrixResponse
+
+
+class ComparisonErrorResponse(BaseModel):
+    detail: str
+
+
+class ComparisonConflictDetail(BaseModel):
+    code: str
+    message: str
+    max_items: int
+    current_items: list[ComparisonSlotSummary] = Field(default_factory=list)
+
+
+class ComparisonConflictResponse(BaseModel):
+    detail: ComparisonConflictDetail

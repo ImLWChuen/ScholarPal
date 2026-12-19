@@ -560,12 +560,27 @@ export interface ComparisonBoardResponse {
   matrix: ComparisonMatrixResponse;
 }
 
+export interface ComparisonConflictDetail {
+  code: string;
+  message: string;
+  max_items: number;
+  current_items?: ComparisonSlotSummary[];
+}
+
+export interface ComparisonConflictResponse {
+  detail: ComparisonConflictDetail;
+}
+
 export interface ComparisonEligibilitySummary {
   overall_status: OverallEligibility;
   satisfied_count: number;
   unmet_count: number;
   unresolved_count: number;
   total_requirements: number;
+}
+
+export interface ComparisonErrorResponse {
+  detail: string;
 }
 
 export interface ComparisonItemRef {
@@ -643,6 +658,13 @@ export interface ComparisonSetRead {
 export interface ComparisonSetUpdate {
   name?: string | null;
   scholarship_ids?: string[] | null;
+}
+
+export interface ComparisonSlotSummary {
+  item_type: "scholarship" | "award_offer";
+  item_id: string;
+  title: string;
+  provider: string;
 }
 
 export interface DocumentChecklistItemBase {
@@ -1900,7 +1922,10 @@ export interface components {
     ComparisonAddItemRequest: ComparisonAddItemRequest;
     ComparisonBoardReplaceRequest: ComparisonBoardReplaceRequest;
     ComparisonBoardResponse: ComparisonBoardResponse;
+    ComparisonConflictDetail: ComparisonConflictDetail;
+    ComparisonConflictResponse: ComparisonConflictResponse;
     ComparisonEligibilitySummary: ComparisonEligibilitySummary;
+    ComparisonErrorResponse: ComparisonErrorResponse;
     ComparisonItemRef: ComparisonItemRef;
     ComparisonMatrixOption: ComparisonMatrixOption;
     ComparisonMatrixRequest: ComparisonMatrixRequest;
@@ -1909,6 +1934,7 @@ export interface components {
     ComparisonSetCreate: ComparisonSetCreate;
     ComparisonSetRead: ComparisonSetRead;
     ComparisonSetUpdate: ComparisonSetUpdate;
+    ComparisonSlotSummary: ComparisonSlotSummary;
     DocumentChecklistItemBase: DocumentChecklistItemBase;
     DocumentChecklistItemCreate: DocumentChecklistItemCreate;
     DocumentChecklistItemCreateRequest: DocumentChecklistItemCreateRequest;

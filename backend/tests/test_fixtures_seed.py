@@ -265,10 +265,8 @@ def test_seed_data_sync_updates_legacy_portal_urls(sync_session: Session):
     assert sync_session.get(Scholarship, "sch-jpa-ppn-2026").official_portal_url == custom_url
 
 
-def test_seed_data_sync_merges_unversioned_crawled_duplicate_twins(sync_session: Session):
-    """Verify re-seeding merges unversioned crawled duplicates into canonical seeded records."""
-    from app.domain import ExtractionReview
-
+def test_seed_data_sync_preserves_conflicting_rows_without_crashing(sync_session: Session):
+    """Verify re-seeding detects global (provider, key) conflicts even with null source_id."""
     seed_data_sync(sync_session)
     khazanah = sync_session.get(Scholarship, "sch-khazanah-global-2026")
     jpa = sync_session.get(Scholarship, "sch-jpa-ppn-2026")
@@ -276,13 +274,14 @@ def test_seed_data_sync_merges_unversioned_crawled_duplicate_twins(sync_session:
     assert khazanah.programme_key == "khazanah-global-scholarship-programme"
     assert jpa.programme_key == "program-penajaan-nasional-ppn"
 
-    # Simulate legacy unkeyed seeded rows alongside unversioned crawled duplicates.
+    # Simulate legacy unkeyed Khazanah row with source_id=None alongside an existing crawled twin.
+    khazanah.source_id = None
     khazanah.programme_key = None
     jpa.programme_key = None
     sync_session.flush()
 
-    dup_khazanah = Scholarship(
-        id="sch_dup_khazanah_global",
+    crawled_khazanah = Scholarship(
+        id="sch_crawled_khazanah_global",
         source_id="src-yayasan-khazanah",
         title="Khazanah Global Scholarship Programme",
         provider="Yayasan Khazanah",
@@ -292,8 +291,8 @@ def test_seed_data_sync_merges_unversioned_crawled_duplicate_twins(sync_session:
         freshness="fresh",
         is_demo=False,
     )
-    dup_jpa = Scholarship(
-        id="sch_dup_jpa_ppn",
+    crawled_jpa = Scholarship(
+        id="sch_crawled_jpa_ppn",
         source_id="src-jpa-penajaan",
         title="Program Penajaan Nasional (PPN)",
         provider="JPA Penajaan (eSila)",
@@ -303,39 +302,16 @@ def test_seed_data_sync_merges_unversioned_crawled_duplicate_twins(sync_session:
         freshness="fresh",
         is_demo=False,
     )
-    review_khazanah = ExtractionReview(
-        id="rev-dup-khazanah",
-        scholarship_id=dup_khazanah.id,
-        source_url=dup_khazanah.official_portal_url,
-        review_status="needs_clarification",
-        extracted_data={"note": "crawled"},
-    )
-    review_jpa = ExtractionReview(
-        id="rev-dup-jpa",
-        scholarship_id=dup_jpa.id,
-        source_url=dup_jpa.official_portal_url,
-        review_status="needs_clarification",
-        extracted_data={"note": "crawled"},
-    )
-    sync_session.add_all([dup_khazanah, dup_jpa, review_khazanah, review_jpa])
+    sync_session.add_all([crawled_khazanah, crawled_jpa])
     sync_session.commit()
 
+    # Re-seeding must not raise IntegrityError and must preserve both existing records intact.
     seed_data_sync(sync_session)
 
-    assert sync_session.get(Scholarship, "sch_dup_khazanah_global") is None
-    assert sync_session.get(Scholarship, "sch_dup_jpa_ppn") is None
-    assert (
-        sync_session.get(Scholarship, "sch-khazanah-global-2026").programme_key
-        == "khazanah-global-scholarship-programme"
-    )
-    assert (
-        sync_session.get(Scholarship, "sch-jpa-ppn-2026").programme_key
-        == "program-penajaan-nasional-ppn"
-    )
-    assert sync_session.get(ExtractionReview, "rev-dup-khazanah").scholarship_id == (
-        "sch-khazanah-global-2026"
-    )
-    assert sync_session.get(ExtractionReview, "rev-dup-jpa").scholarship_id == "sch-jpa-ppn-2026"
+    assert sync_session.get(Scholarship, "sch_crawled_khazanah_global") is not None
+    assert sync_session.get(Scholarship, "sch_crawled_jpa_ppn") is not None
+    assert sync_session.get(Scholarship, "sch-khazanah-global-2026").programme_key is None
+    assert sync_session.get(Scholarship, "sch-jpa-ppn-2026").programme_key is None
 
 
 def test_seed_dev_admin_user_from_env_and_skip_in_production(

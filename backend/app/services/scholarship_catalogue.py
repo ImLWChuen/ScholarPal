@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.common_validators import normalize_and_validate_study_level
@@ -23,6 +23,7 @@ from app.domain.scholarship_discovery.schemas import ScholarshipRead
 from app.domain.shared_enums import RetrievalStatus, StudyLevel, VersionStatus
 
 _DISCOVERY_REQUIREMENT_TYPES = ("study_level", "field_of_study", "stem_field")
+_MAX_SNAPSHOT_SCAN_CHARS = 50_000
 _CYCLE_YEAR_RE = re.compile(r"(?<!\d)(20\d{2})(?!\d)")
 _CANONICAL_COVERAGE_TYPES = frozenset({"full", "partial", "convertible_loan", "bursary"})
 _YK_COVERAGE_FIELD_RE = re.compile(
@@ -95,100 +96,110 @@ _EXCERPT_BENEFIT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(r"\balumni\s*(?:&|and)\s*network\s+support\b", re.IGNORECASE),
     ),
 )
-_EXPLICIT_TUITION_PARTIAL_RE = re.compile(
-    r"\b(?:not|no|non|partial|partially|excl\w*|without|unfunded|none|except)\b",
+_EXPLICIT_TUITION_TRUE_PARTIAL_RE = re.compile(
+    r"\b(?:partial|partially|not[ \t]+fully|not[ \t]+100%|separa)\b",
+    re.IGNORECASE,
+)
+_EXPLICIT_TUITION_NEGATION_RE = re.compile(
+    r"(?:\b(?:not|no|non|never|cannot|excl\w*|without|unfunded|none|except)\b"
+    r"|(?:can|doesn|don|won|isn|aren)'t\b)",
     re.IGNORECASE,
 )
 _EXPLICIT_TUITION_FULL_RE = re.compile(r"(?:\bfull(?:y)?\b|(?<!\d)100%)", re.IGNORECASE)
+_NEGATED_FULL_PREFIX_RE = re.compile(
+    r"(?:\b(?:not|no|never|without|cannot|excludes?|excluding|except)\b"
+    r"|(?:can|doesn|don|won|isn|aren)'t\b)"
+    r"(?:[ \t]+\w+){0,3}[ \t]*$",
+    re.IGNORECASE,
+)
+_EXCLUDED_BENEFIT_CLAUSE_RE = re.compile(
+    r"\b(?:but[ \t]+)?(?:excludes?|excluding|does[ \t]+not[ \t]+(?:cover|include|provide)|"
+    r"do[ \t]+not[ \t]+(?:cover|include|provide)|(?:doesn|don)'t[ \t]+(?:cover|include|provide)|"
+    r"not[ \t]+(?:covered|included|covering|including)|"
+    r"without|except(?:[ \t]+for)?|tidak[ \t]+termasuk)\b[^.;\n]*",
+    re.IGNORECASE,
+)
 _HORIZONTAL_WS_RE = re.compile(r"[ \t]+")
-_PAREN_SPACE_RE = re.compile(r"\(\s*([^)]*?)\s*\)")
+_OPEN_PAREN_WS_RE = re.compile(r"\([ \t]+")
+_CLOSE_PAREN_WS_RE = re.compile(r"[ \t]+\)")
 _STUDY_LEVEL_ORDER: tuple[str, ...] = tuple(level.value for level in StudyLevel)
-_YK_STUDY_LEVEL_FIELD_RE = re.compile(r"(?:^|\n)\s*Study\s+Level\s+([^\n]+)", re.IGNORECASE)
+_YK_STUDY_LEVEL_FIELD_RE = re.compile(
+    r"(?:^|\n)[ \t]*Study[ \t]+Level[ \t]*(?::[ \t]*\n?[ \t]*|[ \t]+|\n[ \t]*)([^\n]+)",
+    re.IGNORECASE,
+)
 _YK_APPLICATION_CYCLE_BLOCK_RE = re.compile(
-    r"(?:^|\n)\s*Application\s+Cycle\s+(.*?)(?=\n\s*(?:Scholarship\s+Coverage|Eligible|"
-    r"Other\s+Scholarship|Disclaimer)\b|\Z)",
+    r"(?:^|\n)[ \t]*Application[ \t]+Cycle\s+(.{1,800}?)"
+    r"(?=\n[ \t]*(?:Scholarship[ \t]+Coverage|Eligible|Other[ \t]+Scholarship|Disclaimer)\b|\Z)",
     re.IGNORECASE | re.DOTALL,
 )
-_YK_CYCLE_TRACK_RE = re.compile(r"\(\s*for\s+([^)]+?)\s*\)", re.IGNORECASE)
+_YK_CYCLE_TRACK_RE = re.compile(r"\([ \t]*for[ \t]+([^)\n]{1,120}?)[ \t]*\)", re.IGNORECASE)
 _JPA_STUDY_TARGET_RE = re.compile(
     r"(?:(?:melanjutkan|mengikuti|meneruskan|menyambung)\s+(?:pengajian|kursus)\s+"
     r"(?:di\s+|ke\s+)?peringkat\s+|berfokus\s+kepada\s+pelajar\s+peringkat\s+)"
-    r"([^\n.;]+)",
+    r"([^\n.;]{1,240})",
     re.IGNORECASE,
 )
-_NEGATED_CLAUSE_RE = re.compile(r"\btidak\s+termasuk\b", re.IGNORECASE)
+_NEGATED_CLAUSE_RE = re.compile(r"\b(?:tidak\s+termasuk|kecuali|bukan)\b", re.IGNORECASE)
+_POSTGRAD_DEGREE_PHRASE_RE = re.compile(
+    r"\b(?:post-?grad(?:uate)?|master(?:'?s)?|doctoral|doctorate|ph\.?d\.?|graduate|"
+    r"higher|advanced|research)\s+degree\b",
+    re.IGNORECASE,
+)
+
+# Shared single-source-of-truth study-level keyword groups (structured vs broad title fallback).
+_SECONDARY_TERMS = (
+    r"secondary(?:\s+(?:school|education|level|studies))?|high\s+school|"
+    r"sekolah\s+menengah|tingkatan\s+[1-5]|form\s+[1-5]|o-?levels?"
+)
+_PRE_U_BASE_TERMS = (
+    r"pre-?university|pre-?u|foundation|a-?levels?|stpm|matriculation|"
+    r"matrikulasi|asasi|persediaan|ib\s+diploma|ausmat|sace|diploma"
+)
+_PRE_U_FALLBACK_ONLY_TERMS = (
+    r"spm\s+leavers?|lepasan\s+(?:sijil\s+pelajaran\s+malaysia|spm)|"
+    r"top\s+spm\s+scorers?|pesp|petronas\s+education\s+sponsorship|"
+    r"ppn|program\s+penajaan\s+nasional"
+)
+_UNDERGRAD_BASE_TERMS = (
+    r"undergraduate|undergrad|bachelor(?:'?s)?|first\s+degree|"
+    r"ijazah\s+(?:pertama|sarjana\s+muda)|sarjana\s+muda"
+)
+_UNDERGRAD_FALLBACK_ONLY_TERMS = (
+    r"degree(?:\s+(?:programme|program|studies|level))?|tertiary\s+education|"
+    r"pesp|petronas\s+education\s+sponsorship|pidn|"
+    r"program\s+ijazah\s+dalam\s+negara|ppn|program\s+penajaan\s+nasional"
+)
+_POSTGRAD_BASE_TERMS = (
+    r"postgraduate|postgrad|master(?:'?s)?|ph\.?d\.?|doctorate|doctoral|"
+    r"ijazah\s+lanjutan|kedoktoran|sarjana(?!\s+muda)"
+)
+_POSTGRAD_FALLBACK_ONLY_TERMS = r"pil|khazanah\s+lestari|chevening|rhodes|oxbridge|ocis|cambridge"
+
 _STRUCTURED_STUDY_LEVEL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    (
-        StudyLevel.SECONDARY.value,
-        re.compile(
-            r"\b(?:secondary(?:\s+(?:school|education|level|studies))?|high\s+school|"
-            r"sekolah\s+menengah|tingkatan\s+[1-5]|form\s+[1-5]|o-?levels?)\b",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        StudyLevel.PRE_UNIVERSITY.value,
-        re.compile(
-            r"\b(?:pre-?university|pre-?u|foundation|a-?levels?|stpm|matriculation|"
-            r"matrikulasi|asasi|persediaan|ib\s+diploma|ausmat|sace|diploma)\b",
-            re.IGNORECASE,
-        ),
-    ),
+    (StudyLevel.SECONDARY.value, re.compile(rf"\b(?:{_SECONDARY_TERMS})\b", re.IGNORECASE)),
+    (StudyLevel.PRE_UNIVERSITY.value, re.compile(rf"\b(?:{_PRE_U_BASE_TERMS})\b", re.IGNORECASE)),
     (
         StudyLevel.UNDERGRADUATE.value,
-        re.compile(
-            r"\b(?:undergraduate|undergrad|bachelor(?:'?s)?|first\s+degree|"
-            r"ijazah\s+(?:pertama|sarjana\s+muda)|sarjana\s+muda)\b",
-            re.IGNORECASE,
-        ),
+        re.compile(rf"\b(?:{_UNDERGRAD_BASE_TERMS})\b", re.IGNORECASE),
     ),
-    (
-        StudyLevel.POSTGRADUATE.value,
-        re.compile(
-            r"\b(?:postgraduate|postgrad|master(?:'?s)?|ph\.?d\.?|doctorate|doctoral|"
-            r"ijazah\s+lanjutan|kedoktoran|sarjana(?!\s+muda))\b",
-            re.IGNORECASE,
-        ),
-    ),
+    (StudyLevel.POSTGRADUATE.value, re.compile(rf"\b(?:{_POSTGRAD_BASE_TERMS})\b", re.IGNORECASE)),
 )
 _STUDY_LEVEL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    (
-        StudyLevel.SECONDARY.value,
-        re.compile(
-            r"\b(?:secondary(?:\s+(?:school|education|level|studies))?|high\s+school|"
-            r"sekolah\s+menengah|tingkatan\s+[1-5]|form\s+[1-5]|o-?levels?)\b",
-            re.IGNORECASE,
-        ),
-    ),
+    (StudyLevel.SECONDARY.value, re.compile(rf"\b(?:{_SECONDARY_TERMS})\b", re.IGNORECASE)),
     (
         StudyLevel.PRE_UNIVERSITY.value,
-        re.compile(
-            r"\b(?:pre-?university|pre-?u|foundation|a-?levels?|stpm|matriculation|"
-            r"matrikulasi|asasi|persediaan|ib\s+diploma|ausmat|sace|diploma|"
-            r"spm\s+leavers?|lepasan\s+(?:sijil\s+pelajaran\s+malaysia|spm)|"
-            r"top\s+spm\s+scorers?|pesp|petronas\s+education\s+sponsorship|"
-            r"ppn|program\s+penajaan\s+nasional)\b",
-            re.IGNORECASE,
-        ),
+        re.compile(rf"\b(?:{_PRE_U_BASE_TERMS}|{_PRE_U_FALLBACK_ONLY_TERMS})\b", re.IGNORECASE),
     ),
     (
         StudyLevel.UNDERGRADUATE.value,
         re.compile(
-            r"\b(?:undergraduate|undergrad|bachelor(?:'?s)?|first\s+degree|"
-            r"degree(?:\s+(?:programme|program|studies|level))?|"
-            r"ijazah\s+(?:pertama|sarjana\s+muda)|sarjana\s+muda|tertiary\s+education|"
-            r"pesp|petronas\s+education\s+sponsorship|pidn|"
-            r"program\s+ijazah\s+dalam\s+negara|ppn|program\s+penajaan\s+nasional)\b",
-            re.IGNORECASE,
+            rf"\b(?:{_UNDERGRAD_BASE_TERMS}|{_UNDERGRAD_FALLBACK_ONLY_TERMS})\b", re.IGNORECASE
         ),
     ),
     (
         StudyLevel.POSTGRADUATE.value,
         re.compile(
-            r"\b(?:postgraduate|postgrad|master(?:'?s)?|ph\.?d\.?|doctorate|doctoral|"
-            r"ijazah\s+lanjutan|pil|kedoktoran|sarjana(?!\s+muda)|"
-            r"khazanah\s+lestari|chevening|rhodes|oxbridge|ocis|cambridge)\b",
-            re.IGNORECASE,
+            rf"\b(?:{_POSTGRAD_BASE_TERMS}|{_POSTGRAD_FALLBACK_ONLY_TERMS})\b", re.IGNORECASE
         ),
     ),
 )
@@ -285,7 +296,13 @@ def extract_study_levels_from_text(*texts: str | None) -> list[str]:
     combined = " ".join(t.strip() for t in texts if isinstance(t, str) and t.strip())
     if not combined:
         return []
-    return _match_patterns(combined, _STUDY_LEVEL_PATTERNS)
+    found: set[str] = set()
+    undergrad_text = _POSTGRAD_DEGREE_PHRASE_RE.sub(" ", combined)
+    for level, pattern in _STUDY_LEVEL_PATTERNS:
+        target = undergrad_text if level == StudyLevel.UNDERGRADUATE.value else combined
+        if pattern.search(target):
+            found.add(level)
+    return _order_canonical_study_levels(found)
 
 
 def _extract_structured_study_levels_from_snapshot(snapshot: str) -> tuple[bool, list[str]]:
@@ -325,7 +342,9 @@ def _extract_structured_study_levels_from_snapshot(snapshot: str) -> tuple[bool,
         prefix = normalized[max(0, match.start() - 30) : match.start()]
         if _NEGATED_CLAUSE_RE.search(prefix):
             continue
-        target_clauses.append(match.group(1))
+        positive_clause = _NEGATED_CLAUSE_RE.split(match.group(1), maxsplit=1)[0].strip()
+        if positive_clause:
+            target_clauses.append(positive_clause)
     if target_clauses:
         levels = _match_patterns(" ".join(target_clauses), _STRUCTURED_STUDY_LEVEL_PATTERNS)
         return bool(levels), levels
@@ -364,7 +383,8 @@ def _append_unique_strings(target: list[str], value: Any) -> None:
 
 def _normalize_inline_ws(text: str) -> str:
     collapsed = _HORIZONTAL_WS_RE.sub(" ", text).strip()
-    return _PAREN_SPACE_RE.sub(r"(\1)", collapsed)
+    collapsed = _OPEN_PAREN_WS_RE.sub("(", collapsed)
+    return _CLOSE_PAREN_WS_RE.sub(")", collapsed)
 
 
 def _extract_verbatim_sentence(
@@ -401,17 +421,31 @@ def _extract_verbatim_sentence(
     return snippet
 
 
+def _strip_excluded_clauses(text: str) -> str:
+    """Remove negative/exclusion subclauses before checking affirmative benefit inclusions."""
+    return _EXCLUDED_BENEFIT_CLAUSE_RE.sub(" ", text)
+
+
 def _classify_coverage_type_from_text(text: str) -> tuple[str | None, re.Match[str] | None]:
     """Conservatively classify coverage_type from verbatim text (partial checked before full)."""
     for cov_type, pattern in (
         ("partial", _PARTIAL_OR_NEGATED_COVERAGE_RE),
         ("convertible_loan", _CONVERTIBLE_LOAN_RE),
         ("bursary", _BURSARY_RE),
-        ("full", _FULL_COVERAGE_RE),
     ):
         match = pattern.search(text)
         if match is not None:
             return cov_type, match
+
+    affirmative_match: re.Match[str] | None = None
+    for match in _FULL_COVERAGE_RE.finditer(text):
+        prefix = text[max(0, match.start() - 40) : match.start()]
+        if _NEGATED_FULL_PREFIX_RE.search(prefix):
+            return None, None
+        if affirmative_match is None:
+            affirmative_match = match
+    if affirmative_match is not None:
+        return "full", affirmative_match
     return None, None
 
 
@@ -423,22 +457,21 @@ def _extract_verbatim_coverage_from_sources(
     if not prepared:
         return None, None, False
 
-    # 1. Explicit portal-structured fields take precedence (Yayasan Khazanah & JPA).
+    # 1. Explicit portal-structured fields take precedence (preserve exact source span).
     for text in prepared:
         yk_match = _YK_COVERAGE_FIELD_RE.search(text)
         if yk_match is not None:
-            val = yk_match.group(1).strip().capitalize()
-            cov_type = "full" if val.lower() == "full" else "partial"
-            return cov_type, f"Scholarship Coverage: {val}", cov_type == "full"
+            val = yk_match.group(1).strip().lower()
+            cov_type = "full" if val == "full" else "partial"
+            return cov_type, _normalize_inline_ws(yk_match.group(0)), cov_type == "full"
 
         pbu_match = _JPA_PBU_FIELD_RE.search(text)
         if pbu_match is not None:
-            val = _normalize_inline_ws(pbu_match.group(1))
-            return "convertible_loan", f"Bentuk penajaan: {val}", False
+            return "convertible_loan", _normalize_inline_ws(pbu_match.group(0)), False
 
         derm_match = _JPA_DERMASISWA_FIELD_RE.search(text)
         if derm_match is not None:
-            return "bursary", "Bentuk penajaan: Dermasiswa", False
+            return "bursary", _normalize_inline_ws(derm_match.group(0)), False
 
     # 2. General verbatim coverage phrases (conservative order: partial, loan, bursary, full).
     for text in prepared:
@@ -482,8 +515,10 @@ def _infer_coverage_type_from_existing(enriched: dict[str, Any]) -> str | None:
     if isinstance(enriched.get("tuition"), str):
         tuition_val = enriched["tuition"].strip()
         if tuition_val:
-            if _EXPLICIT_TUITION_PARTIAL_RE.search(tuition_val):
+            if _EXPLICIT_TUITION_TRUE_PARTIAL_RE.search(tuition_val):
                 return "partial"
+            if _EXPLICIT_TUITION_NEGATION_RE.search(tuition_val):
+                return None
             if _EXPLICIT_TUITION_FULL_RE.search(tuition_val):
                 return "full"
     return None
@@ -506,15 +541,17 @@ def _apply_excerpt_fields(
     if not source_excerpt:
         return
 
-    if not has_tuition and _EXCERPT_TUITION_RE.search(source_excerpt):
-        if not _PARTIAL_OR_NEGATED_COVERAGE_RE.search(source_excerpt):
+    affirmative_excerpt = _strip_excluded_clauses(source_excerpt)
+
+    if not has_tuition and _EXCERPT_TUITION_RE.search(affirmative_excerpt):
+        if not _PARTIAL_OR_NEGATED_COVERAGE_RE.search(affirmative_excerpt):
             enriched["tuition"] = "Tuition fees included"
 
     has_allowance = any(
         enriched.get(k) is not None and enriched.get(k) != ""
         for k in ("monthly_allowance", "monthly_stipend", "stipend", "living_allowance")
     )
-    if not has_allowance and _EXCERPT_LIVING_RE.search(source_excerpt):
+    if not has_allowance and _EXCERPT_LIVING_RE.search(affirmative_excerpt):
         enriched["living_allowance"] = True
 
     has_other_benefits = (
@@ -522,7 +559,9 @@ def _apply_excerpt_fields(
     )
     if not has_other_benefits:
         literal_benefits = [
-            label for label, pattern in _EXCERPT_BENEFIT_PATTERNS if pattern.search(source_excerpt)
+            label
+            for label, pattern in _EXCERPT_BENEFIT_PATTERNS
+            if pattern.search(affirmative_excerpt)
         ]
         if literal_benefits:
             enriched["other_benefits"] = literal_benefits
@@ -550,9 +589,10 @@ def _enrich_coverage_details(
     )
 
     # Extract verbatim portal quote and literal benefit items strictly from crawled snapshot.
-    if (needs_type or needs_excerpt) and cleaned_snapshot:
+    bounded_snapshot = cleaned_snapshot[:_MAX_SNAPSHOT_SCAN_CHARS] if cleaned_snapshot else None
+    if (needs_type or needs_excerpt) and bounded_snapshot:
         cov_type, source_excerpt, is_yk_full = _extract_verbatim_coverage_from_sources(
-            cleaned_snapshot
+            bounded_snapshot
         )
         if needs_type and cov_type is not None:
             enriched["coverage_type"] = cov_type
@@ -581,9 +621,10 @@ def _resolve_study_levels(
     if explicit_levels:
         return explicit_levels
 
-    if retrieval_snapshot:
+    bounded_snapshot = retrieval_snapshot[:_MAX_SNAPSHOT_SCAN_CHARS] if retrieval_snapshot else None
+    if bounded_snapshot:
         has_authoritative, structured_levels = _extract_structured_study_levels_from_snapshot(
-            retrieval_snapshot
+            bounded_snapshot
         )
         if has_authoritative:
             return structured_levels
@@ -595,61 +636,77 @@ def _resolve_study_levels(
         coverage.get("summary") if isinstance(coverage.get("summary"), str) else None,
         coverage.get("notes") if isinstance(coverage.get("notes"), str) else None,
     )
-    if not resolved and retrieval_snapshot:
-        resolved = extract_study_levels_from_text(retrieval_snapshot)
+    if not resolved and bounded_snapshot:
+        resolved = extract_study_levels_from_text(bounded_snapshot)
     return resolved
 
 
 async def _load_url_fallback_retrievals(
     db: AsyncSession,
-    candidate_urls: Sequence[str],
-) -> dict[str, tuple[datetime | None, str]]:
-    """Load latest successful snapshot for 1-to-1 portal URLs, skipping multi-programme hubs."""
-    unique_urls = list(dict.fromkeys(u for u in candidate_urls if u))
-    if not unique_urls:
+    candidate_pairs: Sequence[tuple[str | None, str]],
+) -> dict[tuple[str, str], tuple[datetime | None, str]]:
+    """Load latest non-empty snapshot in SQL for unique 1-to-1 (source_id, portal_url) records."""
+    unique_pairs = list(
+        dict.fromkeys((src_id, url) for src_id, url in candidate_pairs if src_id and url)
+    )
+    if not unique_pairs:
         return {}
 
-    # Guard against cross-contamination on shared hub pages (e.g. BNM careers/scholarships).
-    url_rows = (
-        await db.execute(
-            select(Scholarship.official_portal_url, Scholarship.programme_key).where(
-                Scholarship.official_portal_url.in_(unique_urls),
-                *published_scholarship_filter(include_demo=False),
-            )
+    unique_urls = list(dict.fromkeys(url for _, url in unique_pairs))
+    # Require a single published scholarship per URL to prevent cross-programme leakage.
+    url_counts = await db.execute(
+        select(Scholarship.official_portal_url, func.count(Scholarship.id))
+        .where(
+            Scholarship.official_portal_url.in_(unique_urls),
+            *published_scholarship_filter(include_demo=False),
         )
-    ).all()
-    keys_by_url: dict[str, set[str]] = {}
-    counts_by_url: dict[str, int] = {}
-    for url, prog_key in url_rows:
-        counts_by_url[url] = counts_by_url.get(url, 0) + 1
-        if prog_key:
-            keys_by_url.setdefault(url, set()).add(prog_key)
-
-    safe_urls = [
-        url
-        for url in unique_urls
-        if len(keys_by_url.get(url, set())) <= 1
-        and not (len(keys_by_url.get(url, set())) == 0 and counts_by_url.get(url, 0) > 1)
-    ]
-    if not safe_urls:
+        .group_by(Scholarship.official_portal_url)
+    )
+    counts_by_url: dict[str, int] = dict(url_counts.all())
+    safe_pairs = [(src_id, url) for src_id, url in unique_pairs if counts_by_url.get(url, 0) == 1]
+    if not safe_pairs:
         return {}
 
+    safe_source_ids = list(dict.fromkeys(src_id for src_id, _ in safe_pairs))
+    safe_urls = list(dict.fromkeys(url for _, url in safe_pairs))
+    ranked = (
+        select(
+            Retrieval.source_id.label("source_id"),
+            Retrieval.url.label("url"),
+            Retrieval.retrieved_at.label("retrieved_at"),
+            func.substr(Retrieval.cleaned_snapshot, 1, _MAX_SNAPSHOT_SCAN_CHARS).label(
+                "cleaned_snapshot"
+            ),
+            func.row_number()
+            .over(
+                partition_by=(Retrieval.source_id, Retrieval.url),
+                order_by=(Retrieval.retrieved_at.desc(), Retrieval.id.desc()),
+            )
+            .label("rn"),
+        )
+        .where(
+            Retrieval.source_id.in_(safe_source_ids),
+            Retrieval.url.in_(safe_urls),
+            tuple_(Retrieval.source_id, Retrieval.url).in_(safe_pairs),
+            Retrieval.status == RetrievalStatus.SUCCESS.value,
+            Retrieval.cleaned_snapshot.is_not(None),
+            func.substr(func.ltrim(Retrieval.cleaned_snapshot), 1, 1) != "",
+        )
+        .subquery()
+    )
     ret_rows = (
         await db.execute(
-            select(Retrieval.url, Retrieval.retrieved_at, Retrieval.cleaned_snapshot)
-            .where(
-                Retrieval.url.in_(safe_urls),
-                Retrieval.status == RetrievalStatus.SUCCESS.value,
-                Retrieval.cleaned_snapshot.is_not(None),
-            )
-            .order_by(Retrieval.url, Retrieval.retrieved_at.desc(), Retrieval.id.desc())
+            select(
+                ranked.c.source_id,
+                ranked.c.url,
+                ranked.c.retrieved_at,
+                ranked.c.cleaned_snapshot,
+            ).where(ranked.c.rn == 1)
         )
     ).all()
-    latest_by_url: dict[str, tuple[datetime | None, str]] = {}
-    for url, ret_at, snapshot in ret_rows:
-        if url not in latest_by_url and snapshot:
-            latest_by_url[url] = (ret_at, snapshot)
-    return latest_by_url
+    return {
+        (src_id, url): (ret_at, snapshot) for src_id, url, ret_at, snapshot in ret_rows if snapshot
+    }
 
 
 async def _hydrate_published_scholarships(
@@ -690,32 +747,54 @@ async def _hydrate_published_scholarships(
     )
     retrieval_at_by_id: dict[str, datetime] = {}
     retrieval_snapshot_by_id: dict[str, str] = {}
+    shared_retrieval_ids: set[str] = set()
     if retrieval_ids:
         ret_rows = (
             await db.execute(
-                select(Retrieval.id, Retrieval.retrieved_at, Retrieval.cleaned_snapshot).where(
-                    Retrieval.id.in_(retrieval_ids)
-                )
+                select(
+                    Retrieval.id,
+                    Retrieval.retrieved_at,
+                    func.substr(Retrieval.cleaned_snapshot, 1, _MAX_SNAPSHOT_SCAN_CHARS),
+                ).where(Retrieval.id.in_(retrieval_ids))
             )
         ).all()
         for ret_id, ret_at, snapshot in ret_rows:
             if ret_at is not None:
                 retrieval_at_by_id[ret_id] = ret_at
-            if snapshot:
+            if snapshot and snapshot.strip():
                 retrieval_snapshot_by_id[ret_id] = snapshot
 
-    # Fallback: for unlinked scholarships, read latest successful snapshot by 1-to-1 portal URL.
-    urls_needing_snapshot = [
-        sch.official_portal_url
+        # Identify retrievals shared across multiple scholarships (multi-programme hub snapshots).
+        shared_rows = (
+            (
+                await db.execute(
+                    select(ScholarshipVersion.retrieval_id)
+                    .where(ScholarshipVersion.retrieval_id.in_(retrieval_ids))
+                    .group_by(ScholarshipVersion.retrieval_id)
+                    .having(func.count(func.distinct(ScholarshipVersion.scholarship_id)) > 1)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        shared_retrieval_ids = {rid for rid in shared_rows if rid}
+
+    # Fallback: for unlinked scholarships, read latest successful snapshot by 1-to-1 (source, URL).
+    pairs_needing_snapshot = [
+        (sch.source_id, sch.official_portal_url)
         for sch in scholarships
-        if sch.official_portal_url
+        if sch.source_id
+        and sch.official_portal_url
         and (
             (ver := latest_version_by_sch.get(sch.id)) is None
             or not ver.retrieval_id
-            or ver.retrieval_id not in retrieval_snapshot_by_id
+            or (
+                ver.retrieval_id not in retrieval_snapshot_by_id
+                and ver.retrieval_id not in shared_retrieval_ids
+            )
         )
     ]
-    fallback_by_url = await _load_url_fallback_retrievals(db, urls_needing_snapshot)
+    fallback_by_pair = await _load_url_fallback_retrievals(db, pairs_needing_snapshot)
 
     source_ids = list({sch.source_id for sch in scholarships if sch.source_id})
     source_at_by_id: dict[str, datetime] = {}
@@ -731,10 +810,19 @@ async def _hydrate_published_scholarships(
     for sch in scholarships:
         ver = latest_version_by_sch.get(sch.id)
         effective_title = resolve_effective_title(sch, ver) or sch.title
-        linked_snapshot = (
-            retrieval_snapshot_by_id.get(ver.retrieval_id) if ver and ver.retrieval_id else None
+        is_shared_linked = bool(
+            ver and ver.retrieval_id and ver.retrieval_id in shared_retrieval_ids
         )
-        fallback_ret = fallback_by_url.get(sch.official_portal_url)
+        linked_snapshot = (
+            retrieval_snapshot_by_id.get(ver.retrieval_id)
+            if ver and ver.retrieval_id and not is_shared_linked
+            else None
+        )
+        fallback_ret = (
+            fallback_by_pair.get((sch.source_id, sch.official_portal_url))
+            if sch.source_id and sch.official_portal_url and not is_shared_linked
+            else None
+        )
         retrieval_snapshot = linked_snapshot or (fallback_ret[1] if fallback_ret else None)
         enriched_coverage = _enrich_coverage_details(
             ver.coverage_details if ver else None,
@@ -789,21 +877,33 @@ async def list_published_catalogue(
 ) -> list[ScholarshipRead]:
     """List published, non-demo scholarships with their latest approved specification."""
     normalized_level = normalize_and_validate_study_level(study_level) if study_level else None
-    stmt = (
+    base_stmt = (
         select(Scholarship)
         .where(*published_scholarship_filter(include_demo=False))
         .order_by(Scholarship.title, Scholarship.id)
     )
     if normalized_level is None:
-        stmt = stmt.limit(limit)
-    else:
-        stmt = stmt.limit(max(limit, 500))
+        result = await db.scalars(base_stmt.limit(limit))
+        return await _hydrate_published_scholarships(db, list(result.all()))
 
-    result = await db.scalars(stmt)
-    hydrated = await _hydrate_published_scholarships(db, list(result.all()))
-    if normalized_level is not None:
-        hydrated = [item for item in hydrated if normalized_level in item.study_levels][:limit]
-    return hydrated
+    # Scan ordered batches until `limit` study-level matches are collected or catalogue ends.
+    matched: list[ScholarshipRead] = []
+    batch_size = max(limit * 2, 100)
+    offset = 0
+    while len(matched) < limit:
+        batch = list((await db.scalars(base_stmt.offset(offset).limit(batch_size))).all())
+        if not batch:
+            break
+        hydrated_batch = await _hydrate_published_scholarships(db, batch)
+        for item in hydrated_batch:
+            if normalized_level in item.study_levels:
+                matched.append(item)
+                if len(matched) >= limit:
+                    break
+        if len(batch) < batch_size:
+            break
+        offset += batch_size
+    return matched
 
 
 async def get_published_catalogue_item(

@@ -17,7 +17,9 @@ from app.domain.comparison.schemas import (
     ComparisonAddItemRequest,
     ComparisonBoardReplaceRequest,
     ComparisonBoardResponse,
+    ComparisonConflictResponse,
     ComparisonCostInput,
+    ComparisonErrorResponse,
     ComparisonItemRef,
     ComparisonItemType,
     ComparisonMatrixRequest,
@@ -75,6 +77,18 @@ Database = Annotated[AsyncSession, Depends(get_db)]
 CostQuery = Annotated[ComparisonCostInput, Query()]
 
 
+_NOT_FOUND_RESPONSE: dict[int | str, dict[str, Any]] = {
+    404: {"model": ComparisonErrorResponse, "description": "Referenced comparison item not found"},
+}
+_ADD_ITEM_RESPONSES: dict[int | str, dict[str, Any]] = {
+    **_NOT_FOUND_RESPONSE,
+    409: {
+        "model": ComparisonConflictResponse,
+        "description": "Comparison board is full or item already exists on the board",
+    },
+}
+
+
 @router.get("/current", response_model=ComparisonBoardResponse)
 async def get_current(
     current_user: Student, db: Database, cost: CostQuery
@@ -82,21 +96,27 @@ async def get_current(
     return await comparison_service.get_current(db, current_user.id, cost)
 
 
-@router.put("/current", response_model=ComparisonBoardResponse)
+@router.put("/current", response_model=ComparisonBoardResponse, responses=_NOT_FOUND_RESPONSE)
 async def replace_current(
     body: ComparisonBoardReplaceRequest, current_user: Student, db: Database
 ) -> ComparisonBoardResponse:
     return await comparison_service.replace_board(db, current_user.id, body)
 
 
-@router.post("/current/items", response_model=ComparisonBoardResponse)
+@router.post(
+    "/current/items", response_model=ComparisonBoardResponse, responses=_ADD_ITEM_RESPONSES
+)
 async def add_item(
     body: ComparisonAddItemRequest, current_user: Student, db: Database
 ) -> ComparisonBoardResponse:
     return await comparison_service.add_or_replace_item(db, current_user.id, body)
 
 
-@router.delete("/current/items/{item_type}/{item_id}", response_model=ComparisonBoardResponse)
+@router.delete(
+    "/current/items/{item_type}/{item_id}",
+    response_model=ComparisonBoardResponse,
+    responses=_NOT_FOUND_RESPONSE,
+)
 async def remove_item(
     item_type: ComparisonItemType,
     item_id: Annotated[str, Path(min_length=1, max_length=128)],
@@ -113,7 +133,7 @@ async def remove_item(
     return await comparison_service.remove_item(db, current_user.id, target, cost)
 
 
-@router.post("/matrix", response_model=ComparisonMatrixResponse)
+@router.post("/matrix", response_model=ComparisonMatrixResponse, responses=_NOT_FOUND_RESPONSE)
 async def build_matrix(
     body: ComparisonMatrixRequest, current_user: Student, db: Database
 ) -> ComparisonMatrixResponse:

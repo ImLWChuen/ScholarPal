@@ -21,6 +21,7 @@ import {
   formatFieldsOfStudy,
   formatStudyLevels,
   parseScholarshipCoverage,
+  sanitizeExternalPortalUrl,
 } from "../utils/scholarshipCoverage";
 
 export interface ComparisonOption {
@@ -110,19 +111,25 @@ export const ComparisonPage: React.FC = () => {
     }
   };
 
-  const comparedOptions: ComparisonOption[] = [];
+  const comparedOptions = useMemo<ComparisonOption[]>(() => {
+    const scholarshipById = new Map(allScholarships.map((s) => [s.id, s]));
+    const activeAppByScholarshipId = new Map(
+      applications
+        .filter((a) => a.stage !== ApplicationStage.WITHDRAWN)
+        .map((a) => [a.scholarship_id, a])
+    );
 
-  const effectiveScholarshipIds = comparisonIds.slice(0, includePersonalOffer ? 2 : 3);
-  effectiveScholarshipIds.forEach((schId) => {
-    const sch = allScholarships.find((s) => s.id === schId) ?? extraScholarshipsById[schId];
-    if (sch) {
-      const app = applications.find(
-        (a) => a.scholarship_id === sch.id && a.stage !== ApplicationStage.WITHDRAWN
-      );
+    const options: ComparisonOption[] = [];
+    const effectiveScholarshipIds = comparisonIds.slice(0, includePersonalOffer ? 2 : 3);
+
+    for (const schId of effectiveScholarshipIds) {
+      const sch = scholarshipById.get(schId) ?? extraScholarshipsById[schId];
+      if (!sch) continue;
+      const app = activeAppByScholarshipId.get(sch.id);
       const readiness = app?.readiness ?? null;
       const coverage = parseScholarshipCoverage(sch.coverage_details);
 
-      comparedOptions.push({
+      options.push({
         id: sch.id,
         title: sch.title,
         provider: sch.provider,
@@ -138,36 +145,50 @@ export const ComparisonPage: React.FC = () => {
         studyLevels: formatStudyLevels(sch),
         fieldsOfStudy: formatFieldsOfStudy(sch),
         applicationCycle: sch.application_cycle ?? "Current",
-        officialPortalUrl: sch.official_portal_url,
+        officialPortalUrl: sanitizeExternalPortalUrl(sch.official_portal_url) ?? undefined,
         readiness,
         readyDocs: readiness?.ready_count ?? 0,
         totalDocs: readiness?.total_required ?? 0,
       });
     }
-  });
 
-  if (includePersonalOffer && comparedOptions.length < 3) {
-    comparedOptions.push({
-      id: "personal-offer-custom",
-      title: personalOfferTitle,
-      provider: personalOfferProvider,
-      isPersonalOffer: true,
-      coverageTier: "full",
-      tuitionLabel: personalTuitionLabel,
-      tuitionIsFull: true,
-      monthlyAllowanceLabel: `RM ${personalAllowance.toLocaleString()} / month`,
-      coverageSummary: `Tuition + RM ${personalAllowance.toLocaleString()}/month allowance`,
-      bondYears: personalBondYears,
-      bondLabel: "Bond-Free",
-      bondNotes: personalBondNotes,
-      studyLevels: "Undergraduate",
-      fieldsOfStudy: "All fields",
-      applicationCycle: "Direct Faculty Offer",
-      readiness: null,
-      readyDocs: 3,
-      totalDocs: 3,
-    });
-  }
+    if (includePersonalOffer && options.length < 3) {
+      options.push({
+        id: "personal-offer-custom",
+        title: personalOfferTitle,
+        provider: personalOfferProvider,
+        isPersonalOffer: true,
+        coverageTier: "full",
+        tuitionLabel: personalTuitionLabel,
+        tuitionIsFull: true,
+        monthlyAllowanceLabel: `RM ${personalAllowance.toLocaleString()} / month`,
+        coverageSummary: `Tuition + RM ${personalAllowance.toLocaleString()}/month allowance`,
+        bondYears: personalBondYears,
+        bondLabel: "Bond-Free",
+        bondNotes: personalBondNotes,
+        studyLevels: "Undergraduate",
+        fieldsOfStudy: "All fields",
+        applicationCycle: "Direct Faculty Offer",
+        readiness: null,
+        readyDocs: 3,
+        totalDocs: 3,
+      });
+    }
+
+    return options;
+  }, [
+    allScholarships,
+    applications,
+    comparisonIds,
+    extraScholarshipsById,
+    includePersonalOffer,
+    personalAllowance,
+    personalBondNotes,
+    personalBondYears,
+    personalOfferProvider,
+    personalOfferTitle,
+    personalTuitionLabel,
+  ]);
 
   return (
     <div className="page-comparison">

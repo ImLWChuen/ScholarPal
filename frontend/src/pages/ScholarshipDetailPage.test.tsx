@@ -3,7 +3,10 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { ApiError } from "../api/client";
-import { parseScholarshipCoverage } from "../utils/scholarshipCoverage";
+import {
+  parseScholarshipCoverage,
+  sanitizeExternalPortalUrl,
+} from "../utils/scholarshipCoverage";
 import { ScholarshipDetailPage } from "./ScholarshipDetailPage";
 
 const sampleScholarship = {
@@ -339,10 +342,35 @@ describe("Scholarship detail backend integration", () => {
     expect(standalonePartial.coverageTier).toBe("partial");
     expect(standalonePartial.coverageTierLabel).toBe("Partial Coverage");
 
+    const negatedFullSummary = parseScholarshipCoverage({
+      summary: "This award does not cover full tuition.",
+    });
+    expect(negatedFullSummary.coverageTier).toBeNull();
+
+    const contractedNegatedTuition = parseScholarshipCoverage({
+      tuition: "Doesn't cover full tuition",
+    });
+    expect(contractedNegatedTuition.tuitionIsFull).toBe(false);
+    expect(contractedNegatedTuition.coverageTier).toBeNull();
+
     const empty = parseScholarshipCoverage(null);
     expect(empty.coverageTier).toBeNull();
     expect(empty.coverageTierLabel).toBeNull();
     expect(empty.sourceExcerpt).toBeNull();
     expect(empty.coverageSummary).toBeNull();
+  });
+
+  it("blocks unsafe non-http(s) schemes in external portal URLs", () => {
+    expect(sanitizeExternalPortalUrl("https://penajaan.jpa.gov.my/ppn.html")).toBe(
+      "https://penajaan.jpa.gov.my/ppn.html",
+    );
+    expect(sanitizeExternalPortalUrl("http://localhost:9000/portal")).toBe(
+      "http://localhost:9000/portal",
+    );
+    expect(sanitizeExternalPortalUrl("javascript:alert(1)")).toBeNull();
+    expect(sanitizeExternalPortalUrl("data:text/html,<script>alert(1)</script>")).toBeNull();
+    expect(sanitizeExternalPortalUrl("vbscript:msgbox(1)")).toBeNull();
+    expect(sanitizeExternalPortalUrl("")).toBeNull();
+    expect(sanitizeExternalPortalUrl(null)).toBeNull();
   });
 });

@@ -61,6 +61,7 @@ import {
   formatScholarshipDate,
   formatStudyLevels,
   parseScholarshipCoverage,
+  sanitizeExternalPortalUrl,
 } from "../utils/scholarshipCoverage";
 
 export const ScholarshipDetailPage: React.FC = () => {
@@ -211,6 +212,7 @@ export const ScholarshipDetailPage: React.FC = () => {
   }
 
   const coverage = parseScholarshipCoverage(scholarship.coverage_details);
+  const safePortalUrl = sanitizeExternalPortalUrl(scholarship.official_portal_url);
   const scholarshipFreshness =
     (scholarship.freshness as FreshnessStatus | undefined) ?? FreshnessStatus.FRESH;
 
@@ -527,14 +529,16 @@ export const ScholarshipDetailPage: React.FC = () => {
         </div>
 
         <div className="header-actions-col">
-          <a
-            href={scholarship.official_portal_url}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="btn-portal-official"
-          >
-            Visit Official Portal <ExternalLink size={16} style={{ marginLeft: 6 }} />
-          </a>
+          {safePortalUrl && (
+            <a
+              href={safePortalUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="btn-portal-official"
+            >
+              Visit Official Portal <ExternalLink size={16} style={{ marginLeft: 6 }} />
+            </a>
+          )}
           <div className="portal-rule-disclaimer">
             <ShieldAlert size={14} />
             <span>
@@ -685,9 +689,11 @@ export const ScholarshipDetailPage: React.FC = () => {
                   <details>
                     <summary>View evidence</summary>
                     <blockquote>{item.source_excerpt || "Source excerpt unavailable."}</blockquote>
-                    <a href={scholarship.official_portal_url} target="_blank" rel="noopener noreferrer">
-                      Official provider portal
-                    </a>
+                    {safePortalUrl && (
+                      <a href={safePortalUrl} target="_blank" rel="noopener noreferrer">
+                        Official provider portal
+                      </a>
+                    )}
                   </details>
                 </article>
               ))
@@ -1274,7 +1280,11 @@ export const ScholarshipDetailPage: React.FC = () => {
               )}
               {coverage.sourceExcerpt && (
                 <div className="spec-item">
-                  <span className="spec-label">Source Quote (Official Portal):</span>
+                  <span className="spec-label">
+                    {scholarship.approved_version_id
+                      ? "Source Quote (Official Portal):"
+                      : "Portal Excerpt (Unverified Crawl):"}
+                  </span>
                   <span className="spec-val">
                     <blockquote
                       style={{
