@@ -241,7 +241,7 @@ async def test_admin_reviews_rbac_and_detail_with_jev_evidence(
 
 
 @pytest.mark.asyncio
-async def test_correct_and_reverify_draft(async_client, async_db):
+async def test_correct_and_reverify_draft(async_client, async_db, monkeypatch):
     ctx = await _seed_admin_review_fixtures(async_db)
     headers = {"Authorization": f"Bearer {ctx['admin1_token']}"}
     quote = "Maximum age of 21 years as at the enrolment date."
@@ -282,6 +282,7 @@ async def test_correct_and_reverify_draft(async_client, async_db):
     for bad in (
         {},
         {"expected_status": "draft"},
+        {"expected_revision": "alone"},
         {"clear_deadline": True, "deadline": "2027-08-01"},
         {"requirements": [{**rule, "id": "a"}, {**rule, "id": "a"}]},
     ):
@@ -309,6 +310,17 @@ async def test_correct_and_reverify_draft(async_client, async_db):
         event["changes"]["before"]["title"] == "Original"
         and event["changes"]["after"]["title"] == "Revised"
     )
+    from app.repositories.audit_repository import audit_log_repository
+
+    async def check_atomic(db, **kwargs):
+        assert kwargs["commit"] is False
+        raise RuntimeError("Simulated audit failure")
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr(audit_log_repository, "record_event", check_atomic)
+        with pytest.raises(RuntimeError, match="Simulated audit failure"):
+            await verify()
+    assert (await async_client.get(url, headers=headers)).json()["evidence_checks"] == []
     verified = await verify()
     assert verified.status_code == 200, verified.text
     data = verified.json()
@@ -342,13 +354,38 @@ async def test_correct_and_reverify_draft(async_client, async_db):
         keep: "supported",
         edit: "contradicted",
     }
-    assert data["audit_history"][-1]["changes"] == {"checked_count": 2}
+    assert data["audit_history"][-1]["changes"] == {"checked_count": 2, "skipped_stale_count": 0}
     assert data["audit_history"][-1]["action"] == "evidence_reverified"
     async with async_db() as db:
+        db.add(
+            ScholarshipVersion(
+                id="newer",
+                scholarship_id="sch-edit",
+                title="Newer",
+                application_cycle="2028",
+                version_number=2,
+                status="approved",
+            )
+        )
+        await db.commit()
         parent = await db.get(Scholarship, "sch-edit")
         assert parent.title == "Published" and parent.deadline is None and parent.status == "open"
+    assert (await patch({"application_cycle": "2028"})).status_code == 409
+    token = data["content_revision"]
+    assert len(token) == 64
+    changed = await patch(
+        {"expected_revision": token, "requirements": [{**rule, "id": keep, "is_mandatory": False}]}
+    )
+    assert changed.status_code == 200
+    assert changed.json()["evidence_checks"] == []
+    assert (await patch({"expected_revision": token, "title": "Stale"})).status_code == 409
+    decision = {"decision": "reject", "expected_revision": token}
     assert (
-        await async_client.post(url + "/decision", headers=headers, json={"decision": "reject"})
+        await async_client.post(url + "/decision", headers=headers, json=decision)
+    ).status_code == 409
+    decision["expected_revision"] = changed.json()["content_revision"]
+    assert (
+        await async_client.post(url + "/decision", headers=headers, json=decision)
     ).status_code == 200
     assert (await patch({"title": "Another edit"})).status_code == 409
     assert (await verify()).status_code == 409

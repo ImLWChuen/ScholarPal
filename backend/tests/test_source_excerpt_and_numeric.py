@@ -171,3 +171,17 @@ def test_comparator_to_threshold(kind, op, value, text, verdict, reason):
     result = check(kind, op, value, text)
     assert result.verdict == verdict
     assert result.reason_code == reason
+
+
+@pytest.mark.parametrize("value", [60000, 5000])
+@pytest.mark.parametrize("period", ["per annum", "yearly", "setahun", "p.a.", "/yr"])
+def test_annual_period_defers(value, period):
+    result = verify_numeric_claim(
+        req_type="household_income_max",
+        operator="lte",
+        value=value,
+        source_excerpt=f"Household income not exceeding RM60,000 {period}.",
+    )
+    assert result.verdict is None
+    assert result.reason_code == "annual_income_unit_requires_review"
+    assert period in result.qualifiers

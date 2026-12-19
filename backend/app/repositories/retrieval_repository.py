@@ -285,6 +285,7 @@ class RetrievalRepository(BaseRepository[Retrieval]):
         db: AsyncSession,
         *,
         provider: str,
+        source_id: str | None = None,
         programme_key: str | None = None,
         official_portal_url: str | None = None,
         title: str | None = None,
@@ -293,8 +294,11 @@ class RetrievalRepository(BaseRepository[Retrieval]):
         Match a Scholarship using stable provider + programme_key first,
         then portal URL (only adopting a legacy unkeyed row when title also matches).
         """
+        scoped = select(Scholarship)
+        if source_id is not None:
+            scoped = scoped.where(Scholarship.source_id == source_id)
         if programme_key:
-            stmt = select(Scholarship).where(
+            stmt = scoped.where(
                 Scholarship.provider == provider,
                 Scholarship.programme_key == programme_key,
             )
@@ -304,7 +308,7 @@ class RetrievalRepository(BaseRepository[Retrieval]):
 
             legacy_key_variants = _programme_key_legacy_variants(programme_key)
             if legacy_key_variants:
-                variant_stmt = select(Scholarship).where(
+                variant_stmt = scoped.where(
                     Scholarship.provider == provider,
                     Scholarship.programme_key.in_(legacy_key_variants),
                 )
@@ -318,7 +322,7 @@ class RetrievalRepository(BaseRepository[Retrieval]):
                             return candidate
 
             if official_portal_url and title:
-                legacy_stmt = select(Scholarship).where(
+                legacy_stmt = scoped.where(
                     Scholarship.provider == provider,
                     Scholarship.official_portal_url == official_portal_url,
                     Scholarship.programme_key.is_(None),
@@ -335,7 +339,7 @@ class RetrievalRepository(BaseRepository[Retrieval]):
 
         if official_portal_url:
             if title:
-                exact_stmt = select(Scholarship).where(
+                exact_stmt = scoped.where(
                     Scholarship.provider == provider,
                     Scholarship.official_portal_url == official_portal_url,
                     Scholarship.title == title,
@@ -344,7 +348,7 @@ class RetrievalRepository(BaseRepository[Retrieval]):
                 if exact is not None:
                     return exact
 
-            url_stmt = select(Scholarship).where(
+            url_stmt = scoped.where(
                 Scholarship.provider == provider,
                 Scholarship.official_portal_url == official_portal_url,
                 Scholarship.programme_key.is_(None),
@@ -370,6 +374,7 @@ class RetrievalRepository(BaseRepository[Retrieval]):
         """Atomically resolve or create a Scholarship record for (provider, programme_key)."""
         existing = await self.find_scholarship(
             db,
+            source_id=source_id,
             provider=provider,
             programme_key=programme_key,
             official_portal_url=official_portal_url,
@@ -398,6 +403,7 @@ class RetrievalRepository(BaseRepository[Retrieval]):
         except IntegrityError:
             matched = await self.find_scholarship(
                 db,
+                source_id=source_id,
                 provider=provider,
                 programme_key=programme_key,
                 official_portal_url=official_portal_url,

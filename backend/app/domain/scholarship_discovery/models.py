@@ -270,12 +270,21 @@ def published_scholarship_filter(*, include_demo: bool = False) -> tuple[Any, ..
     An open record without any version is still discoverable so the eligibility engine can return
     ``no_requirements``. A record with only draft/rejected versions is not published.
     """
+    from sqlalchemy import exists, select
+
+    from app.domain.extraction_review.models import ExtractionReview
+
+    no_extraction_reviews = ~exists(
+        select(ExtractionReview.id).where(ExtractionReview.scholarship_id == Scholarship.id)
+    )
     approved_version = Scholarship.versions.any(
         ScholarshipVersion.status == VersionStatus.APPROVED.value
     )
     no_versions = ~Scholarship.versions.any()
     clauses: list[Any] = [
-        or_(approved_version, and_(Scholarship.status == "open", no_versions)),
+        or_(
+            approved_version, and_(Scholarship.status == "open", no_versions, no_extraction_reviews)
+        ),
     ]
     if not include_demo:
         clauses.extend([Scholarship.is_demo.is_(False), Scholarship.status != "demo"])
