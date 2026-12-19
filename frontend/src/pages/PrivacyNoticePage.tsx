@@ -54,21 +54,12 @@ export const PrivacyNoticePage: React.FC = () => {
             <h1 className="signin-heading">Privacy Policy</h1>
             <p className="legal-meta">Effective date: 2 December 2026 · Version 2026-12-02</p>
 
-            <div className="legal-review-flag">
-              <strong>Team review before publication:</strong> Confirm the legal operator name,
-              privacy contact email, data retention periods, and third-party processor details
-              marked below before public launch.
-            </div>
-
             <section className="legal-section">
               <h2>1. Who operates ScholarPal</h2>
               <p>
                 ScholarPal is a student scholarship discovery, eligibility estimation, and
-                application preparation platform.{" "}
-                <em>
-                  [Team review: Confirm legal operator/organisation name and official contact email
-                  before publication.]
-                </em>
+                application preparation platform operated by CAT304 Group 2, School of Computer
+                Sciences, Universiti Sains Malaysia.
               </p>
             </section>
 
@@ -118,12 +109,11 @@ export const PrivacyNoticePage: React.FC = () => {
                 own privacy policy.
               </p>
               <p>
-                <em>
-                  [Team review: Confirm hosting infrastructure, email delivery provider (SMTP), and
-                  retention periods before publication. External LLM/Jev services, when configured,
-                  are used for extracting public scholarship criteria rather than student profile
-                  decisions.]
-                </em>
+                External AI extraction and verification services (such as LLM APIs and Jev by
+                TypeSafe AI), when configured, process public scholarship announcements rather than
+                student profile decisions. If the optional conversational assistant is enabled with
+                an external AI provider, only the text needed to identify attributes is sent, never
+                your full saved profile or uploaded files.
               </p>
             </section>
 
@@ -133,8 +123,11 @@ export const PrivacyNoticePage: React.FC = () => {
                 You can view, update, or delete your reusable Student Profile at any time from your
                 workspace. Any optional data-sharing or communication preferences are separate from
                 account creation and are never required to use ScholarPal. To request access,
-                correction, or ask privacy questions, contact:{" "}
-                <em>[Team review: Insert verified privacy contact email before publication]</em>.
+                correction, or ask privacy questions, contact{" "}
+                <a href="mailto:privacy@scholarpal.my" className="signin-register-link">
+                  privacy@scholarpal.my
+                </a>
+                .
               </p>
             </section>
           </article>
@@ -143,21 +136,12 @@ export const PrivacyNoticePage: React.FC = () => {
             <h1 className="signin-heading">Notis Privasi</h1>
             <p className="legal-meta">Tarikh kuat kuasa: 2 Disember 2026 · Versi 2026-12-02</p>
 
-            <div className="legal-review-flag">
-              <strong>Semakan pasukan sebelum penerbitan:</strong> Sahkan nama pengendali sah,
-              e-mel hubungan privasi, tempoh penyimpanan data, dan butiran pemproses pihak ketiga
-              yang ditandakan di bawah sebelum pelancaran awam.
-            </div>
-
             <section className="legal-section">
               <h2>1. Siapa yang mengendalikan ScholarPal</h2>
               <p>
                 ScholarPal ialah platform penemuan biasiswa pelajar, anggaran kelayakan, dan
-                persediaan permohonan.{" "}
-                <em>
-                  [Semakan pasukan: Sahkan nama pengendali/organisasi sah dan e-mel hubungan rasmi
-                  sebelum penerbitan.]
-                </em>
+                persediaan permohonan yang dibangunkan oleh Kumpulan 2 CAT304, Pusat Pengajian Sains
+                Komputer, Universiti Sains Malaysia.
               </p>
             </section>
 
@@ -209,12 +193,9 @@ export const PrivacyNoticePage: React.FC = () => {
                 anda serahkan tertakluk kepada notis privasi penyedia tersebut.
               </p>
               <p>
-                <em>
-                  [Semakan pasukan: Sahkan infrastruktur pengehosan, penyedia penghantaran e-mel
-                  (SMTP), dan tempoh penyimpanan data sebelum penerbitan. Perkhidmatan LLM/Jev luar,
-                  apabila dikonfigurasikan, digunakan untuk mengekstrak kriteria biasiswa awam dan
-                  bukan untuk keputusan profil pelajar.]
-                </em>
+                Perkhidmatan pengekstrakan dan pengesahan AI luar (seperti API LLM dan Jev oleh
+                TypeSafe AI), apabila dikonfigurasikan, digunakan untuk memproses pengumuman
+                biasiswa awam dan bukan untuk keputusan kelayakan profil pelajar.
               </p>
             </section>
 
@@ -225,8 +206,11 @@ export const PrivacyNoticePage: React.FC = () => {
                 masa dari ruang kerja anda. Sebarang pilihan perkongsian data atau komunikasi
                 tambahan adalah berasingan daripada penciptaan akaun dan tidak pernah diwajibkan
                 untuk menggunakan ScholarPal. Untuk meminta akses, pembetulan, atau mengemukakan
-                soalan privasi, hubungi:{" "}
-                <em>[Semakan pasukan: Masukkan e-mel hubungan privasi yang disahkan sebelum penerbitan]</em>.
+                soalan privasi, hubungi{" "}
+                <a href="mailto:privacy@scholarpal.my" className="signin-register-link">
+                  privacy@scholarpal.my
+                </a>
+                .
               </p>
             </section>
           </article>

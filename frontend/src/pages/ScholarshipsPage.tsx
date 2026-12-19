@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
+  AlertCircle,
   ArrowRight,
   Calendar,
   Clock,
@@ -8,6 +9,8 @@ import {
   Scale,
   Search,
 } from "lucide-react";
+import { extractComparisonConflict } from "../api/comparisons";
+import { parseProfileApiError } from "../api/profiles";
 import {
   CoverageTierBadge,
   FreshnessBadge,
@@ -16,13 +19,16 @@ import {
 import { Badge, Button, Input } from "../components/ui";
 import { useAuth } from "../features/auth/AuthContext";
 import {
+  useAddComparisonBoardItem,
+  useComparisonBoard,
+  useRemoveComparisonBoardItem,
+} from "../features/comparison/hooks";
+import {
   useMyProfile,
   usePublishedEligibility,
   usePublishedScholarships,
 } from "../features/profile/hooks";
-import { useComparisonQueue } from "../features/profile/useComparisonQueue";
 import { FreshnessStatus, OverallEligibility, StudyLevel } from "../types";
-import { MAX_COMPARISON_SCHOLARSHIPS } from "../utils/comparisonStorage";
 import {
   CANONICAL_STUDY_LEVELS,
   formatFieldsOfStudy,
@@ -31,6 +37,8 @@ import {
   parseScholarshipCoverage,
   sanitizeExternalPortalUrl,
 } from "../utils/scholarshipCoverage";
+
+type SortMode = "default" | "deadline_asc" | "title_asc";
 
 function parseStudyLevelParam(raw: string | null): string {
   if (!raw) return "ALL";
@@ -42,8 +50,11 @@ function parseStudyLevelParam(raw: string | null): string {
 
 export const ScholarshipsPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
-  const { isAuthenticated } = useAuth();
-  const { data: savedProfile } = useMyProfile(isAuthenticated);
+  const { isAuthenticated, user } = useAuth();
+  const isAdmin = user?.role === "administrator";
+  const isStudent = isAuthenticated && !isAdmin;
+
+  const { data: savedProfile } = useMyProfile(isStudent);
   const {
     data: scholarships = [],
     isLoading,
@@ -52,22 +63,31 @@ export const ScholarshipsPage: React.FC = () => {
     refetch,
   } = usePublishedScholarships();
   const { data: publishedEligibility } = usePublishedEligibility(
-    isAuthenticated && Boolean(savedProfile)
+    isStudent && Boolean(savedProfile)
   );
+  const { data: comparisonBoard } = useComparisonBoard(undefined, isStudent);
+  const addComparisonMutation = useAddComparisonBoardItem();
+  const removeComparisonMutation = useRemoveComparisonBoardItem();
 
-  const { comparisonIds, setComparisonIds } = useComparisonQueue(
-    scholarships,
-    isLoading,
-    isError
+  const comparisonIds = useMemo(
+    () =>
+      (comparisonBoard?.items ?? [])
+        .filter((item) => item.item_type === "scholarship")
+        .map((item) => item.item_id),
+    [comparisonBoard]
   );
+  const totalBoardSlots = comparisonBoard?.items?.length ?? 0;
 
-  // Search & Filter state
+  // Search, Filter & Sort state
   const [searchQuery, setSearchQuery] = useState(() => searchParams.get("q") || "");
   const [studyLevelFilter, setStudyLevelFilter] = useState<string>(() =>
     parseStudyLevelParam(searchParams.get("study_level"))
   );
   const [freshnessFilter, setFreshnessFilter] = useState<string>("ALL");
   const lastUrlQueryRef = useRef<string | null>(searchParams.get("q"));
+  const [eligibilityFilter, setEligibilityFilter] = useState<string>("ALL");
+  const [sortMode, setSortMode] = useState<SortMode>("default");
+  const [compareNotice, setCompareNotice] = useState<string | null>(null);
 
   useEffect(() => {
     const q = searchParams.get("q");
@@ -104,20 +124,29 @@ export const ScholarshipsPage: React.FC = () => {
     return map;
   }, [publishedEligibility]);
 
-  const handleToggleCompare = (id: string) => {
-    let updated: string[];
+  const handleToggleCompare = async (id: string) => {
+    if (!isStudent) return;
+    setCompareNotice(null);
     if (comparisonIds.includes(id)) {
-      updated = comparisonIds.filter((item) => item !== id);
-    } else {
-      if (comparisonIds.length >= MAX_COMPARISON_SCHOLARSHIPS) {
-        alert(
-          `Comparison is limited to a maximum of ${MAX_COMPARISON_SCHOLARSHIPS} scholarships at a time.`
+      try {
+        await removeComparisonMutation.mutateAsync({ itemType: "scholarship", itemId: id });
+      } catch (err) {
+        setCompareNotice(parseProfileApiError(err).message);
+      }
+      return;
+    }
+    try {
+      await addComparisonMutation.mutateAsync({ item_type: "scholarship", item_id: id });
+    } catch (err) {
+      const conflict = extractComparisonConflict(err);
+      if (conflict?.code === "comparison_limit_reached") {
+        setCompareNotice(
+          "Your comparison board already has 3 items. Open the Compare page to replace a slot."
         );
         return;
       }
-      updated = [...comparisonIds, id];
+      setCompareNotice(parseProfileApiError(err).message);
     }
-    setComparisonIds(updated);
   };
 
   const scholarshipMetaById = useMemo(
@@ -151,7 +180,7 @@ export const ScholarshipsPage: React.FC = () => {
 
   const filtered = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
-    return scholarships.filter((sch) => {
+    const list = scholarships.filter((sch) => {
       const meta = scholarshipMetaById.get(sch.id);
       const coverage = meta?.coverage ?? parseScholarshipCoverage(sch.coverage_details);
       const levels = meta?.studyLevels ?? getNormalizedStudyLevels(sch);
@@ -173,9 +202,33 @@ export const ScholarshipsPage: React.FC = () => {
       const freshness = (sch.freshness as FreshnessStatus | undefined) ?? FreshnessStatus.FRESH;
       const matchesFreshness = freshnessFilter === "ALL" || freshness === freshnessFilter;
 
-      return matchesSearch && matchesLevel && matchesFreshness;
+      const overall = eligibilityByScholarshipId.get(sch.id);
+      const matchesEligibility =
+        eligibilityFilter === "ALL" || overall === eligibilityFilter;
+
+      return matchesSearch && matchesLevel && matchesFreshness && matchesEligibility;
     });
-  }, [scholarships, scholarshipMetaById, searchQuery, studyLevelFilter, freshnessFilter]);
+    if (sortMode === "title_asc") {
+      return [...list].sort((a, b) => a.title.localeCompare(b.title));
+    }
+    if (sortMode === "deadline_asc") {
+      return [...list].sort((a, b) => {
+        const aMs = a.deadline ? Date.parse(a.deadline) : Number.POSITIVE_INFINITY;
+        const bMs = b.deadline ? Date.parse(b.deadline) : Number.POSITIVE_INFINITY;
+        return aMs - bMs;
+      });
+    }
+    return list;
+  }, [
+    scholarships,
+    scholarshipMetaById,
+    eligibilityByScholarshipId,
+    searchQuery,
+    studyLevelFilter,
+    freshnessFilter,
+    eligibilityFilter,
+    sortMode,
+  ]);
 
   return (
     <div className="page-scholarships">
@@ -188,19 +241,31 @@ export const ScholarshipsPage: React.FC = () => {
           </p>
         </div>
 
-        {/* Floating / Header Compare Tray */}
-        <div className="compare-tray-pill">
-          <Scale size={16} />
-          <span>
-            Compare Queue: <strong>{comparisonIds.length}/3</strong>
-          </span>
-          {comparisonIds.length > 0 && (
-            <Link to="/comparison">
-              <Button size="sm">Compare Now ({comparisonIds.length})</Button>
-            </Link>
-          )}
-        </div>
+        {/* Floating / Header Compare Tray (students only) */}
+        {isStudent && (
+          <div className="compare-tray-pill">
+            <Scale size={16} />
+            <span>
+              Compare Board: <strong>{totalBoardSlots}/3</strong>
+            </span>
+            {totalBoardSlots > 0 && (
+              <Link to="/comparison">
+                <Button size="sm">Compare Now ({totalBoardSlots})</Button>
+              </Link>
+            )}
+          </div>
+        )}
       </div>
+
+      {compareNotice && (
+        <div className="alert-banner warning-banner" role="status" style={{ marginBottom: "1rem" }}>
+          <AlertCircle size={16} />
+          <span>{compareNotice}</span>
+          <Link to="/comparison" className="portal-link text-sm" style={{ marginLeft: "auto" }}>
+            Open Compare Board →
+          </Link>
+        </div>
+      )}
 
       {/* Search and Filters Bar */}
       <div className="filter-bar-card">
@@ -246,6 +311,47 @@ export const ScholarshipsPage: React.FC = () => {
               <option value="ALL">All Freshness</option>
               <option value={FreshnessStatus.FRESH}>Fresh &amp; Verified Only</option>
               <option value={FreshnessStatus.UNCERTAIN}>Uncertain Freshness</option>
+            </select>
+          </div>
+
+          {isStudent && savedProfile && (
+            <div className="filter-item">
+              <label htmlFor="scholarships-eligibility" className="filter-label">
+                Eligibility:
+              </label>
+              <select
+                id="scholarships-eligibility"
+                className="filter-select"
+                value={eligibilityFilter}
+                onChange={(e) => setEligibilityFilter(e.target.value)}
+              >
+                <option value="ALL">All Outcomes</option>
+                <option value={OverallEligibility.MEETS_RECORDED_REQUIREMENTS}>
+                  Meets Requirements
+                </option>
+                <option value={OverallEligibility.NEEDS_CLARIFICATION}>
+                  Needs Clarification
+                </option>
+                <option value={OverallEligibility.DOES_NOT_MEET_RECORDED_REQUIREMENTS}>
+                  Does Not Meet
+                </option>
+              </select>
+            </div>
+          )}
+
+          <div className="filter-item">
+            <label htmlFor="scholarships-sort" className="filter-label">
+              Sort:
+            </label>
+            <select
+              id="scholarships-sort"
+              className="filter-select"
+              value={sortMode}
+              onChange={(e) => setSortMode(e.target.value as SortMode)}
+            >
+              <option value="default">Featured</option>
+              <option value="deadline_asc">Nearest Deadline</option>
+              <option value="title_asc">Title (A–Z)</option>
             </select>
           </div>
 
@@ -303,7 +409,9 @@ export const ScholarshipsPage: React.FC = () => {
         <div className="filter-bar-card">
           <p className="text-muted">
             {scholarships.length === 0
-              ? "No published scholarships are available yet. Approve an extracted scholarship in the Admin Console to publish it here."
+              ? isAdmin
+                ? "No published scholarships yet. Approve a draft in the Review Queue to publish it here."
+                : "No published scholarships are available yet. Please check back soon."
               : "No scholarships match your current search and filter criteria."}
           </p>
         </div>
@@ -394,8 +502,10 @@ export const ScholarshipsPage: React.FC = () => {
                 </div>
 
                 <div className="eligibility-eval-box">
-                  <span className="eval-heading">Rule 2 Match with Your Profile:</span>
-                  {overallResult ? (
+                  <span className="eval-heading">Eligibility Match:</span>
+                  {isAdmin ? (
+                    <span className="text-muted text-sm">Administrator catalogue preview</span>
+                  ) : overallResult ? (
                     <OverallEligibilityBadge status={overallResult} />
                   ) : !isAuthenticated ? (
                     <span className="text-muted text-sm">Sign in to evaluate</span>
@@ -407,14 +517,19 @@ export const ScholarshipsPage: React.FC = () => {
                 </div>
 
                 <div className="card-footer-actions">
-                  <button
-                    type="button"
-                    className={`btn-compare ${isComparing ? "selected" : ""}`}
-                    onClick={() => handleToggleCompare(sch.id)}
-                  >
-                    <Scale size={14} />
-                    <span>{isComparing ? "Comparing ✓" : "Compare"}</span>
-                  </button>
+                  {isStudent ? (
+                    <button
+                      type="button"
+                      className={`btn-compare ${isComparing ? "selected" : ""}`}
+                      disabled={addComparisonMutation.isPending || removeComparisonMutation.isPending}
+                      onClick={() => void handleToggleCompare(sch.id)}
+                    >
+                      <Scale size={14} />
+                      <span>{isComparing ? "Comparing ✓" : "Compare"}</span>
+                    </button>
+                  ) : (
+                    <span />
+                  )}
 
                   <div className="footer-right-links">
                     {safePortalUrl && (
@@ -423,7 +538,7 @@ export const ScholarshipsPage: React.FC = () => {
                         target="_blank"
                         rel="noopener noreferrer"
                         className="portal-link-btn"
-                        title="External Official Submission Portal (Rule 7)"
+                        title="Visit External Official Application Portal"
                       >
                         Portal <ExternalLink size={12} />
                       </a>

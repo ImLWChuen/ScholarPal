@@ -9,9 +9,25 @@ import {
   getMyProfile,
 } from "../api/profiles";
 import { Button, Card, Input } from "../components/ui";
+import { applicationKeys } from "../features/applications/hooks";
+import { taskKeys } from "../features/applications/taskHooks";
+import { comparisonKeys } from "../features/comparison/hooks";
+import { notificationKeys } from "../features/notifications/hooks";
 import { eligibilityKeys, profileKeys } from "../features/profile/hooks";
 import { useProposalCountdown } from "../features/profile/useProposalCountdown";
-import type { ProfileChangeProposalResponse, SimulationOverrides, StudentProfileCreateRequest } from "../types/api";
+import {
+  OverallEligibility,
+  type ProfileChangeProposalResponse,
+  type SimulationOverrides,
+  type StudentProfileCreateRequest,
+} from "../types/api";
+import "./eligibility.css";
+
+const VERDICT_LABELS: Record<string, string> = {
+  [OverallEligibility.MEETS_RECORDED_REQUIREMENTS]: "Meets recorded requirements",
+  [OverallEligibility.DOES_NOT_MEET_RECORDED_REQUIREMENTS]: "Does not meet recorded requirements",
+  [OverallEligibility.NEEDS_CLARIFICATION]: "Needs clarification",
+};
 
 type Draft = {
   cgpa: string;
@@ -129,8 +145,14 @@ export function ProfileChangePage() {
   const propose = useMutation({ mutationFn: createProfileChangeProposal, onSuccess: (data) => { setProposal(data); setMessage(""); setError(""); } });
   const confirm = useMutation({ mutationFn: confirmProfileChange, onSuccess: async (data) => {
     setProposal(null); setMessage(`${data.tasks_created} preparation task${data.tasks_created === 1 ? "" : "s"} created.`);
-    await queryClient.invalidateQueries({ queryKey: profileKeys.all });
-    await queryClient.invalidateQueries({ queryKey: eligibilityKeys.all });
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: profileKeys.all }),
+      queryClient.invalidateQueries({ queryKey: eligibilityKeys.all }),
+      queryClient.invalidateQueries({ queryKey: applicationKeys.all }),
+      queryClient.invalidateQueries({ queryKey: notificationKeys.all }),
+      queryClient.invalidateQueries({ queryKey: taskKeys.all }),
+      queryClient.invalidateQueries({ queryKey: comparisonKeys.all }),
+    ]);
   }});
   const cancel = useMutation({ mutationFn: cancelProfileChange, onSuccess: () => setProposal(null) });
   const loading = create.isPending || propose.isPending || confirm.isPending || cancel.isPending;
@@ -146,9 +168,13 @@ export function ProfileChangePage() {
     setError((detail?.code && messages[detail.code]) || detail?.message || value.message);
   };
 
+  const isCreate =
+    (profile.isSuccess && profile.data === null) ||
+    (profile.isError && profile.error instanceof ApiError && profile.error.status === 404);
+
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault(); setError(""); setMessage("");
-    if (profile.isError && profile.error instanceof ApiError && profile.error.status === 404) {
+    if (isCreate) {
       let academicResults: Record<string, unknown>;
       try {
         academicResults = validateAcademicResultsJson(draft.academic_results) ?? {};
@@ -189,7 +215,6 @@ export function ProfileChangePage() {
     propose.mutate(changes, { onError: showError });
   };
 
-  const isCreate = profile.isError && profile.error instanceof ApiError && profile.error.status === 404;
   return <div className="eligibility-page">
     <header className="eligibility-page-header"><p className="eligibility-eyebrow">Student workspace</p><h1>{isCreate ? "Create your profile" : "Profile details"}</h1><p>{isCreate ? "Add your starting information for eligibility checks." : "Review proposed changes before they update your saved profile."}</p></header>
     {profile.isLoading && <p role="status">Loading profile…</p>}
@@ -210,6 +235,6 @@ export function ProfileChangePage() {
       </form>
       {error && <p role="alert">{error}</p>}{message && <p role="status">{message}</p>}
     </Card>}
-    {proposal && <Card className="proposal-preview"><p className="eligibility-eyebrow">Profile change proposal</p><h2>Review before saving</h2><p role="timer">{proposalSecondsRemaining === 0 ? "Expired, start again." : `Expires in ${Math.floor(proposalSecondsRemaining / 60)}:${String(proposalSecondsRemaining % 60).padStart(2, "0")}`}</p>{proposal.changes.map((change) => <p key={change.field}><strong>{change.label}:</strong> {change.before ?? "Not provided"} → {change.after ?? "Not provided"}{change.unit ? ` ${change.unit}` : ""}</p>)}<h3>Eligibility impact preview</h3>{proposal.impact.items.map((item) => <p key={item.scholarship_id}>{item.scholarship_title ?? item.scholarship_id}: {item.before.overall_result} → {item.after.overall_result}</p>)}{proposal.impact.unchanged?.map((item) => <p key={item.scholarship_id}>{item.scholarship_title ?? item.scholarship_id} remains {item.overall_result}.</p>)}<p className="eligibility-muted">Confirm applies this profile change. This does not submit any scholarship application.</p><div className="eligibility-actions"><Button disabled={loading || proposalSecondsRemaining === 0} onClick={() => confirm.mutate(proposal.proposal_id, { onError: showError })}>Confirm change</Button><Button variant="outline" disabled={loading} onClick={() => cancel.mutate(proposal.proposal_id, { onError: showError })}>Cancel</Button></div></Card>}
+    {proposal && <Card className="proposal-preview"><p className="eligibility-eyebrow">Profile change proposal</p><h2>Review before saving</h2><p role="timer">{proposalSecondsRemaining === 0 ? "Expired, start again." : `Expires in ${Math.floor(proposalSecondsRemaining / 60)}:${String(proposalSecondsRemaining % 60).padStart(2, "0")}`}</p>{proposal.changes.map((change) => <p key={change.field}><strong>{change.label}:</strong> {change.before ?? "Not provided"} → {change.after ?? "Not provided"}{change.unit ? ` ${change.unit}` : ""}</p>)}<h3>Eligibility impact preview</h3>{proposal.impact.items.map((item) => <p key={item.scholarship_id}>{item.scholarship_title ?? item.scholarship_id}: {VERDICT_LABELS[item.before.overall_result] ?? item.before.overall_result} → {VERDICT_LABELS[item.after.overall_result] ?? item.after.overall_result}</p>)}{proposal.impact.unchanged?.map((item) => <p key={item.scholarship_id}>{item.scholarship_title ?? item.scholarship_id} remains {VERDICT_LABELS[item.overall_result] ?? item.overall_result}.</p>)}<p className="eligibility-muted">Confirm applies this profile change. This does not submit any scholarship application.</p><div className="eligibility-actions"><Button disabled={loading || proposalSecondsRemaining === 0} onClick={() => confirm.mutate(proposal.proposal_id, { onError: showError })}>Confirm change</Button><Button variant="outline" disabled={loading} onClick={() => cancel.mutate(proposal.proposal_id, { onError: showError })}>Cancel</Button></div></Card>}
   </div>;
 }

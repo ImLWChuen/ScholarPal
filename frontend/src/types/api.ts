@@ -444,6 +444,7 @@ export interface AwardOfferBase {
   application_id: string;
   offer_amount?: number | null;
   currency?: string;
+  coverage_terms?: Record<string, any> | null;
   bond_duration_years?: number | null;
   decision?: string;
   decision_deadline?: string | null;
@@ -453,6 +454,7 @@ export interface AwardOfferCreate {
   application_id: string;
   offer_amount?: number | null;
   currency?: string;
+  coverage_terms?: Record<string, any> | null;
   bond_duration_years?: number | null;
   decision?: string;
   decision_deadline?: string | null;
@@ -463,6 +465,7 @@ export interface AwardOfferRead {
   application_id: string;
   offer_amount?: number | null;
   currency?: string;
+  coverage_terms?: Record<string, any> | null;
   bond_duration_years?: number | null;
   decision?: string;
   decision_deadline?: string | null;
@@ -475,6 +478,7 @@ export interface AwardOfferRead {
 export interface AwardOfferUpdate {
   offer_amount?: number | null;
   currency?: string | null;
+  coverage_terms?: Record<string, any> | null;
   bond_duration_years?: number | null;
   decision?: string | null;
   decision_deadline?: string | null;
@@ -612,6 +616,8 @@ export interface ComparisonMatrixOption {
   funding_gap_note?: string | null;
   bond_duration_years?: number | null;
   bond_notes?: string | null;
+  funding_duration?: string | null;
+  renewal_terms?: string | null;
   other_benefits?: string[];
   coverage_summary?: string | null;
   eligibility?: ComparisonEligibilitySummary | null;

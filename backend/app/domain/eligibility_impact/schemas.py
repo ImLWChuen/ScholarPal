@@ -18,7 +18,10 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.domain.academic_results import AcademicResults
-from app.domain.common_validators import normalize_and_validate_study_level
+from app.domain.common_validators import (
+    normalize_and_validate_study_level,
+    validate_academic_results_dict,
+)
 from app.domain.shared_enums import (
     OverallEligibility,
     RequirementOutcome,
@@ -164,10 +167,15 @@ class SimulationOverrides(BaseModel):
             raise ValueError("Field of study must be a non-empty string or null")
         return value.strip()
 
-    @field_validator("study_level", mode="before")
+    @field_validator("study_level", "education_level", mode="before")
     @classmethod
     def normalize_level(cls, value: Any) -> str | None:
         return normalize_and_validate_study_level(value)
+
+    @field_validator("academic_results", mode="before")
+    @classmethod
+    def validate_results(cls, value: Any) -> dict[str, Any] | None:
+        return validate_academic_results_dict(value)
 
     @model_validator(mode="after")
     def validate_fields(self) -> SimulationOverrides:

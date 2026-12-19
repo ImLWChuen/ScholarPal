@@ -9,6 +9,7 @@ import {
 } from "../../api/applications";
 import type { ApplicationCreateRequest, ApplicationUpdate } from "../../types/api";
 import { notificationKeys, reminderKeys } from "../notifications/hooks";
+import { taskKeys } from "./taskHooks";
 
 export const applicationKeys = {
   all: ["applications"] as const,
@@ -42,6 +43,7 @@ export function useCreateApplication() {
       queryClient.invalidateQueries({ queryKey: applicationKeys.list() });
       queryClient.invalidateQueries({ queryKey: notificationKeys.all });
       queryClient.invalidateQueries({ queryKey: reminderKeys.all });
+      queryClient.invalidateQueries({ queryKey: taskKeys.all });
     },
   });
 }
@@ -68,6 +70,7 @@ export function useDeleteApplication() {
       queryClient.invalidateQueries({ queryKey: applicationKeys.list() });
       queryClient.invalidateQueries({ queryKey: notificationKeys.all });
       queryClient.invalidateQueries({ queryKey: reminderKeys.all });
+      queryClient.invalidateQueries({ queryKey: taskKeys.all });
     },
   });
 }

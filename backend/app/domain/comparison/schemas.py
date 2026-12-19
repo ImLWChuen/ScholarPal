@@ -168,6 +168,8 @@ class ComparisonMatrixOption(BaseModel):
     funding_gap_note: str | None = None
     bond_duration_years: int | None = None
     bond_notes: str | None = None
+    funding_duration: str | None = None
+    renewal_terms: str | None = None
     other_benefits: list[str] = Field(default_factory=list)
     coverage_summary: str | None = None
     eligibility: ComparisonEligibilitySummary | None = None

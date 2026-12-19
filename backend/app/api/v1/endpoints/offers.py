@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db, require_student
@@ -39,6 +41,7 @@ async def create_offer(
     """
     Create a new award offer for an application owned by the current student.
     Returns 404 if application does not exist or belongs to another student.
+    Returns 409 if an award offer already exists for the application.
     """
     app_obj = await application_repository.get_by_id_scoped(
         db, id=offer_in.application_id, user_id=current_user.id
@@ -49,16 +52,26 @@ async def create_offer(
             detail="Application not found",
         )
 
+    decision_val = (offer_in.decision or "pending").strip().lower()
     offer_obj = AwardOffer(
         id=offer_in.id or f"off_{uuid.uuid4().hex[:12]}",
         application_id=offer_in.application_id,
         offer_amount=offer_in.offer_amount,
         currency=offer_in.currency,
+        coverage_terms=offer_in.coverage_terms,
         bond_duration_years=offer_in.bond_duration_years,
-        decision=offer_in.decision,
+        decision=decision_val,
+        decision_date=datetime.now(UTC) if decision_val in {"accepted", "declined"} else None,
         response_deadline=offer_in.decision_deadline,
     )
-    return await offer_repository.create(db, offer_obj)
+    try:
+        return await offer_repository.create(db, offer_obj)
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An award offer already exists for this application.",
+        ) from exc
 
 
 @router.get("/{id}", response_model=AwardOfferRead)
@@ -92,8 +105,24 @@ async def update_offer(
     Update award offer by ID scoped to current student.
     Returns 404 if offer does not exist or belongs to another student.
     """
+    existing = await offer_repository.get_by_id_scoped(db, id=id, user_id=current_user.id)
+    if not existing:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Offer not found",
+        )
+    update_payload = offer_in.model_dump(exclude_unset=True)
+    if "decision" in update_payload and update_payload["decision"] is not None:
+        normalized_decision = str(update_payload["decision"]).strip().lower()
+        existing_decision = (existing.decision or "pending").strip().lower()
+        update_payload["decision"] = normalized_decision
+        if normalized_decision in {"accepted", "declined"}:
+            if normalized_decision != existing_decision or existing.decision_date is None:
+                update_payload["decision_date"] = datetime.now(UTC)
+        else:
+            update_payload["decision_date"] = None
     updated = await offer_repository.update_scoped(
-        db, id=id, user_id=current_user.id, update_data=offer_in
+        db, id=id, user_id=current_user.id, update_data=update_payload
     )
     if not updated:
         raise HTTPException(

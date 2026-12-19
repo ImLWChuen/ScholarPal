@@ -261,7 +261,7 @@ export function DashboardPage(): React.ReactElement {
     );
   }
 
-  // Build event slides from real upcoming interviews, falling back to curated interview prep workshops
+  // Build event slides from real upcoming interviews or real upcoming deadlines
   const eventSlides =
     dashboardMetrics.upcomingInterviews.length > 0
       ? dashboardMetrics.upcomingInterviews.map(({ item, scheduledMs }) => ({
@@ -276,24 +276,36 @@ export function DashboardPage(): React.ReactElement {
           hasConflict: Boolean(item.has_conflict),
           isRescheduled: (item.status ?? "").toLowerCase() === "rescheduled",
         }))
-      : [
-          {
-            id: "prep-1",
-            title: "Scholarship Panel Prep — Two-way discussion",
-            meta: "Malaysia | 09am - 12pm MYT",
-            to: "/interviews",
+      : dashboardMetrics.upcomingDeadlines.length > 0
+        ? dashboardMetrics.upcomingDeadlines.slice(0, 3).map(({ app, deadlineMs }) => ({
+            id: `dead-${app.id}`,
+            title: app.scholarship_title || `Scholarship (${app.scholarship_id})`,
+            meta:
+              deadlineMs !== null
+                ? `Deadline | ${deadlineFormat.format(new Date(deadlineMs))} MYT`
+                : "Deadline TBA · Track checklist",
+            to: `/scholarships/${app.scholarship_id}#checklist`,
             hasConflict: false,
             isRescheduled: false,
-          },
-          {
-            id: "prep-2",
-            title: "Essay & Document Readiness Workshop",
-            meta: "Kuala Lumpur | 02pm - 04pm MYT",
-            to: "/applications",
-            hasConflict: false,
-            isRescheduled: false,
-          },
-        ];
+          }))
+        : [
+            {
+              id: "empty-1",
+              title: "No upcoming interviews scheduled yet",
+              meta: "Log interview rounds to track timings & overlap checks",
+              to: "/interviews",
+              hasConflict: false,
+              isRescheduled: false,
+            },
+            {
+              id: "empty-2",
+              title: "Organize document checklists & tasks",
+              meta: "Track readiness across your saved applications",
+              to: "/applications#checklists",
+              hasConflict: false,
+              isRescheduled: false,
+            },
+          ];
 
   const activeEvent = eventSlides[eventIdx % eventSlides.length];
 
@@ -468,7 +480,7 @@ export function DashboardPage(): React.ReactElement {
                   <span className="lg-provider-crest" aria-hidden="true">
                     <GraduationCap size={14} />
                   </span>
-                  <span className="lg-provider-name">{sch.provider}, MY</span>
+                  <span className="lg-provider-name">{sch.provider}</span>
                 </div>
               </Link>
             );
@@ -566,7 +578,11 @@ export function DashboardPage(): React.ReactElement {
 
             <div className="lg-stage-chips">
               {dashboardMetrics.stageCounts.map(({ stage, count }) => (
-                <Link key={stage} to="/applications" className="lg-stage-chip">
+                <Link
+                  key={stage}
+                  to={`/applications?stage=${encodeURIComponent(stage)}`}
+                  className="lg-stage-chip"
+                >
                   <StageBadge stage={stage} />
                   <span>{count}</span>
                 </Link>
