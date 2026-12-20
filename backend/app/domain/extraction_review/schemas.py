@@ -8,9 +8,9 @@ from __future__ import annotations
 
 import math
 import re
-from datetime import UTC, date, datetime
+from datetime import datetime
 from enum import Enum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from typing_extensions import TypedDict
@@ -73,6 +73,23 @@ class ReviewStatus(str, Enum):
     REJECTED = "rejected"  # Explicit admin action
 
 
+class CycleStatus(str, Enum):
+    """Explicitness of the scholarship's application cycle schedule."""
+
+    EXPLICIT = "EXPLICIT"
+    RECURRING_NO_EXACT_DATE = "RECURRING_NO_EXACT_DATE"
+    UNSPECIFIED = "UNSPECIFIED"
+    CLOSED = "CLOSED"
+
+
+class ConfidenceLevel(str, Enum):
+    """Extraction confidence tier for an individual requirement."""
+
+    HIGH = "high"
+    MEDIUM = "medium"
+    LOW = "low"
+
+
 # ---------------------------------------------------------------------------
 # Required Document Schemas
 # ---------------------------------------------------------------------------
@@ -84,6 +101,7 @@ class RequiredDocumentBase(BaseModel):
     description: str | None = None
     is_mandatory: bool = True
     format_instructions: str | None = None
+    study_level_scope: list[str] | None = None
 
 
 class RequiredDocumentCreate(RequiredDocumentBase):
@@ -100,6 +118,10 @@ class RequiredDocumentUpdate(BaseModel):
 class RequiredDocumentRead(RequiredDocumentBase):
     id: str
     created_at: datetime
+    source_doc_id: str | None = None
+    source_url: str | None = None
+    source_type: str | None = None
+    source_doc_hash: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -115,6 +137,13 @@ class EvidenceCheckBase(BaseModel):
     probabilities: dict[str, float] = Field(default_factory=dict)
     confidence: float = Field(..., ge=0.0, le=1.0)
     evidence_excerpt: str | None = None
+    source_doc_id: str | None = None
+    source_url: str | None = None
+    source_type: str | None = None
+    source_doc_hash: str | None = None
+    provider_name: str | None = None
+    model_id: str | None = None
+    explanation: str | None = None
     admin_verdict: str | None = None
     admin_notes: str | None = None
 
@@ -128,6 +157,13 @@ class EvidenceCheckUpdate(BaseModel):
     probabilities: dict[str, float] | None = None
     confidence: float | None = Field(default=None, ge=0.0, le=1.0)
     evidence_excerpt: str | None = None
+    source_doc_id: str | None = None
+    source_url: str | None = None
+    source_type: str | None = None
+    source_doc_hash: str | None = None
+    provider_name: str | None = None
+    model_id: str | None = None
+    explanation: str | None = None
     admin_verdict: str | None = None
     admin_notes: str | None = None
 
@@ -209,6 +245,60 @@ def _parse_non_negative_exact_int(raw: Any, field_name: str) -> int:
     return count
 
 
+def _normalize_study_level_scope(val: Any) -> list[str] | None:
+    if val is None:
+        return None
+    raw_items = [val] if isinstance(val, str) else list(val) if isinstance(val, list) else None
+    if raw_items is None:
+        raise ValueError("study_level_scope must be a list of study level strings or null.")
+    normalized: list[str] = []
+    for item in raw_items:
+        cleaned = _strip_optional_text(item)
+        if cleaned is None:
+            continue
+        canonical = normalize_and_validate_study_level(cleaned)
+        if canonical is None:
+            raise ValueError(f"Unsupported study level in scope: '{cleaned}'.")
+        if canonical not in normalized:
+            normalized.append(canonical)
+    return normalized or None
+
+
+class ExtractedCycleWindow(BaseModel):
+    """Individual intake window scoped to one or more study levels."""
+
+    study_levels: list[str] = Field(default_factory=list)
+    window_text: str = Field(..., min_length=1, max_length=255)
+    open_date: str | None = None
+    deadline: str | None = None
+    source_excerpt: str | None = None
+
+
+class ExtractedFieldRestrictions(BaseModel):
+    """Structured eligible and excluded fields of study with level applicability."""
+
+    eligible_fields: list[str] = Field(default_factory=list)
+    excluded_fields: list[str] = Field(default_factory=list)
+    excluded_applies_to_levels: list[str] = Field(default_factory=list)
+    exception_note: str | None = None
+    source_excerpt: str | None = None
+
+    @field_validator("excluded_applies_to_levels", mode="before")
+    @classmethod
+    def normalize_applies_to(cls, val: Any) -> list[str]:
+        return _normalize_study_level_scope(val) or []
+
+
+class ExtractionWarning(BaseModel):
+    """Non-destructive extraction warning surfaced to administrators during review."""
+
+    code: str = Field(..., min_length=1, max_length=64)
+    severity: Literal["warning", "error", "info"] = "warning"
+    field: str | None = None
+    message: str = Field(..., min_length=1, max_length=2000)
+    details: dict[str, Any] | None = None
+
+
 class ExtractedCoverageDetails(BaseModel):
     """Structured funding and tenure coverage extracted from source text."""
 
@@ -220,7 +310,9 @@ class ExtractedCoverageDetails(BaseModel):
     monthly_stipend: float | None = Field(default=None, ge=0)
     currency: str | None = None
     other_benefits: list[str] = Field(default_factory=list)
+    bond_required: bool | None = None
     bond_years: int | None = Field(default=None, ge=0)
+    bond_summary: str | None = None
     notes: str | None = None
 
 
@@ -242,6 +334,25 @@ class ExtractedRequirement(BaseModel):
     is_mandatory: bool = True
     is_subjective: bool = False
     source_excerpt: str | None = None
+    source_doc_id: str | None = None
+    study_level_scope: list[str] | None = None
+    confidence: ConfidenceLevel | None = None
+    uncertainty_note: str | None = None
+
+    @field_validator("study_level_scope", mode="before")
+    @classmethod
+    def normalize_scope(cls, val: Any) -> list[str] | None:
+        return _normalize_study_level_scope(val)
+
+    @field_validator("confidence", mode="before")
+    @classmethod
+    def normalize_confidence(cls, val: Any) -> ConfidenceLevel | None:
+        if val is None or isinstance(val, ConfidenceLevel):
+            return val
+        cleaned = _strip_optional_text(val)
+        if cleaned is None:
+            return None
+        return ConfidenceLevel(cleaned.lower())
 
     @field_validator("value", mode="before")
     @classmethod
@@ -337,6 +448,12 @@ class ExtractedAmbiguousCondition(BaseModel):
     source_excerpt: str = Field(..., min_length=1)
     reason: str = Field(..., min_length=1)
     suggested_type: str | None = None
+    study_level_scope: list[str] | None = None
+
+    @field_validator("study_level_scope", mode="before")
+    @classmethod
+    def normalize_scope(cls, val: Any) -> list[str] | None:
+        return _normalize_study_level_scope(val)
 
 
 class ExtractedRequiredDocument(BaseModel):
@@ -347,11 +464,18 @@ class ExtractedRequiredDocument(BaseModel):
     is_mandatory: bool = True
     format_instructions: str | None = None
     source_excerpt: str | None = None
+    source_doc_id: str | None = None
+    study_level_scope: list[str] | None = None
 
     @field_validator("source_excerpt", mode="before")
     @classmethod
     def normalize_source_excerpt(cls, val: Any) -> str | None:
         return _strip_optional_text(val, preserve_whitespace=True)
+
+    @field_validator("study_level_scope", mode="before")
+    @classmethod
+    def normalize_scope(cls, val: Any) -> list[str] | None:
+        return _normalize_study_level_scope(val)
 
 
 class EvidenceVerificationHandoff(BaseModel):
@@ -384,12 +508,18 @@ class StructuredScholarshipExtraction(BaseModel):
     provider: str = Field(..., min_length=1, max_length=255)
     programme_key: str | None = None
     application_cycle: str | None = None
+    cycle_status: CycleStatus | None = None
+    cycle_windows: list[ExtractedCycleWindow] = Field(default_factory=list)
     deadline: datetime | None = None
     description: str | None = None
     coverage: ExtractedCoverageDetails | None = None
+    field_restrictions: ExtractedFieldRestrictions | None = None
+    study_destinations: list[str] = Field(default_factory=list)
+    approved_universities: list[str] = Field(default_factory=list)
     requirements: list[ExtractedRequirement] = Field(default_factory=list)
     ambiguous_conditions: list[ExtractedAmbiguousCondition] = Field(default_factory=list)
     required_documents: list[ExtractedRequiredDocument] = Field(default_factory=list)
+    extraction_warnings: list[ExtractionWarning] = Field(default_factory=list)
 
     @field_validator("title", "provider", mode="before")
     @classmethod
@@ -407,29 +537,33 @@ class StructuredScholarshipExtraction(BaseModel):
             return None
         return re.sub(r"\s*/\s*", "/", cleaned)
 
-    @field_validator("deadline", mode="before")
+    @field_validator("cycle_status", mode="before")
     @classmethod
-    def parse_optional_deadline(cls, val: Any) -> datetime | None:
-        if val is None or isinstance(val, datetime):
-            if isinstance(val, datetime):
-                return val.replace(tzinfo=UTC) if val.tzinfo is None else val.astimezone(UTC)
-            return None
-        if isinstance(val, date):
-            return datetime(val.year, val.month, val.day, 23, 59, 59, tzinfo=UTC)
+    def normalize_cycle_status(cls, val: Any) -> CycleStatus | None:
+        if val is None or isinstance(val, CycleStatus):
+            return val
         cleaned = _strip_optional_text(val)
         if cleaned is None:
             return None
+        upper = cleaned.upper().replace("-", "_").replace(" ", "_")
+        return CycleStatus(upper)
+
+    @field_validator("deadline", mode="before")
+    @classmethod
+    def parse_optional_deadline(cls, val: Any) -> datetime | None:
+        from app.services.deadline_status import parse_deadline_myt
+
+        if val is None:
+            return None
+        if isinstance(val, str):
+            cleaned = _strip_optional_text(val)
+            if cleaned is None:
+                return None
+            val = cleaned
         try:
-            # Accept date-only YYYY-MM-DD as end of day UTC, or full ISO-8601 timestamp
-            if len(cleaned) == 10 and cleaned[4] == "-" and cleaned[7] == "-":
-                parsed_date = date.fromisoformat(cleaned)
-                return datetime(
-                    parsed_date.year, parsed_date.month, parsed_date.day, 23, 59, 59, tzinfo=UTC
-                )
-            parsed = datetime.fromisoformat(cleaned.replace("Z", "+00:00"))
+            return parse_deadline_myt(val)
         except ValueError as exc:
             raise ValueError(f"Invalid deadline format '{val}'. Expected ISO date.") from exc
-        return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
 
 
 # ---------------------------------------------------------------------------
@@ -441,6 +575,22 @@ class AdminReviewDecision(str, Enum):
     APPROVE = "approve"
     REJECT = "reject"
     DEFER = "defer"
+
+
+class RetrievalReextractResponse(BaseModel):
+    """Summary returned by POST /api/v1/admin/retrievals/{retrieval_id}/reextract."""
+
+    retrieval_id: str
+    status: str
+    version_id: str | None = None
+    scholarship_id: str | None = None
+    application_cycle: str | None = None
+    cycle_status: CycleStatus | None = None
+    requirements_count: int = 0
+    required_documents_count: int = 0
+    evidence_checks_count: int = 0
+    supported_checks_count: int = 0
+    clarification_id: str | None = None
 
 
 class AdminReviewAuditEntry(BaseModel):
@@ -465,6 +615,7 @@ class AdminReviewQueueItem(BaseModel):
     version_id: str | None = None
     clarification_id: str | None = None
     scholarship_id: str
+    source_id: str | None = None
     retrieval_id: str | None = None
     version_number: int | None = None
     title: str
@@ -472,7 +623,14 @@ class AdminReviewQueueItem(BaseModel):
     application_cycle: str | None = None
     official_portal_url: str
     deadline: datetime | None = None
+    deadline_type: str = "unknown"
+    effective_application_status: str = "unknown"
+    deadline_passed: bool = False
+    is_past_cycle: bool = False
+    deadline_missing: bool = False
     review_status: VersionStatus | str
+    ai_verification_status: str = "verified"
+    has_conflicts: bool = False
     freshness: FreshnessStatus | str
     retrieved_at: datetime | None = None
     retrieval_status: RetrievalStatus | str | None = None
@@ -504,10 +662,18 @@ class NumericPrecheckRead(BaseModel):
 
 class RequirementVerificationInsight(BaseModel):
     requirement_id: str
+    check_id: str | None = None
     jev_label: EvidenceLabel | None = None
     confidence: float | None = None
     probabilities: dict[str, float] | None = None
+    provider_name: str | None = None
+    model_id: str | None = None
+    explanation: str | None = None
     evidence_excerpt: str | None = None
+    source_doc_id: str | None = None
+    source_url: str | None = None
+    source_type: str | None = None
+    source_doc_hash: str | None = None
     admin_verdict: EvidenceLabel | None = None
     admin_notes: str | None = None
     excerpt_location: ExcerptLocationRead | None = None
@@ -530,6 +696,12 @@ class DraftRequiredDocumentPatch(BaseModel):
     description: str | None = Field(default=None, max_length=2000)
     is_mandatory: bool = True
     format_instructions: str | None = Field(default=None, max_length=2000)
+    study_level_scope: list[str] | None = None
+
+    @field_validator("study_level_scope", mode="before")
+    @classmethod
+    def normalize_doc_scope(cls, val: Any) -> list[str] | None:
+        return _normalize_study_level_scope(val)
 
     @field_validator("name", "description", "format_instructions", mode="before")
     @classmethod
@@ -543,12 +715,29 @@ class AdminReviewDraftUpdateRequest(BaseModel):
     description: str | None = Field(default=None, max_length=10000)
     application_cycle: str | None = Field(default=None, min_length=1, max_length=64)
     deadline: datetime | None = None
+    deadline_type: str | None = Field(default=None, pattern="^(fixed|rolling|unknown)$")
     clear_deadline: bool = False
     coverage_details: ExtractedCoverageDetails | None = None
+    field_restrictions: ExtractedFieldRestrictions | None = None
     requirements: list[DraftRequirementPatch] | None = None
     required_documents: list[DraftRequiredDocumentPatch] | None = None
     notes: str | None = Field(default=None, max_length=2000)
     expected_status: VersionStatus | None = None
+    expected_revision: str | None = Field(default=None, min_length=1, max_length=128)
+
+    @field_validator("deadline", mode="before")
+    @classmethod
+    def normalize_draft_deadline(cls, val: Any) -> datetime | None:
+        from app.services.deadline_status import parse_deadline_myt
+
+        if val is None:
+            return None
+        if isinstance(val, str):
+            cleaned = _strip_optional_text(val)
+            if cleaned is None:
+                return None
+            val = cleaned
+        return parse_deadline_myt(val)
 
     @model_validator(mode="after")
     def validate_patch(self):
@@ -556,7 +745,8 @@ class AdminReviewDraftUpdateRequest(BaseModel):
             raise ValueError("Choose a deadline or clear it.")
         if not self.clear_deadline and not any(
             getattr(self, k) is not None
-            for k in self.model_fields_set - {"expected_status", "clear_deadline"}
+            for k in self.model_fields_set
+            - {"expected_status", "expected_revision", "clear_deadline"}
         ):
             raise ValueError("Supply a draft correction or revision notes.")
         for items in (self.requirements, self.required_documents):
@@ -567,14 +757,22 @@ class AdminReviewDraftUpdateRequest(BaseModel):
 
 
 class AdminReviewDetail(AdminReviewQueueItem):
+    content_revision: str | None = None
     """Detailed version, source snapshot, child criteria, and evidence payload."""
 
     description: str | None = None
+    cycle_status: str | None = None
+    cycle_windows: list[dict[str, Any]] | None = None
     coverage_details: dict[str, Any] | None = None
+    field_restrictions: dict[str, Any] | None = None
+    study_destinations: list[str] | None = None
+    approved_universities: list[str] | None = None
+    extraction_warnings: list[dict[str, Any]] | None = None
     raw_extracted_data: dict[str, Any] | None = None
     retrieval_error: str | None = None
     content_hash: str | None = None
     cleaned_snapshot: str | None = None
+    source_documents: list[dict[str, Any]] = Field(default_factory=list)
     requirements: list[RequirementRead] = Field(default_factory=list)
     required_documents: list[RequiredDocumentRead] = Field(default_factory=list)
     evidence_checks: list[EvidenceCheckRead] = Field(default_factory=list)
@@ -588,12 +786,86 @@ class AdminReviewDecisionRequest(BaseModel):
 
     decision: AdminReviewDecision
     notes: str | None = Field(default=None, max_length=2000)
+    acknowledge_conflicts: bool = False
+    allow_past_deadline_publish: bool = False
+    override_reason: str | None = Field(default=None, max_length=2000)
     expected_status: VersionStatus | None = None
+    expected_revision: str | None = Field(default=None, min_length=1, max_length=128)
+
+    @field_validator("notes", "override_reason", mode="before")
+    @classmethod
+    def clean_notes(cls, val: Any) -> str | None:
+        return _strip_optional_text(val)
+
+
+class AdminEvidenceOverrideRequest(BaseModel):
+    """Admin override for a contradicted/unclear evidence check (requires non-empty notes)."""
+
+    admin_verdict: EvidenceLabel
+    admin_notes: str = Field(..., min_length=3, max_length=2000)
+
+    @field_validator("admin_notes", mode="before")
+    @classmethod
+    def require_non_blank_notes(cls, val: Any) -> str:
+        cleaned = _strip_optional_text(val)
+        if not cleaned or len(cleaned) < 3:
+            raise ValueError("admin_notes must contain at least 3 non-whitespace characters.")
+        return cleaned
+
+
+class AdminArchiveRequest(BaseModel):
+    notes: str | None = Field(default=None, max_length=2000)
 
     @field_validator("notes", mode="before")
     @classmethod
     def clean_notes(cls, val: Any) -> str | None:
         return _strip_optional_text(val)
+
+
+class AdminRollbackRequest(BaseModel):
+    notes: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("notes", mode="before")
+    @classmethod
+    def clean_notes(cls, val: Any) -> str | None:
+        return _strip_optional_text(val)
+
+
+class AdminVersionDiffFieldChange(BaseModel):
+    field: str
+    before: Any = None
+    after: Any = None
+
+
+class AdminVersionDiffRead(BaseModel):
+    candidate_version_id: str
+    scholarship_id: str
+    baseline_version_id: str | None = None
+    baseline_cycle: str | None = None
+    baseline_version_number: int | None = None
+    field_changes: list[AdminVersionDiffFieldChange] = Field(default_factory=list)
+    requirements_added: list[dict[str, Any]] = Field(default_factory=list)
+    requirements_removed: list[dict[str, Any]] = Field(default_factory=list)
+    requirements_changed: list[dict[str, Any]] = Field(default_factory=list)
+    documents_added: list[dict[str, Any]] = Field(default_factory=list)
+    documents_removed: list[dict[str, Any]] = Field(default_factory=list)
+    documents_changed: list[dict[str, Any]] = Field(default_factory=list)
+    conflict_warnings: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class AdminVersionHistoryItem(BaseModel):
+    version_id: str
+    scholarship_id: str
+    application_cycle: str
+    version_number: int
+    title: str
+    status: VersionStatus
+    ai_verification_status: str = "verified"
+    deadline: datetime | None = None
+    approved_by: str | None = None
+    approved_at: datetime | None = None
+    parent_version_id: str | None = None
+    created_at: datetime
 
 
 class AdminReviewDecisionResponse(BaseModel):

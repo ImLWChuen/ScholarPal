@@ -21,13 +21,15 @@ from app.domain.applications_interviews.models import (
     ApplicationStage,
     Interview,
 )
-from app.domain.audit_notifications.models import Notification, Reminder
-from app.domain.scholarship_discovery.models import (
-    Scholarship,
-    ScholarshipVersion,
-    VersionStatus,
-)
+from app.domain.audit_notifications.models import AuditLog, Notification, Reminder
+from app.domain.scholarship_discovery.models import Scholarship
+from app.domain.shared_enums import ApplicationStatus
 from app.repositories.base import with_row_lock
+from app.services.deadline_status import compute_effective_deadline_status
+from app.services.scholarship_catalogue import (
+    load_latest_approved_versions,
+    resolve_effective_title,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -61,7 +63,7 @@ async def _create_reminder_idempotent(
     application_id: str | None = None,
     interview_id: str | None = None,
 ) -> bool:
-    """Insert a reminder once per (user_id, reminder_key); return True if created."""
+    """Insert a reminder once per (user_id, reminder_key); cancelled keys stay suppressed."""
     existing = (
         await db.execute(
             select(Reminder.id).where(
@@ -83,6 +85,8 @@ async def _create_reminder_idempotent(
         reminder_key=reminder_key,
         message=message,
         is_sent=False,
+        is_cancelled=False,
+        suppressed_at=None,
     )
     try:
         async with db.begin_nested():
@@ -91,6 +95,55 @@ async def _create_reminder_idempotent(
         return True
     except IntegrityError:
         return False
+
+
+async def suppress_pending_deadline_reminders(
+    db: AsyncSession,
+    *,
+    application_id: str,
+    user_id: str | None = None,
+    reason: str,
+    now: datetime | None = None,
+    created_at_cutoff: datetime | None = None,
+) -> int:
+    """
+    Soft-suppress pending deadline reminders via Reminder.is_cancelled/suppressed_at
+    and record append-only AuditLog entries (never deletes AuditLog rows).
+    """
+    now_utc = _as_utc(now or datetime.now(UTC))
+    stmt = select(Reminder).where(
+        Reminder.application_id == application_id,
+        Reminder.reminder_type == "deadline",
+        Reminder.is_sent.is_(False),
+        Reminder.is_cancelled.is_(False),
+    )
+    if user_id is not None:
+        stmt = stmt.where(Reminder.user_id == user_id)
+    if created_at_cutoff is not None:
+        stmt = stmt.where(Reminder.created_at <= _as_utc(created_at_cutoff))
+
+    pending = list((await db.execute(stmt)).scalars().all())
+    for rem in pending:
+        rem.is_cancelled = True
+        rem.suppressed_at = now_utc
+        db.add(
+            AuditLog(
+                id=f"aud_{uuid.uuid4().hex[:16]}",
+                actor_id=rem.user_id,
+                action="reminder_suppressed",
+                entity_type="reminder_key",
+                entity_id=rem.reminder_key or rem.id,
+                changes={
+                    "reminder_id": rem.id,
+                    "application_id": application_id,
+                    "reason": reason,
+                    "suppressed_at": now_utc.isoformat(),
+                },
+            )
+        )
+    if pending:
+        await db.flush()
+    return len(pending)
 
 
 async def generate_deadline_reminders(
@@ -109,41 +162,31 @@ async def generate_deadline_reminders(
         .where(Application.stage.notin_(TERMINAL_OR_SUBMITTED_STAGES))
     )
     rows = (await db.execute(stmt)).all()
+    approved_by_scholarship = await load_latest_approved_versions(
+        db, [scholarship.id for _, scholarship in rows]
+    )
 
     for app_obj, scholarship in rows:
-        ver_stmt = (
-            select(ScholarshipVersion)
-            .where(
-                ScholarshipVersion.scholarship_id == scholarship.id,
-                ScholarshipVersion.status == VersionStatus.APPROVED.value,
+        approved_ver = approved_by_scholarship.get(scholarship.id)
+        eff = compute_effective_deadline_status(scholarship, approved_ver, now=now_utc)
+        if eff.deadline_passed or eff.application_status == ApplicationStatus.CLOSED:
+            await suppress_pending_deadline_reminders(
+                db,
+                application_id=app_obj.id,
+                user_id=app_obj.student_id,
+                reason="deadline_passed_or_closed",
+                now=now_utc,
             )
-            .order_by(
-                ScholarshipVersion.version_number.desc(),
-                ScholarshipVersion.created_at.desc(),
-            )
-            .limit(1)
-        )
-        approved_ver = (await db.execute(ver_stmt)).scalar_one_or_none()
-        raw_deadline = (
-            approved_ver.deadline
-            if approved_ver is not None and approved_ver.deadline is not None
-            else scholarship.deadline
-        )
-        if raw_deadline is None:
+            continue
+        if eff.deadline is None:
             continue
 
-        deadline_utc = _as_utc(raw_deadline)
-        if deadline_utc < now_utc:
-            continue
-
-        title = approved_ver.title if approved_ver is not None else scholarship.title
+        deadline_utc = eff.deadline
+        title = resolve_effective_title(scholarship, approved_ver) or scholarship.title
         for days_before in intervals_days:
             if days_before < 0:
                 continue
             remind_at = deadline_utc - timedelta(days=days_before)
-            if remind_at > now_utc + timedelta(days=1):
-                # Also allow future scheduled slots within the configured window
-                pass
             label = "today" if days_before == 0 else f"in {days_before} day(s)"
             key = f"deadline:{app_obj.id}:{days_before}d:{deadline_utc.date().isoformat()}"
             msg = f"Application deadline for {title} is {label} ({_format_myt(deadline_utc)})."
@@ -178,12 +221,17 @@ async def generate_interview_reminders(
         .where(Interview.status.in_(ACTIVE_INTERVIEW_STATUSES))
     )
     rows = (await db.execute(stmt)).all()
+    approved_by_scholarship = await load_latest_approved_versions(
+        db, [scholarship.id for _, _, scholarship in rows]
+    )
 
     for interview, app_obj, scholarship in rows:
         scheduled_utc = _as_utc(interview.scheduled_at)
         if scheduled_utc < now_utc:
             continue
 
+        approved_ver = approved_by_scholarship.get(scholarship.id)
+        title = resolve_effective_title(scholarship, approved_ver) or scholarship.title
         for days_before in intervals_days:
             if days_before < 0:
                 continue
@@ -191,7 +239,7 @@ async def generate_interview_reminders(
             label = "today" if days_before == 0 else f"in {days_before} day(s)"
             key = f"interview:{interview.id}:{days_before}d:{scheduled_utc.isoformat()}"
             msg = (
-                f"Interview ({interview.round_name}) for {scholarship.title} "
+                f"Interview ({interview.round_name}) for {title} "
                 f"is {label} at {_format_myt(scheduled_utc)}."
             )
             if await _create_reminder_idempotent(
@@ -218,7 +266,11 @@ async def dispatch_due_reminders(db: AsyncSession, *, now: datetime) -> int:
     now_utc = _as_utc(now)
     stmt = (
         select(Reminder)
-        .where(Reminder.is_sent.is_(False), Reminder.remind_at <= now_utc)
+        .where(
+            Reminder.is_sent.is_(False),
+            Reminder.is_cancelled.is_(False),
+            Reminder.remind_at <= now_utc,
+        )
         .order_by(Reminder.remind_at.asc())
     )
     stmt = with_row_lock(stmt, db)
@@ -226,9 +278,82 @@ async def dispatch_due_reminders(db: AsyncSession, *, now: datetime) -> int:
 
     delivered = 0
     for rem in due_reminders:
+        if rem.reminder_type == "deadline" and rem.application_id:
+            app_row = await db.get(Application, rem.application_id)
+            if app_row is None or app_row.stage in TERMINAL_OR_SUBMITTED_STAGES:
+                rem.is_cancelled = True
+                rem.suppressed_at = now_utc
+                db.add(
+                    AuditLog(
+                        id=f"aud_{uuid.uuid4().hex[:16]}",
+                        actor_id=rem.user_id,
+                        action="reminder_suppressed",
+                        entity_type="reminder_key",
+                        entity_id=rem.reminder_key or rem.id,
+                        changes={
+                            "reminder_id": rem.id,
+                            "application_id": rem.application_id,
+                            "reason": (
+                                f"stage_terminal:{app_row.stage}"
+                                if app_row is not None
+                                else "application_missing"
+                            ),
+                        },
+                    )
+                )
+                continue
+            sch_row = await db.get(Scholarship, app_row.scholarship_id)
+            if sch_row is not None:
+                approved_map = await load_latest_approved_versions(db, [sch_row.id])
+                eff = compute_effective_deadline_status(
+                    sch_row, approved_map.get(sch_row.id), now=now_utc
+                )
+                if eff.deadline_passed or eff.application_status == ApplicationStatus.CLOSED:
+                    rem.is_cancelled = True
+                    rem.suppressed_at = now_utc
+                    db.add(
+                        AuditLog(
+                            id=f"aud_{uuid.uuid4().hex[:16]}",
+                            actor_id=rem.user_id,
+                            action="reminder_suppressed",
+                            entity_type="reminder_key",
+                            entity_id=rem.reminder_key or rem.id,
+                            changes={
+                                "reminder_id": rem.id,
+                                "application_id": rem.application_id,
+                                "reason": "deadline_passed_or_closed",
+                            },
+                        )
+                    )
+                    continue
+        if rem.reminder_type == "interview" and rem.interview_id:
+            interview_row = await db.get(Interview, rem.interview_id)
+            if interview_row is None or interview_row.status not in ACTIVE_INTERVIEW_STATUSES:
+                rem.is_cancelled = True
+                rem.suppressed_at = now_utc
+                db.add(
+                    AuditLog(
+                        id=f"aud_{uuid.uuid4().hex[:16]}",
+                        actor_id=rem.user_id,
+                        action="reminder_suppressed",
+                        entity_type="reminder_key",
+                        entity_id=rem.reminder_key or rem.id,
+                        changes={
+                            "reminder_id": rem.id,
+                            "interview_id": rem.interview_id,
+                            "reason": "interview_inactive",
+                        },
+                    )
+                )
+                continue
+
         claim = await db.execute(
             update(Reminder)
-            .where(Reminder.id == rem.id, Reminder.is_sent.is_(False))
+            .where(
+                Reminder.id == rem.id,
+                Reminder.is_sent.is_(False),
+                Reminder.is_cancelled.is_(False),
+            )
             .values(is_sent=True, sent_at=now_utc)
         )
         if claim.rowcount != 1:

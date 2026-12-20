@@ -9,7 +9,7 @@ from collections import Counter, defaultdict
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.db import AsyncSessionLocal
@@ -23,6 +23,7 @@ from app.domain.profile_preparation.models import StudentProfile
 from app.domain.scholarship_discovery.models import ScholarshipVersion, VersionStatus
 from app.repositories.audit_repository import audit_log_repository
 from app.services.eligibility_service import compare_profiles
+from app.services.reminder_service import suppress_pending_deadline_reminders
 
 logger = logging.getLogger(__name__)
 REASSESSMENT_NOTIFICATION_TYPE = "scholarship_reassessment"
@@ -127,6 +128,8 @@ def diff_versions(
             changes.append(f"Requirement wording changed: {new_excerpt or new_by_key[key].type}.")
     if old.deadline != new.deadline:
         changes.append(f"Application deadline changed to {new.deadline or 'unknown'}.")
+    if (old.field_restrictions or None) != (new.field_restrictions or None):
+        changes.append("Field-of-study restrictions changed.")
 
     old_docs = {doc.name: doc for doc in old_documents}
     new_docs = {doc.name: doc for doc in new_documents}
@@ -170,6 +173,20 @@ async def reassess_after_publish(
         .order_by(ScholarshipVersion.version_number.desc())
         .limit(1)
     )
+    if old is None:
+        new_ts = new.approved_at or new.created_at
+        effective_ts = func.coalesce(ScholarshipVersion.approved_at, ScholarshipVersion.created_at)
+        old = await db.scalar(
+            select(ScholarshipVersion)
+            .where(
+                ScholarshipVersion.scholarship_id == scholarship_id,
+                ScholarshipVersion.id != new.id,
+                ScholarshipVersion.status == VersionStatus.APPROVED.value,
+                effective_ts < new_ts,
+            )
+            .order_by(effective_ts.desc(), ScholarshipVersion.version_number.desc())
+            .limit(1)
+        )
     version_ids = [version.id for version in (old, new) if version is not None]
     reqs_by_version: dict[str, list[Requirement]] = defaultdict(list)
     docs_by_version: dict[str, list[RequiredDocument]] = defaultdict(list)
@@ -223,10 +240,14 @@ async def reassess_after_publish(
                 student_changes = list(global_changes)
                 if profile is not None and old is not None:
                     old_result = _evaluate_version(
-                        ProfileView.from_profile(profile), reqs_by_version[old.id]
+                        ProfileView.from_profile(profile),
+                        reqs_by_version[old.id],
+                        field_restrictions=old.field_restrictions,
                     )
                     new_result = _evaluate_version(
-                        ProfileView.from_profile(profile), reqs_by_version[new.id]
+                        ProfileView.from_profile(profile),
+                        reqs_by_version[new.id],
+                        field_restrictions=new.field_restrictions,
                     )
                     if old_result[0] != new_result[0] or old_result[1] != new_result[1]:
                         student_changes.append(
@@ -256,6 +277,8 @@ async def reassess_after_publish(
                         )
                     )
                 task_key = f"reassess:version:{new_version_id}"
+                deadline_changed = old is not None and old.deadline != new.deadline
+                published_cutoff = new.approved_at or new.created_at
                 for app in user_apps:
                     existing = await db.scalar(
                         select(ApplicationTask.id).where(
@@ -264,6 +287,14 @@ async def reassess_after_publish(
                         )
                     )
                     if existing is None:
+                        if deadline_changed:
+                            await suppress_pending_deadline_reminders(
+                                db,
+                                application_id=app.id,
+                                user_id=user_id,
+                                reason="deadline_changed",
+                                created_at_cutoff=published_cutoff,
+                            )
                         db.add(
                             ApplicationTask(
                                 id=f"task_{uuid.uuid4().hex[:16]}",
@@ -346,14 +377,30 @@ def _requirement_key(req: Requirement) -> tuple[str, str, str, bool]:
 
 
 def _evaluate_version(
-    profile: ProfileView, requirements: list[Requirement]
+    profile: ProfileView,
+    requirements: list[Requirement],
+    *,
+    field_restrictions: dict[str, Any] | None = None,
 ) -> tuple[str, Counter[tuple[tuple[str, str, str, bool], str]]]:
     overall, evaluations, _, _ = evaluate_requirements(
         profile,
         [RequirementView.model_validate(requirement) for requirement in requirements],
+        field_restrictions=field_restrictions,
     )
-    states = Counter(
-        (_requirement_key(requirement), evaluation.state.value)
-        for requirement, evaluation in zip(requirements, evaluations, strict=True)
-    )
+    reqs_by_id = {requirement.id: requirement for requirement in requirements}
+    states: Counter[tuple[tuple[str, str, str, bool], str]] = Counter()
+    for evaluation in evaluations:
+        req = reqs_by_id.get(evaluation.requirement_id)
+        if req is not None:
+            key = _requirement_key(req)
+        else:
+            key = (
+                evaluation.criterion_name,
+                evaluation.operator or "not_in",
+                json.dumps(
+                    evaluation.required_value, sort_keys=True, separators=(",", ":"), default=str
+                ),
+                evaluation.is_mandatory,
+            )
+        states[(key, evaluation.state.value)] += 1
     return overall.value, states

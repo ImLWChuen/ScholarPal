@@ -44,6 +44,9 @@ class User(Base):
     oauth_accounts: Mapped[list[OAuthAccount]] = relationship(
         "OAuthAccount", back_populates="user", cascade="all, delete-orphan"
     )
+    refresh_sessions: Mapped[list[RefreshSession]] = relationship(
+        "RefreshSession", back_populates="user", cascade="all, delete-orphan"
+    )
 
 
 class StudentProfile(Base):
@@ -64,6 +67,8 @@ class StudentProfile(Base):
     intended_field: Mapped[str | None] = mapped_column(String, nullable=True)
     # Rule 5: Unknown values stay unknown (NULL), never zero
     household_income: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # Non-eligibility supplementary profile data (avatar, contact, disability, qualifications)
+    supplementary_data: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -99,3 +104,28 @@ class OAuthAccount(Base):
             name="uq_oauth_accounts_provider_subject",
         ),
     )
+
+
+class RefreshSession(Base):
+    """Persisted refresh-token session row (stores SHA-256 hash, never raw token)."""
+
+    __tablename__ = "refresh_sessions"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        String, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    family_id: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), index=True, nullable=False
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    replaced_by_id: Mapped[str | None] = mapped_column(
+        String, ForeignKey("refresh_sessions.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    user: Mapped[User] = relationship("User", back_populates="refresh_sessions")

@@ -5,7 +5,6 @@ from datetime import UTC, datetime
 from urllib.parse import parse_qs, urlencode
 from uuid import uuid4
 
-import jwt
 from fastapi import (
     APIRouter,
     BackgroundTasks,
@@ -37,20 +36,31 @@ from app.core.oauth import (
     exchange_google_code,
     verify_oauth_state_token,
 )
-from app.core.rate_limiter import get_login_rate_limit_key, login_rate_limiter
+from app.core.rate_limiter import (
+    change_password_rate_limiter,
+    forgot_password_rate_limiter,
+    get_client_ip,
+    get_login_rate_limit_key,
+    login_rate_limiter,
+    refresh_rate_limiter,
+    register_rate_limiter,
+    reset_password_rate_limiter,
+)
 from app.core.security import (
     create_access_token,
     create_password_reset_token,
-    create_refresh_token,
     decode_password_reset_token,
     decode_token,
     get_password_hash,
+    issue_refresh_session,
     password_fingerprint,
-    refresh_session_store,
-    rotate_refresh_token,
+    revoke_all_user_refresh_sessions,
+    revoke_refresh_session_by_token,
+    rotate_refresh_session,
     verify_password,
 )
 from app.domain.auth_schemas import (
+    ChangePasswordRequest,
     ForgotPasswordRequest,
     LoginRequest,
     MessageResponse,
@@ -64,8 +74,10 @@ from app.domain.auth_schemas import (
 from app.domain.profile_preparation.models import OAuthAccount, StudentProfile, User
 from app.domain.profile_preparation.schemas import UserRead
 from app.domain.shared_enums import UserRole
+from app.repositories.audit_repository import audit_log_repository
 
 router = APIRouter()
+dev_auth_router = APIRouter()
 
 
 @router.post(
@@ -76,8 +88,10 @@ router = APIRouter()
 )
 async def register(
     data: RegisterRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> UserRead:
+    register_rate_limiter.check_and_record(get_client_ip(request))
     if not data.accept_terms:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -163,17 +177,9 @@ async def login(
         login_rate_limiter.reset(rate_key)
 
     access_token = create_access_token(subject=user.id, role=user.role)
-    refresh_token = create_refresh_token(subject=user.id)
+    refresh_token, _session = await issue_refresh_session(db, user_id=user.id)
 
-    response.set_cookie(
-        key=settings.REFRESH_COOKIE_NAME,
-        value=refresh_token,
-        httponly=True,
-        secure=settings.REFRESH_COOKIE_SECURE,
-        samesite=settings.REFRESH_COOKIE_SAMESITE,
-        max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400,
-        path=settings.REFRESH_COOKIE_PATH,
-    )
+    _set_refresh_cookie(response, refresh_token)
 
     return TokenResponse(
         access_token=access_token,
@@ -193,6 +199,7 @@ async def refresh(
     response: Response,
     db: AsyncSession = Depends(get_db),
 ) -> RefreshTokenResponse:
+    refresh_rate_limiter.check_and_record(get_client_ip(request))
     token = request.cookies.get(settings.REFRESH_COOKIE_NAME)
     if not token:
         raise HTTPException(
@@ -223,22 +230,15 @@ async def refresh(
             detail="User not found or inactive",
         )
 
+    new_refresh_token = await rotate_refresh_session(
+        db,
+        raw_token=token,
+        user_id=user.id,
+        family_id=str(sid),
+    )
     new_access_token = create_access_token(subject=user.id, role=user.role)
-    new_refresh_token = rotate_refresh_token(
-        subject=user.id,
-        session_id=sid,
-        submitted_jti=jti,
-    )
 
-    response.set_cookie(
-        key=settings.REFRESH_COOKIE_NAME,
-        value=new_refresh_token,
-        httponly=True,
-        secure=settings.REFRESH_COOKIE_SECURE,
-        samesite=settings.REFRESH_COOKIE_SAMESITE,
-        max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400,
-        path=settings.REFRESH_COOKIE_PATH,
-    )
+    _set_refresh_cookie(response, new_refresh_token)
 
     return RefreshTokenResponse(
         access_token=new_access_token,
@@ -255,21 +255,11 @@ async def refresh(
 async def logout(
     request: Request,
     response: Response,
+    db: AsyncSession = Depends(get_db),
 ) -> MessageResponse:
     token = request.cookies.get(settings.REFRESH_COOKIE_NAME)
     if token:
-        try:
-            payload = jwt.decode(
-                token,
-                settings.SECRET_KEY,
-                algorithms=[settings.JWT_ALGORITHM],
-                options={"verify_exp": False},
-            )
-            sid = payload.get("sid")
-            if sid:
-                refresh_session_store.revoke_session(sid)
-        except Exception:
-            pass
+        await revoke_refresh_session_by_token(db, token)
 
     response.delete_cookie(
         key=settings.REFRESH_COOKIE_NAME,
@@ -287,13 +277,73 @@ async def get_me(current_user: User = Depends(get_current_user)) -> UserRead:
     return UserRead.model_validate(current_user)
 
 
-@router.get(
+@router.post(
+    "/change-password",
+    response_model=MessageResponse,
+    summary="Change password for the currently authenticated user",
+)
+async def change_password(
+    data: ChangePasswordRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> MessageResponse:
+    change_password_rate_limiter.check_and_record(f"{get_client_ip(request)}:{current_user.id}")
+    if not current_user.hashed_password:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                "This account signs in via an external provider and has no local password. "
+                "Use Forgot Password to set a password."
+            ),
+        )
+
+    valid_current = await asyncio.to_thread(
+        verify_password, data.current_password, current_user.hashed_password
+    )
+    if not valid_current:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Current password is incorrect.",
+        )
+
+    if data.new_password == data.current_password:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="New password must be different from your current password.",
+        )
+
+    new_hash = await asyncio.to_thread(get_password_hash, data.new_password)
+    await db.execute(
+        update(User).where(User.id == current_user.id).values(hashed_password=new_hash)
+    )
+    revoked_sessions = await revoke_all_user_refresh_sessions(db, current_user.id, commit=False)
+    await audit_log_repository.record_event(
+        db,
+        actor_id=current_user.id,
+        action="password_changed",
+        entity_type="user",
+        entity_id=current_user.id,
+        changes={
+            "method": "authenticated_change_password",
+            "revoked_refresh_sessions": revoked_sessions,
+        },
+        ip_address=get_client_ip(request),
+        commit=False,
+    )
+    await db.commit()
+    return MessageResponse(message="Password updated successfully.")
+
+
+@dev_auth_router.get(
     "/test-student",
-    summary="Endpoint protected by require_student",
+    summary="Endpoint protected by require_student (dev/test only)",
 )
 async def test_student_role(
     current_student: User = Depends(require_student),
 ) -> dict[str, str]:
+    if not settings.is_dev_or_test:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
     return {
         "message": "Authorized as student",
         "user_id": current_student.id,
@@ -301,13 +351,15 @@ async def test_student_role(
     }
 
 
-@router.get(
+@dev_auth_router.get(
     "/test-admin",
-    summary="Endpoint protected by require_admin",
+    summary="Endpoint protected by require_admin (dev/test only)",
 )
 async def test_admin_role(
     current_admin: User = Depends(require_admin),
 ) -> dict[str, str]:
+    if not settings.is_dev_or_test:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
     return {
         "message": "Authorized as administrator",
         "user_id": current_admin.id,
@@ -320,7 +372,7 @@ def _set_refresh_cookie(response: Response, refresh_token: str) -> None:
         key=settings.REFRESH_COOKIE_NAME,
         value=refresh_token,
         httponly=True,
-        secure=settings.REFRESH_COOKIE_SECURE,
+        secure=settings.REFRESH_COOKIE_SECURE or (not settings.is_dev_or_test),
         samesite=settings.REFRESH_COOKIE_SAMESITE,
         max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400,
         path=settings.REFRESH_COOKIE_PATH,
@@ -374,7 +426,8 @@ async def _complete_oauth_callback(
                 url=f"{settings.FRONTEND_BASE_URL.rstrip('/')}{dest}",
                 status_code=status.HTTP_302_FOUND,
             )
-            _set_refresh_cookie(resp, create_refresh_token(subject=user.id))
+            refresh_token, _session = await issue_refresh_session(db, user_id=user.id)
+            _set_refresh_cookie(resp, refresh_token)
             resp.delete_cookie(key=settings.OAUTH_STATE_COOKIE_NAME, path="/api/v1/auth")
             return resp
 
@@ -651,7 +704,7 @@ async def link_oauth_account(
         await db.commit()
 
     access_token = create_access_token(subject=user.id, role=user.role)
-    refresh_token = create_refresh_token(subject=user.id)
+    refresh_token, _session = await issue_refresh_session(db, user_id=user.id)
     _set_refresh_cookie(response, refresh_token)
 
     return TokenResponse(
@@ -677,10 +730,12 @@ async def _deliver_password_reset_safely(to_email: str, reset_url: str) -> None:
 )
 async def forgot_password(
     data: ForgotPasswordRequest,
+    request: Request,
     background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
 ) -> MessageResponse:
     email_clean = data.email.lower().strip()
+    forgot_password_rate_limiter.check_and_record(f"{get_client_ip(request)}:{email_clean}")
     user = await db.scalar(select(User).where(User.email == email_clean))
     if user and user.is_active:
         token = create_password_reset_token(user.id, user.hashed_password or "")
@@ -697,8 +752,10 @@ async def forgot_password(
 )
 async def reset_password(
     data: ResetPasswordRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> MessageResponse:
+    reset_password_rate_limiter.check_and_record(get_client_ip(request))
     payload = decode_password_reset_token(data.token)
     user_id = payload.get("sub")
     token_fp = payload.get("pwd_fp")
@@ -735,8 +792,18 @@ async def reset_password(
             detail="This password reset link has already been used or is no longer valid.",
         )
 
+    revoked_sessions = await revoke_all_user_refresh_sessions(db, user.id, commit=False)
+    await audit_log_repository.record_event(
+        db,
+        actor_id=user.id,
+        action="password_reset",
+        entity_type="user",
+        entity_id=user.id,
+        changes={"revoked_refresh_sessions": revoked_sessions},
+        ip_address=get_client_ip(request),
+        commit=False,
+    )
     await db.commit()
-    refresh_session_store.revoke_user_sessions(user.id)
 
     return MessageResponse(message="Your password has been updated. You can now sign in.")
 
@@ -824,7 +891,7 @@ async def complete_oauth_registration(
         await db.refresh(user)
 
     access_token = create_access_token(subject=user.id, role=user.role)
-    refresh_token = create_refresh_token(subject=user.id)
+    refresh_token, _session = await issue_refresh_session(db, user_id=user.id)
     _set_refresh_cookie(response, refresh_token)
 
     return TokenResponse(

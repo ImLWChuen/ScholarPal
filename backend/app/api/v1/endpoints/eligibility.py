@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db, require_student
@@ -47,6 +47,7 @@ async def evaluate_eligibility(
         user_id=current_user.id,
         profile=profile,
         scholarship_id=request.scholarship_id,
+        published_only=True,
     )
     if result is None:
         raise HTTPException(
@@ -71,6 +72,7 @@ async def evaluate_what_if(
             user_id=current_user.id,
             profile=profile,
             request=request,
+            published_only=True,
         )
     except LookupError as exc:
         raise HTTPException(
@@ -94,4 +96,26 @@ async def evaluate_saved_eligibility(
         "saved",
         now=None,
         include_demo=False,
+    )
+
+
+@router.get("/published", response_model=EligibilityEvaluationBatch)
+async def evaluate_published_eligibility(
+    limit: int = Query(default=100, ge=1, le=100),
+    include_closed: bool = Query(default=False),
+    current_user: User = Depends(require_student),
+    db: AsyncSession = Depends(get_db),
+) -> EligibilityEvaluationBatch:
+    """Evaluate published non-demo scholarships for the authenticated student."""
+
+    profile = await _require_profile(db, current_user.id)
+    return await evaluate_many(
+        db,
+        current_user.id,
+        profile,
+        "all",
+        limit=limit,
+        now=None,
+        include_demo=False,
+        include_closed=include_closed,
     )

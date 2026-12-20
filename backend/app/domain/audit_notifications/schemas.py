@@ -71,6 +71,8 @@ class ReminderRead(ReminderBase):
     task_id: str | None = None
     reminder_type: str = "custom"
     sent_at: datetime | None = None
+    is_cancelled: bool = False
+    suppressed_at: datetime | None = None
     created_at: datetime
 
 
@@ -88,7 +90,7 @@ class NotificationBase(BaseModel):
 
 
 class NotificationCreate(NotificationBase):
-    id: str | None = None
+    """Server generates notification primary key."""
 
 
 class NotificationUpdate(BaseModel):
@@ -126,3 +128,63 @@ class AuditLogCreate(AuditLogBase):
 class AuditLogRead(AuditLogBase):
     id: str
     created_at: datetime
+
+
+# ---------------------------------------------------------------------------
+# Support Report Schemas
+# ---------------------------------------------------------------------------
+SUPPORT_REPORT_STATUSES = ("open", "in_review", "resolved", "dismissed")
+
+
+class SupportReportCreateRequest(BaseModel):
+    category: str = Field(..., min_length=2, max_length=100)
+    subject: str = Field(..., min_length=3, max_length=255)
+    description: str = Field(..., min_length=5, max_length=4000)
+    scholarship_id: str | None = Field(default=None, max_length=128)
+
+    @field_validator("category", "subject", "description", mode="before")
+    @classmethod
+    def strip_text(cls, v: Any) -> Any:
+        return v.strip() if isinstance(v, str) else v
+
+
+class SupportReportAdminUpdate(BaseModel):
+    status: str | None = Field(default=None, max_length=32)
+    admin_notes: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("status", mode="before")
+    @classmethod
+    def validate_status(cls, v: Any) -> Any:
+        if v is None:
+            return None
+        if not isinstance(v, str):
+            raise ValueError("status must be a string")
+        cleaned = v.strip().lower()
+        if cleaned not in SUPPORT_REPORT_STATUSES:
+            allowed = ", ".join(SUPPORT_REPORT_STATUSES)
+            raise ValueError(f"status must be one of: {allowed}")
+        return cleaned
+
+    @model_validator(mode="after")
+    def validate_non_nullable_status(self) -> SupportReportAdminUpdate:
+        return reject_explicit_nulls(self, ("status",))
+
+
+class SupportReportRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    user_id: str
+    scholarship_id: str | None = None
+    scholarship_title: str | None = None
+    category: str
+    subject: str
+    description: str
+    status: str
+    admin_notes: str | None = None
+    resolved_by: str | None = None
+    resolved_at: datetime | None = None
+    reporter_name: str | None = None
+    reporter_email: str | None = None
+    created_at: datetime
+    updated_at: datetime

@@ -8,7 +8,11 @@ from datetime import datetime
 from pathlib import Path
 
 import httpx
-from crawler.pipelines import BackendSyncPipeline, ContentCleaningPipeline, compute_content_hash
+from crawler.pipelines import (
+    BackendSyncPipeline,
+    ContentCleaningPipeline,
+    compute_content_hash,
+)
 from crawler.spiders.yayasan_khazanah import YayasanKhazanahSpider
 from scrapy.http import HtmlResponse, Request
 from scrapy.spidermiddlewares.httperror import HttpError
@@ -315,3 +319,362 @@ def test_base_spider_start_helpers_yield_requests_with_errback():
 
     async_reqs = asyncio.run(collect_start())
     assert [req.url for req in async_reqs] == spider.start_urls
+
+
+def test_backend_sync_pipeline_does_not_spool_409_and_skips_non_retryable_on_replay(
+    tmp_path: Path,
+):
+    spider = YayasanKhazanahSpider(source_id="src-yayasan-khazanah")
+    fixture_html = (FIXTURES_DIR / "yayasan_khazanah_global.html").read_text(encoding="utf-8")
+    raw_item = next(spider.parse_programme(_html_response(GLOBAL_DETAIL_URL, fixture_html)))
+    cleaned = ContentCleaningPipeline().process_item(raw_item)
+
+    # 1. Live 409 Conflict is treated as non-retryable and never spooled.
+    def conflict_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(409, json={"detail": "ambiguous scholarship match"})
+
+    spool_file = tmp_path / "sync_spool.jsonl"
+    live_syncer = BackendSyncPipeline(
+        ingestion_url="http://testserver/api/v1/ingestion/retrievals",
+        http_client=httpx.Client(transport=httpx.MockTransport(conflict_handler)),
+        spool_path=spool_file,
+        max_retries=2,
+        retry_backoff_seconds=0.0,
+        crawler=_DummyCrawler(),
+    )
+    live_syncer.process_item(cleaned)
+    assert live_syncer.failed_deliveries == 1
+    assert not spool_file.exists()
+
+    # 2. Spool replay drops a 409 record and continues to replay subsequent valid records.
+    conflict_rec = {
+        "source_id": "src-1",
+        "url": "https://example.test/conflict",
+        "status": "success",
+    }
+    valid_rec = {
+        "source_id": "src-1",
+        "url": "https://example.test/valid",
+        "status": "success",
+    }
+    spool_file.write_text(
+        json.dumps(conflict_rec) + "\n" + json.dumps(valid_rec) + "\n",
+        encoding="utf-8",
+    )
+    seen_urls: list[str] = []
+
+    def mixed_replay_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        seen_urls.append(body["url"])
+        if body["url"].endswith("/conflict"):
+            return httpx.Response(409, json={"detail": "ambiguous"})
+        return httpx.Response(201, json={"id": "ret-ok"})
+
+    replay_syncer = BackendSyncPipeline(
+        ingestion_url="http://testserver/api/v1/ingestion/retrievals",
+        http_client=httpx.Client(transport=httpx.MockTransport(mixed_replay_handler)),
+        spool_path=spool_file,
+        max_retries=0,
+        retry_backoff_seconds=0.0,
+        crawler=_DummyCrawler(),
+    )
+    replayed, remaining = replay_syncer.replay_spool()
+    assert replayed == 1
+    assert remaining == 0
+    assert replay_syncer.failed_deliveries == 1
+    assert seen_urls == ["https://example.test/conflict", "https://example.test/valid"]
+    assert not spool_file.exists()
+
+    # 3. Spool replay halts and retains records on 401 auth errors to avoid mass dropping.
+    spool_file.write_text(
+        json.dumps(conflict_rec) + "\n" + json.dumps(valid_rec) + "\n",
+        encoding="utf-8",
+    )
+
+    def auth_error_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(401, json={"detail": "missing token"})
+
+    auth_syncer = BackendSyncPipeline(
+        ingestion_url="http://testserver/api/v1/ingestion/retrievals",
+        http_client=httpx.Client(transport=httpx.MockTransport(auth_error_handler)),
+        spool_path=spool_file,
+        max_retries=0,
+        retry_backoff_seconds=0.0,
+        crawler=_DummyCrawler(),
+    )
+    auth_replayed, auth_remaining = auth_syncer.replay_spool()
+    assert auth_replayed == 0
+    assert auth_remaining == 2
+    assert auth_syncer.failed_deliveries == 1
+    assert spool_file.exists()
+
+
+def test_clean_snapshot_artifacts_unpacks_json_arrays_and_deduplicates_footnotes():
+    from crawler.pipelines import _clean_snapshot_artifacts
+
+    noisy = (
+        "Subject Areas\n"
+        'Social Sciences & Management\n'
+        r'- \["Accounting & Finance", "Anthropology", "Economics & Econometrics"\]'
+        "\n"
+        '["Law", "Public Policy"]\n'
+        r"\* For UiTM, only courses under the Social Science & Management field."
+        "\n"
+        r"\* For UiTM, only courses under the Social Science & Management field."
+        "\n"
+        "* For UiTM, only courses under the Social Science & Management field.\n"
+        "**Note: We do not sponsor Medicine.**\n"
+    )
+    cleaned = _clean_snapshot_artifacts(noisy)
+    assert "- Accounting & Finance, Anthropology, Economics & Econometrics" in cleaned
+    assert "Law, Public Policy" in cleaned
+    assert '["Accounting' not in cleaned
+    assert cleaned.count("For UiTM, only courses under the Social Science & Management field.") == 1
+    assert "**Note: We do not sponsor Medicine.**" in cleaned
+
+
+def test_clean_snapshot_artifacts_strips_trailing_disclaimer_and_copyright():
+    from crawler.pipelines import _clean_snapshot_artifacts
+
+    body = (
+        "Khazanah Global Scholarship Programme\n\n"
+        "The Khazanah Global Scholarship supports outstanding Malaysian students pursuing "
+        "Foundation, Undergraduate, Master's, and PhD programmes at leading universities.\n"
+        "Minimum CGPA of 3.50 / 4.00.\n\n"
+        "Disclaimer\n"
+        "All scholarship programmes are administered by Yayasan Khazanah and subject to terms.\n"
+        "Yayasan Khazanah reserves the right to request additional documentation.\n"
+        "Ready To Join Yayasan Khazanah?\n"
+        "© 2026 YAYASAN KHAZANAH 200601021924 (741677V). All Rights Reserved\n"
+    )
+    cleaned = _clean_snapshot_artifacts(body)
+    assert "Minimum CGPA of 3.50 / 4.00." in cleaned
+    assert "Disclaimer" not in cleaned
+    assert "request additional documentation" not in cleaned
+    assert "All Rights Reserved" not in cleaned
+    assert "Ready To Join Yayasan Khazanah" not in cleaned
+
+
+def test_khazanah_parse_programme_harvests_linked_pdfs():
+    spider = YayasanKhazanahSpider(source_id="src-yayasan-khazanah")
+    html = """
+    <html><head><title>Khazanah Global | Yayasan Khazanah</title></head>
+    <body>
+      <main>
+        <h1>Khazanah Global Scholarship Programme</h1>
+        <p>Download the <a href="/docs/global-brochure.pdf">Brochure PDF</a>.</p>
+      </main>
+      <footer><a href="/docs/footer-ignore.pdf">Ignore</a></footer>
+    </body></html>
+    """
+    outputs = list(spider.parse_programme(_html_response(GLOBAL_DETAIL_URL, html)))
+    assert len(outputs) == 1
+    req = outputs[0]
+    assert isinstance(req, Request)
+    assert req.url == "https://www.yayasankhazanah.com.my/docs/global-brochure.pdf"
+    assert req.meta.get("enforce_allowed_domains") is True
+
+
+def test_secondary_source_discovery_guardrails_and_sibling_exclusion():
+    from crawler.spiders.base_spider import discover_secondary_source_links
+
+    sibling_url = (
+        "https://www.yayasankhazanah.com.my/scholarship-programmes/"
+        "khazanah-watan-scholarship-programme"
+    )
+    html = f"""
+    <html><body>
+      <header><a href="/faq-header">FAQ in Header</a></header>
+      <nav><a href="/terms-nav">Terms in Nav</a></nav>
+      <main>
+        <h1>Khazanah Global Scholarship Programme</h1>
+        <a href="{GLOBAL_DETAIL_URL}">Current Programme Self Link</a>
+        <a href="{sibling_url}">Khazanah Watan Eligibility</a>
+        <a href="/faq">Frequently Asked Questions</a>
+        <a href="/soalan-lazim-biasiswa">Soalan Lazim</a>
+        <a href="/terms-and-conditions">Terms &amp; Conditions</a>
+        <a href="/panduan-permohonan">Panduan Permohonan</a>
+        <a href="/extra-guideline-5">Fifth Guideline Over Cap</a>
+        <a href="/news/latest-award">News</a>
+        <a href="/about-us">About</a>
+        <a href="https://facebook.com/yayasankhazanah/faq">Social FAQ</a>
+        <a href="https://evil.example.com/faq">Off-Host FAQ</a>
+        <a href="/assets/banner.jpg">Banner Image</a>
+        <a href="/docs/guide-1.pdf">Guide 1</a>
+        <a href="/docs/guide-2.pdf">Guide 2</a>
+        <a href="/docs/guide-3.pdf">Guide 3</a>
+        <a href="/docs/guide-4.pdf">Guide 4</a>
+        <a href="/docs/guide-5.pdf">Guide 5</a>
+        <a href="/docs/guide-6.pdf">Guide 6 Over Cap</a>
+        <div class="other-programmes">
+          <a href="/scholarship-programmes/other-faq">Other Programme FAQ</a>
+        </div>
+      </main>
+      <footer><a href="/footer-faq">Footer FAQ</a></footer>
+    </body></html>
+    """
+    spider = YayasanKhazanahSpider(source_id="src-yayasan-khazanah")
+    html_links, pdf_links = discover_secondary_source_links(
+        html,
+        GLOBAL_DETAIL_URL,
+        is_allowed_host=spider.is_allowed_host,
+        excluded_urls={sibling_url},
+    )
+
+    assert len(html_links) == 4
+    assert len(pdf_links) == 5
+    discovered_urls = {lnk["url"] for lnk in html_links} | set(pdf_links)
+    assert "https://www.yayasankhazanah.com.my/faq" in discovered_urls
+    assert "https://www.yayasankhazanah.com.my/soalan-lazim-biasiswa" in discovered_urls
+    assert "https://www.yayasankhazanah.com.my/terms-and-conditions" in discovered_urls
+    assert "https://www.yayasankhazanah.com.my/panduan-permohonan" in discovered_urls
+    # Guardrails enforced
+    assert GLOBAL_DETAIL_URL not in discovered_urls
+    assert sibling_url not in discovered_urls
+    assert "https://www.yayasankhazanah.com.my/faq-header" not in discovered_urls
+    assert "https://www.yayasankhazanah.com.my/footer-faq" not in discovered_urls
+    assert (
+        "https://www.yayasankhazanah.com.my/scholarship-programmes/other-faq"
+        not in discovered_urls
+    )
+    assert "https://www.yayasankhazanah.com.my/news/latest-award" not in discovered_urls
+    assert "https://facebook.com/yayasankhazanah/faq" not in discovered_urls
+    assert "https://evil.example.com/faq" not in discovered_urls
+    assert "https://www.yayasankhazanah.com.my/assets/banner.jpg" not in discovered_urls
+    assert "https://www.yayasankhazanah.com.my/docs/guide-6.pdf" not in discovered_urls
+
+
+def test_secondary_source_depth_one_and_shared_faq_cache():
+    spider = YayasanKhazanahSpider(source_id="src-yayasan-khazanah")
+    faq_url = "https://www.yayasankhazanah.com.my/faq"
+    watan_url = (
+        "https://www.yayasankhazanah.com.my/scholarship-programmes/"
+        "khazanah-watan-scholarship-programme"
+    )
+    prog_html = """
+    <html><body><main>
+      <h1>Khazanah Global Scholarship Programme</h1>
+      <p>Read the <a href="/faq">FAQ</a> for bond terms.</p>
+    </main></body></html>
+    """
+    faq_html = """
+    <html><body><main>
+      <h1>Frequently Asked Questions</h1>
+      <p>All scholars serve a 5-year service bond.</p>
+      <a href="/deep-nested-faq">Should NEVER be followed (depth=1 cap)</a>
+    </main></body></html>
+    """
+
+    # First programme triggers exactly 1 HTTP request for the shared FAQ
+    first_out = list(spider.parse_programme(_html_response(GLOBAL_DETAIL_URL, prog_html)))
+    assert len(first_out) == 1
+    assert isinstance(first_out[0], Request)
+    assert first_out[0].url == faq_url
+
+    # Parsing the FAQ yields the final item immediately (never follows /deep-nested-faq)
+    faq_resp = HtmlResponse(
+        url=faq_url,
+        status=200,
+        body=faq_html.encode("utf-8"),
+        encoding="utf-8",
+        request=first_out[0],
+    )
+    emitted_first = list(
+        spider._parse_secondary_source(faq_resp, **first_out[0].cb_kwargs)
+    )
+    assert len(emitted_first) == 1
+    assert not isinstance(emitted_first[0], Request)
+    assert len(emitted_first[0]["secondary_documents"]) == 1
+    assert emitted_first[0]["secondary_documents"][0]["url"] == faq_url
+
+    # Second programme linking the exact same FAQ hits in-memory cache with 0 new HTTP requests
+    watan_html = prog_html.replace("Khazanah Global", "Khazanah Watan")
+    second_out = list(spider.parse_programme(_html_response(watan_url, watan_html)))
+    assert len(second_out) == 1
+    assert not isinstance(second_out[0], Request)
+    assert len(second_out[0]["secondary_documents"]) == 1
+    assert second_out[0]["secondary_documents"][0]["url"] == faq_url
+
+
+def test_per_doc_disclaimer_stripping_and_source_document_bundle_offsets():
+    cleaner = ContentCleaningPipeline()
+    faq_url = "https://www.yayasankhazanah.com.my/faq"
+    item = {
+        "source_id": "src-yayasan-khazanah",
+        "source_url": GLOBAL_DETAIL_URL,
+        "provider_name": "Yayasan Khazanah",
+        "programme_id": "khazanah-global-scholarship-programme",
+        "extracted_title": "Khazanah Global Scholarship Programme",
+        "raw_html": (
+            "<html><body><main>"
+            "<h1>Khazanah Global Scholarship Programme</h1>"
+            "<p>The Khazanah Global Scholarship Programme supports high-achieving Malaysian "
+            "students pursuing Foundation, Undergraduate, and Postgraduate studies at leading "
+            "universities worldwide. Minimum CGPA of 3.50 / 4.00 for Undergraduate applicants.</p>"
+            "<h2>Disclaimer</h2>"
+            "<p>Yayasan Khazanah reserves the right to amend terms without prior notice.</p>"
+            "<p>© 2026 Yayasan Khazanah. All Rights Reserved.</p>"
+            "</main></body></html>"
+        ),
+        "secondary_documents": [
+            {
+                "url": faq_url,
+                "source_type": "faq_html",
+                "http_status": 200,
+                "title": "Scholarship FAQ",
+                "raw_html": (
+                    "<html><body><main>"
+                    "<h1>Scholarship FAQ</h1>"
+                    "<p>Frequently asked questions about Yayasan Khazanah scholarships, "
+                    "eligibility, and post-graduation obligations. Scholars must serve a "
+                    "5-year service bond upon graduation from their sponsored programme.</p>"
+                    "<h2>Disclaimer</h2>"
+                    "<p>FAQ answers are subject to change. © 2026 All Rights Reserved.</p>"
+                    "</main></body></html>"
+                ),
+            }
+        ],
+        "retrieval_status": "success",
+        "http_status": 200,
+        "freshness": "fresh",
+    }
+
+    cleaned = cleaner.process_item(dict(item))
+    text = cleaned["extracted_text"]
+    docs = cleaned["source_documents"]
+
+    assert len(docs) == 2
+    assert docs[0]["doc_id"] == "doc_main"
+    assert docs[0]["source_type"] == "main_html"
+    assert docs[1]["doc_id"] == "doc_faq_1"
+    assert docs[1]["source_type"] == "faq_html"
+    assert docs[1]["url"] == faq_url
+
+    # Main disclaimer stripped without wiping out FAQ section
+    assert "All Rights Reserved" not in text
+    assert "Minimum CGPA of 3.50 / 4.00" in text
+    assert "5-year service bond" in text
+    assert '<<<SOURCE_DOC hash="' in text
+
+    # Exact char_start..char_end slices match each document cleanly
+    main_slice = text[docs[0]["char_start"] : docs[0]["char_end"]]
+    faq_slice = text[docs[1]["char_start"] : docs[1]["char_end"]]
+    assert "Minimum CGPA of 3.50 / 4.00" in main_slice
+    assert "5-year service bond" not in main_slice
+    assert "5-year service bond" in faq_slice
+
+    # Modifying FAQ content changes the bundle content_hash deterministically
+    item_updated = dict(item)
+    item_updated["secondary_documents"] = [
+        {
+            **item["secondary_documents"][0],
+            "raw_html": (
+                "<html><body><main>"
+                "<h1>Scholarship FAQ</h1>"
+                "<p>Scholars must serve a 3-year service bond upon graduation.</p>"
+                "</main></body></html>"
+            ),
+        }
+    ]
+    cleaned_updated = cleaner.process_item(item_updated)
+    assert cleaned_updated["content_hash"] != cleaned["content_hash"]

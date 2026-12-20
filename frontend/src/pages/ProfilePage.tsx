@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
+  Accessibility,
   AlertCircle,
   Award,
   Camera,
@@ -7,6 +8,7 @@ import {
   Edit3,
   FileUp,
   GraduationCap,
+  KeyRound,
   Plus,
   RotateCcw,
   Save,
@@ -16,16 +18,20 @@ import {
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { parseProfileApiError, ParsedApiError } from "../api/profiles";
+import { ChangePasswordModal } from "../components/ChangePasswordModal";
+import { PhotoCropModal } from "../components/PhotoCropModal";
 import { getUserInitials } from "../components/Navbar";
 import { ProposalCard } from "../components/ProposalCard";
-import { Button } from "../components/ui";
+import { Button, ModalPortal } from "../components/ui";
 import { useAuth } from "../features/auth/AuthContext";
 import {
   useCancelProfileChange,
   useConfirmProfileChange,
   useCreateProfile,
   useCreateProfileChangeProposal,
+  useDeleteMyProfile,
   useMyProfile,
+  useUpdateSupplementaryProfile,
 } from "../features/profile/hooks";
 import { StudyLevel } from "../types";
 import type {
@@ -37,13 +43,24 @@ import type {
 } from "../types/api";
 import {
   AcademicQualificationItem,
+  clearUnsyncedSupplementaryProfile,
+  DEFAULT_SUPPLEMENTARY_PROFILE,
+  DISABILITY_SEVERITY_OPTIONS,
+  DISABILITY_STATUS_OPTIONS,
+  DISABILITY_TYPE_OPTIONS,
+  DisabilityStatus,
   EXAM_TYPE_OPTIONS_BY_LEVEL,
+  hasNonDefaultSupplementaryData,
+  hasUnsyncedSupplementaryProfile,
   LeadershipHighlightItem,
   loadSupplementaryProfile,
+  loadUnsyncedSupplementaryProfile,
+  normalizeSupplementaryProfile,
   QUALIFICATION_LEVELS,
   QualificationLevel,
   QualificationStatus,
   saveSupplementaryProfile,
+  saveUnsyncedSupplementaryProfile,
   SupplementaryProfileData,
 } from "../utils/profileMedia";
 import type { ResumeFieldKey } from "../utils/resumeParser";
@@ -445,45 +462,6 @@ async function readFileAsDataUrl(file: File): Promise<string> {
   });
 }
 
-async function renderCroppedAvatarDataUrl(
-  src: string,
-  zoom: number,
-  offsetXPercent: number,
-  offsetYPercent: number
-): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.onerror = () => reject(new Error("Invalid image format."));
-    img.onload = () => {
-      const size = 256;
-      const canvas = document.createElement("canvas");
-      canvas.width = size;
-      canvas.height = size;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) {
-        resolve(src);
-        return;
-      }
-
-      const baseScale = Math.max(size / img.width, size / img.height);
-      const scale = baseScale * zoom;
-      const drawW = img.width * scale;
-      const drawH = img.height * scale;
-
-      const overflowX = Math.max(0, drawW - size);
-      const overflowY = Math.max(0, drawH - size);
-      const dx = -((offsetXPercent / 100) * overflowX);
-      const dy = -((offsetYPercent / 100) * overflowY);
-
-      ctx.fillStyle = "#f7f5f0";
-      ctx.fillRect(0, 0, size, size);
-      ctx.drawImage(img, dx, dy, drawW, drawH);
-      resolve(canvas.toDataURL("image/jpeg", 0.88));
-    };
-    img.src = src;
-  });
-}
-
 export const ProfilePage: React.FC = () => {
   const { user } = useAuth();
   const {
@@ -498,6 +476,14 @@ export const ProfilePage: React.FC = () => {
   const createProposalMutation = useCreateProfileChangeProposal();
   const confirmProposalMutation = useConfirmProfileChange();
   const cancelProposalMutation = useCancelProfileChange();
+  const deleteProfileMutation = useDeleteMyProfile();
+  const updateSupplementaryMutation = useUpdateSupplementaryProfile();
+  const migratedUserRef = useRef<string | null>(null);
+
+  const [pendingExtrasForProposal, setPendingExtrasForProposal] =
+    useState<SupplementaryProfileData | null>(null);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [changePasswordOpen, setChangePasswordOpen] = useState(false);
 
   const [extras, setExtras] = useState<SupplementaryProfileData>(() =>
     loadSupplementaryProfile(user?.id)
@@ -508,7 +494,7 @@ export const ProfilePage: React.FC = () => {
 
   const effectiveFullName =
     extras.displayNameOverride.trim() || user?.full_name || "ScholarPal Student";
-  const effectiveEmail = extras.emailOverride.trim() || user?.email || "";
+  const effectiveEmail = user?.email || "";
 
   const [isEditing, setIsEditing] = useState(false);
   const [draft, setDraft] = useState<ProfileDraft>(() =>
@@ -535,25 +521,73 @@ export const ProfilePage: React.FC = () => {
   const [importOpen, setImportOpen] = useState(false);
 
   const [cropSrc, setCropSrc] = useState<string | null>(null);
-  const [cropZoom, setCropZoom] = useState(1.1);
-  const [cropOffsetX, setCropOffsetX] = useState(50);
-  const [cropOffsetY, setCropOffsetY] = useState(50);
+  const [hasUnsyncedExtras, setHasUnsyncedExtras] = useState<boolean>(() =>
+    hasUnsyncedSupplementaryProfile(user?.id)
+  );
 
   const isFirstTimeSetup = profile === null;
   const initials = getUserInitials(effectiveFullName, effectiveEmail);
   const { firstName, lastName } = splitFullName(effectiveFullName);
 
   useEffect(() => {
-    const loaded = loadSupplementaryProfile(user?.id);
+    const unsynced = loadUnsyncedSupplementaryProfile(user?.id);
+    const loaded = unsynced ?? loadSupplementaryProfile(user?.id);
+    setHasUnsyncedExtras(Boolean(unsynced));
     setExtras(loaded);
     setExtrasDraft(loaded);
   }, [user?.id]);
 
+  // Hydrate supplementary profile data from PostgreSQL and auto-migrate existing browser data once
+  useEffect(() => {
+    if (!profile || !user?.id || profile.user_id !== user.id) return;
+
+    const unsynced = loadUnsyncedSupplementaryProfile(user.id);
+    if (unsynced) {
+      setHasUnsyncedExtras(true);
+      setExtras(unsynced);
+      if (!isEditing) {
+        setExtrasDraft(unsynced);
+      }
+      return;
+    }
+
+    const rawServer = profile.supplementary_data;
+    const hasServerData =
+      Boolean(rawServer) &&
+      typeof rawServer === "object" &&
+      Object.keys(rawServer as Record<string, unknown>).length > 0;
+
+    if (hasServerData) {
+      const normalized = normalizeSupplementaryProfile(rawServer);
+      setExtras(normalized);
+      if (!isEditing) {
+        setExtrasDraft(normalized);
+      }
+      saveSupplementaryProfile(user.id, normalized);
+      return;
+    }
+
+    const migrationKey = `${user.id}:${profile.id}`;
+    if (migratedUserRef.current === migrationKey) return;
+    migratedUserRef.current = migrationKey;
+
+    const localData = loadSupplementaryProfile(user.id);
+    if (hasNonDefaultSupplementaryData(localData)) {
+      updateSupplementaryMutation.mutate({
+        supplementary_data: localData as unknown as Record<string, unknown>,
+        expected_user_id: user.id,
+        expected_profile_id: profile.id,
+        expected_supplementary_hash: profile.supplementary_hash ?? undefined,
+      });
+    }
+  }, [profile, user?.id, isEditing]);
+
   useEffect(() => {
     if (!isEditing && profile !== undefined) {
+      if (profile && user?.id && profile.user_id !== user.id) return;
       setDraft(buildDraftFromProfile(profile, effectiveFullName, effectiveEmail));
     }
-  }, [profile, isEditing, effectiveFullName, effectiveEmail]);
+  }, [profile, user?.id, isEditing, effectiveFullName, effectiveEmail]);
 
   const handlePhotoSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -566,35 +600,75 @@ export const ProfilePage: React.FC = () => {
     try {
       const dataUrl = await readFileAsDataUrl(file);
       setCropSrc(dataUrl);
-      setCropZoom(1.1);
-      setCropOffsetX(50);
-      setCropOffsetY(50);
       setValidationError(null);
     } catch {
       setValidationError("Could not process the selected image. Please try another photo.");
     }
   };
 
-  const handleApplyCroppedPhoto = async () => {
-    if (!cropSrc) return;
-    try {
-      const croppedUrl = await renderCroppedAvatarDataUrl(
-        cropSrc,
-        cropZoom,
-        cropOffsetX,
-        cropOffsetY
-      );
-      const updated: SupplementaryProfileData = {
-        ...(isEditing ? extrasDraft : extras),
+  const handleApplyCroppedPhoto = async (croppedUrl: string) => {
+    setCropSrc(null);
+    setApiError(null);
+
+    // During initial profile setup, retain the photo locally until the profile is created via POST
+    if (isFirstTimeSetup || !profile) {
+      const nextLocal: SupplementaryProfileData = {
+        ...extrasDraft,
         avatarDataUrl: croppedUrl,
       };
-      setExtras(updated);
-      setExtrasDraft(updated);
-      saveSupplementaryProfile(user?.id, updated);
-      setCropSrc(null);
-      setStatusMsg("Profile picture cropped and updated.");
-    } catch {
-      setValidationError("Could not crop the image. Please try another photo.");
+      setExtrasDraft(nextLocal);
+      setExtras((prev) => ({ ...prev, avatarDataUrl: croppedUrl }));
+      saveSupplementaryProfile(user?.id, { ...extras, avatarDataUrl: croppedUrl });
+      setStatusMsg("Photo ready. Save your profile below to persist it to your account.");
+      return;
+    }
+
+    // For existing profiles, commit ONLY the photo via merge=true so unsaved draft fields are not uploaded
+    const nextSavedExtras: SupplementaryProfileData = {
+      ...extras,
+      avatarDataUrl: croppedUrl,
+    };
+    setExtras(nextSavedExtras);
+    setExtrasDraft((prev) => ({ ...prev, avatarDataUrl: croppedUrl }));
+    saveSupplementaryProfile(user?.id, nextSavedExtras);
+
+    try {
+      await updateSupplementaryMutation.mutateAsync({
+        supplementary_data: { avatarDataUrl: croppedUrl },
+        merge: true,
+        expected_user_id: user?.id,
+        expected_profile_id: profile.id,
+        expected_supplementary_hash: profile.supplementary_hash ?? undefined,
+      });
+      setStatusMsg("Profile picture cropped and saved to your account.");
+    } catch (err) {
+      setApiError(parseProfileApiError(err));
+    }
+  };
+
+  const handleRetrySyncSupplementary = async () => {
+    if (!profile || !user?.id) return;
+    const unsynced = loadUnsyncedSupplementaryProfile(user.id);
+    if (!unsynced) {
+      setHasUnsyncedExtras(false);
+      return;
+    }
+    setApiError(null);
+    try {
+      await updateSupplementaryMutation.mutateAsync({
+        supplementary_data: unsynced as unknown as Record<string, unknown>,
+        expected_user_id: user.id,
+        expected_profile_id: profile.id,
+        expected_supplementary_hash: profile.supplementary_hash ?? undefined,
+      });
+      clearUnsyncedSupplementaryProfile(user.id);
+      saveSupplementaryProfile(user.id, unsynced);
+      setHasUnsyncedExtras(false);
+      setExtras(unsynced);
+      setExtrasDraft(unsynced);
+      setStatusMsg("Unsynchronized profile details have now been saved to your account.");
+    } catch (err) {
+      setApiError(parseProfileApiError(err));
     }
   };
 
@@ -885,9 +959,6 @@ export const ProfilePage: React.FC = () => {
     }));
   };
 
-  const emailChanged =
-    draft.primaryEmail.trim().toLowerCase() !== effectiveEmail.trim().toLowerCase();
-
   const isMalaysianContext =
     draft.nationality === "Malaysian" ||
     draft.citizenship === "Malaysian Citizen" ||
@@ -908,25 +979,6 @@ export const ProfilePage: React.FC = () => {
     if (!draft.firstName.trim()) {
       setValidationError("First Name cannot be empty.");
       return null;
-    }
-
-    const nextEmail = draft.primaryEmail.trim();
-    if (!nextEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextEmail)) {
-      setValidationError("Please enter a valid Primary Email address.");
-      return null;
-    }
-
-    if (emailChanged) {
-      if (draft.confirmNewEmail.trim().toLowerCase() !== nextEmail.toLowerCase()) {
-        setValidationError("Confirm New Email must match your new Primary Email.");
-        return null;
-      }
-      if (!draft.emailChangePassword.trim()) {
-        setValidationError(
-          "Please enter your current password to confirm your email change for future logins."
-        );
-        return null;
-      }
     }
 
     let parsedCgpa: number | null = null;
@@ -1037,11 +1089,8 @@ export const ProfilePage: React.FC = () => {
     const nextExtras: SupplementaryProfileData = {
       ...extrasDraft,
       displayNameOverride: combinedName,
-      emailOverride: draft.primaryEmail.trim(),
+      emailOverride: "",
     };
-    setExtras(nextExtras);
-    setExtrasDraft(nextExtras);
-    saveSupplementaryProfile(user?.id, nextExtras);
 
     if (isFirstTimeSetup) {
       const payload: StudentProfileCreateRequest = {
@@ -1054,15 +1103,17 @@ export const ProfilePage: React.FC = () => {
         intended_field: parsed.intended_field,
         household_income: parsed.household_income,
         academic_results: parsed.academic_results,
+        supplementary_data: nextExtras as unknown as Record<string, unknown>,
       };
 
       try {
         await createProfileMutation.mutateAsync(payload);
-        setStatusMsg(
-          emailChanged
-            ? "Profile saved. Your updated email and password will be required for future logins."
-            : "Your scholarship student profile has been created and saved."
-        );
+        clearUnsyncedSupplementaryProfile(user?.id);
+        setHasUnsyncedExtras(false);
+        setExtras(nextExtras);
+        setExtrasDraft(nextExtras);
+        saveSupplementaryProfile(user?.id, nextExtras);
+        setStatusMsg("Your scholarship student profile has been created and saved.");
         setIsEditing(false);
       } catch (err) {
         const parsedErr = parseProfileApiError(err);
@@ -1084,17 +1135,31 @@ export const ProfilePage: React.FC = () => {
 
     const overrides = buildOverridesForProposal(parsed, profile);
     if (Object.keys(overrides).length === 0) {
-      setStatusMsg(
-        emailChanged
-          ? "Saved! Your updated email and password will be required for future logins."
-          : "Saved your profile, leadership highlights, and academic qualifications."
-      );
-      setIsEditing(false);
+      try {
+        await updateSupplementaryMutation.mutateAsync({
+          supplementary_data: nextExtras as unknown as Record<string, unknown>,
+          expected_user_id: user?.id,
+          expected_profile_id: profile.id,
+          expected_supplementary_hash: profile.supplementary_hash ?? undefined,
+        });
+        clearUnsyncedSupplementaryProfile(user?.id);
+        setHasUnsyncedExtras(false);
+        setExtras(nextExtras);
+        setExtrasDraft(nextExtras);
+        saveSupplementaryProfile(user?.id, nextExtras);
+        setStatusMsg(
+          "Saved your profile, disability details, leadership highlights, and academic qualifications."
+        );
+        setIsEditing(false);
+      } catch (err) {
+        setApiError(parseProfileApiError(err));
+      }
       return;
     }
 
     try {
       const proposal = await createProposalMutation.mutateAsync(overrides);
+      setPendingExtrasForProposal(nextExtras);
       setActiveProposal(proposal);
     } catch (err) {
       setApiError(parseProfileApiError(err));
@@ -1107,10 +1172,46 @@ export const ProfilePage: React.FC = () => {
     setApiError(null);
     try {
       const res = await confirmProposalMutation.mutateAsync(activeProposal.proposal_id);
+      let supplementaryWarning = false;
+      if (pendingExtrasForProposal) {
+        const latestStored = loadSupplementaryProfile(user?.id);
+        const mergedExtras: SupplementaryProfileData = {
+          ...pendingExtrasForProposal,
+          avatarDataUrl:
+            pendingExtrasForProposal.avatarDataUrl === extras.avatarDataUrl
+              ? latestStored.avatarDataUrl
+              : pendingExtrasForProposal.avatarDataUrl,
+        };
+        try {
+          await updateSupplementaryMutation.mutateAsync({
+            supplementary_data: mergedExtras as unknown as Record<string, unknown>,
+            expected_user_id: user?.id,
+            expected_profile_id: profile?.id,
+            expected_supplementary_hash: profile?.supplementary_hash ?? undefined,
+          });
+          clearUnsyncedSupplementaryProfile(user?.id);
+          setHasUnsyncedExtras(false);
+          saveSupplementaryProfile(user?.id, mergedExtras);
+          setExtras(mergedExtras);
+          setExtrasDraft(mergedExtras);
+          setPendingExtrasForProposal(null);
+        } catch {
+          saveUnsyncedSupplementaryProfile(user?.id, mergedExtras);
+          setHasUnsyncedExtras(true);
+          setExtras(mergedExtras);
+          setExtrasDraft(mergedExtras);
+          setPendingExtrasForProposal(null);
+          supplementaryWarning = true;
+        }
+      }
       setActiveProposal(null);
       setIsEditing(false);
       setLastReassessment(res);
-      setStatusMsg("Eligibility profile updates confirmed and saved.");
+      setStatusMsg(
+        supplementaryWarning
+          ? "Eligibility profile updates confirmed and saved, but supplementary details are kept locally pending retry."
+          : "All profile updates confirmed and saved to your account."
+      );
     } catch (err) {
       setProposalError(parseProfileApiError(err));
     }
@@ -1125,6 +1226,7 @@ export const ProfilePage: React.FC = () => {
       // Allow dismissing UI even if already expired/cancelled
     }
     setActiveProposal(null);
+    setPendingExtrasForProposal(null);
   };
 
   if (isLoading) {
@@ -1166,7 +1268,8 @@ export const ProfilePage: React.FC = () => {
   const isBusy =
     createProfileMutation.isPending ||
     createProposalMutation.isPending ||
-    confirmProposalMutation.isPending;
+    confirmProposalMutation.isPending ||
+    updateSupplementaryMutation.isPending;
 
   return (
     <form className="lg-about-wrapper" onSubmit={handleSave}>
@@ -1189,90 +1292,11 @@ export const ProfilePage: React.FC = () => {
 
       {/* Profile Picture Crop & Resize Modal */}
       {cropSrc && (
-        <div
-          className="lg-crop-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Crop and resize profile picture"
-        >
-          <div className="lg-crop-modal">
-            <div className="lg-about-topbar">
-              <h2 className="lg-about-card-title">Crop &amp; Resize Photo</h2>
-              <button
-                type="button"
-                className="lg-collapse-btn"
-                onClick={() => setCropSrc(null)}
-                aria-label="Close photo cropper"
-              >
-                <X size={16} aria-hidden="true" />
-              </button>
-            </div>
-
-            <div className="lg-crop-stage">
-              <img
-                src={cropSrc}
-                alt="Crop preview"
-                className="lg-crop-preview-img"
-                style={{
-                  objectPosition: `${cropOffsetX}% ${cropOffsetY}%`,
-                  transform: `scale(${cropZoom})`,
-                  transformOrigin: `${cropOffsetX}% ${cropOffsetY}%`,
-                }}
-              />
-            </div>
-
-            <div className="lg-crop-sliders">
-              <label className="lg-crop-slider-row">
-                <span className="lg-about-label">Zoom ({cropZoom.toFixed(2)}×)</span>
-                <input
-                  type="range"
-                  min={1}
-                  max={2.5}
-                  step={0.05}
-                  value={cropZoom}
-                  onChange={(e) => setCropZoom(Number(e.target.value))}
-                />
-              </label>
-              <label className="lg-crop-slider-row">
-                <span className="lg-about-label">Horizontal Position</span>
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  value={cropOffsetX}
-                  onChange={(e) => setCropOffsetX(Number(e.target.value))}
-                />
-              </label>
-              <label className="lg-crop-slider-row">
-                <span className="lg-about-label">Vertical Position</span>
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  value={cropOffsetY}
-                  onChange={(e) => setCropOffsetY(Number(e.target.value))}
-                />
-              </label>
-            </div>
-
-            <div className="lg-about-actions">
-              <button
-                type="button"
-                className="lg-btn-secondary-glass"
-                onClick={() => setCropSrc(null)}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="lg-btn-primary-gold"
-                onClick={() => void handleApplyCroppedPhoto()}
-              >
-                Apply Photo
-              </button>
-            </div>
-          </div>
-        </div>
+        <PhotoCropModal
+          src={cropSrc}
+          onCancel={() => setCropSrc(null)}
+          onApply={handleApplyCroppedPhoto}
+        />
       )}
 
       {/* Top Row: "About Me" + Upload Resume & Edit Profile Controls */}
@@ -1337,10 +1361,32 @@ export const ProfilePage: React.FC = () => {
             <Sparkles size={17} aria-hidden="true" />
             <span>
               <strong>Set up your scholarship profile:</strong> Fill in your academic and
-              eligibility details below. Household income is optional (Rule 5) and stays
-              undisclosed if left blank.
+              eligibility details below. Household income is optional and remains undisclosed if
+              left blank.
             </span>
           </span>
+        </div>
+      )}
+
+      {hasUnsyncedExtras && profile && (
+        <div className="lg-about-banner is-error" role="status">
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+            <AlertCircle size={17} aria-hidden="true" />
+            <span>
+              Some supplementary profile edits are saved locally and have not synced to the server
+              yet.
+            </span>
+          </span>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={updateSupplementaryMutation.isPending}
+            onClick={() => void handleRetrySyncSupplementary()}
+          >
+            <RotateCcw size={14} style={{ marginRight: 6 }} />
+            {updateSupplementaryMutation.isPending ? "Syncing..." : "Retry Sync"}
+          </Button>
         </div>
       )}
 
@@ -1469,7 +1515,7 @@ export const ProfilePage: React.FC = () => {
                 />
               ) : (
                 <span className={`lg-about-value ${!lastName ? "is-muted" : ""}`}>
-                  {lastName || "—"}
+                  {lastName || "-"}
                 </span>
               )}
             </div>
@@ -1815,24 +1861,14 @@ export const ProfilePage: React.FC = () => {
           <div className="lg-about-fields-grid">
             <div className="lg-about-field is-full">
               <div className="lg-field-label-row">
-                <label className="lg-about-label" htmlFor="sp-primary-email">
-                  Primary Email
-                </label>
-                <FieldRequirementTag required={true} show={showEditMode} />
+                <span className="lg-about-label">Account Login Email</span>
               </div>
               {showEditMode ? (
-                <input
-                  id="sp-primary-email"
-                  type="email"
-                  className="lg-about-input"
-                  value={draft.primaryEmail}
-                  onChange={(e) =>
-                    setDraft((p) => ({ ...p, primaryEmail: e.target.value }))
-                  }
-                  placeholder="you@example.com"
-                />
+                <div className="lg-about-readonly-box" title="Account login email is managed by authentication">
+                  {effectiveEmail || "-"} (Login credential, read-only)
+                </div>
               ) : (
-                <span className="lg-about-value">{effectiveEmail || "—"}</span>
+                <span className="lg-about-value">{effectiveEmail || "-"}</span>
               )}
             </div>
 
@@ -1860,52 +1896,6 @@ export const ProfilePage: React.FC = () => {
                 </span>
               )}
             </div>
-
-            {/* Email Change Confirmation + Current Password for future logins */}
-            {showEditMode && emailChanged && (
-              <div className="lg-email-confirm-box">
-                <p className="lg-email-confirm-note">
-                  <strong>Confirm Email Change:</strong> Your new Primary Email and current
-                  password will be required for all future logins.
-                </p>
-                <div className="lg-about-field">
-                  <div className="lg-field-label-row">
-                    <label className="lg-about-label" htmlFor="sp-confirm-email">
-                      Confirm New Email
-                    </label>
-                    <FieldRequirementTag required={true} show={showEditMode} />
-                  </div>
-                  <input
-                    id="sp-confirm-email"
-                    type="email"
-                    className="lg-about-input"
-                    value={draft.confirmNewEmail}
-                    onChange={(e) =>
-                      setDraft((p) => ({ ...p, confirmNewEmail: e.target.value }))
-                    }
-                    placeholder="Re-enter new email"
-                  />
-                </div>
-                <div className="lg-about-field">
-                  <div className="lg-field-label-row">
-                    <label className="lg-about-label" htmlFor="sp-email-password">
-                      Password (for future logins)
-                    </label>
-                    <FieldRequirementTag required={true} show={showEditMode} />
-                  </div>
-                  <input
-                    id="sp-email-password"
-                    type="password"
-                    className="lg-about-input"
-                    value={draft.emailChangePassword}
-                    onChange={(e) =>
-                      setDraft((p) => ({ ...p, emailChangePassword: e.target.value }))
-                    }
-                    placeholder="Enter your account password"
-                  />
-                </div>
-              </div>
-            )}
 
             <div className="lg-about-field is-full">
               <div className="lg-field-label-row">
@@ -1989,33 +1979,49 @@ export const ProfilePage: React.FC = () => {
             <div className="lg-about-field">
               <div className="lg-field-label-row">
                 <label className="lg-about-label" htmlFor="sp-income">
-                  Household Income
+                  Monthly Household Income (MYR)
                 </label>
                 <FieldRequirementTag required={false} show={showEditMode} />
               </div>
               {showEditMode ? (
-                <select
-                  id="sp-income"
-                  className="lg-about-select"
-                  value={draft.householdIncomeDraft}
-                  onChange={(e) =>
-                    setDraft((p) => ({ ...p, householdIncomeDraft: e.target.value }))
-                  }
-                >
-                  {HOUSEHOLD_INCOME_OPTIONS.map((opt) => (
-                    <option key={opt.value || "undisclosed"} value={opt.value}>
-                      {opt.label}
+                <div style={{ display: "flex", flexDirection: "column", gap: "0.4rem" }}>
+                  <input
+                    id="sp-income"
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    className="lg-about-input"
+                    value={draft.householdIncomeDraft}
+                    onChange={(e) =>
+                      setDraft((p) => ({ ...p, householdIncomeDraft: e.target.value }))
+                    }
+                    placeholder="Leave blank if undisclosed"
+                  />
+                  <select
+                    aria-label="Quick household income bracket preset"
+                    className="lg-about-select"
+                    value={
+                      HOUSEHOLD_INCOME_OPTIONS.some((o) => o.value === draft.householdIncomeDraft)
+                        ? draft.householdIncomeDraft
+                        : draft.householdIncomeDraft.trim()
+                          ? "__custom__"
+                          : ""
+                    }
+                    onChange={(e) => {
+                      if (e.target.value === "__custom__") return;
+                      setDraft((p) => ({ ...p, householdIncomeDraft: e.target.value }));
+                    }}
+                  >
+                    <option value="__custom__" disabled>
+                      Custom amount (RM {draft.householdIncomeDraft || "-"})
                     </option>
-                  ))}
-                  {draft.householdIncomeDraft &&
-                    !HOUSEHOLD_INCOME_OPTIONS.some(
-                      (o) => o.value === draft.householdIncomeDraft
-                    ) && (
-                      <option value={draft.householdIncomeDraft}>
-                        RM {Number(draft.householdIncomeDraft).toLocaleString()}
+                    {HOUSEHOLD_INCOME_OPTIONS.map((opt) => (
+                      <option key={opt.value || "undisclosed"} value={opt.value}>
+                        {opt.value ? `Preset: ${opt.label}` : "Clear / Not disclosed"}
                       </option>
-                    )}
-                </select>
+                    ))}
+                  </select>
+                </div>
               ) : (
                 <span
                   className={`lg-about-value ${
@@ -2144,6 +2150,210 @@ export const ProfilePage: React.FC = () => {
           </div>
         </section>
       </div>
+
+      {/* SEPARATE CARD 2B: Disability & Accessibility */}
+      <section className="lg-about-card" aria-label="Disability and accessibility information">
+        <div className="lg-section-card-header">
+          <div>
+            <h2
+              className="lg-about-card-title"
+              style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 2 }}
+            >
+              <Accessibility size={18} aria-hidden="true" />
+              <span>Disability &amp; Accessibility</span>
+            </h2>
+            <p className="lg-about-card-sub" style={{ margin: 0 }}>
+              Optional: supports OKU &amp; inclusive scholarship eligibility and accommodations
+            </p>
+          </div>
+        </div>
+
+        <div className="lg-about-fields-grid">
+          <div className={`lg-about-field ${(showEditMode ? extrasDraft.disabilityStatus : extras.disabilityStatus) !== "Yes" ? "is-full" : ""}`}>
+            <div className="lg-field-label-row">
+              <label className="lg-about-label" htmlFor="sp-disability-status">
+                Disability / OKU Status
+              </label>
+              <FieldRequirementTag required={false} show={showEditMode} />
+            </div>
+            {showEditMode ? (
+              <select
+                id="sp-disability-status"
+                className="lg-about-select"
+                value={extrasDraft.disabilityStatus}
+                onChange={(e) => {
+                  const nextStatus = e.target.value as DisabilityStatus;
+                  setExtrasDraft((p) => ({
+                    ...p,
+                    disabilityStatus: nextStatus,
+                    ...(nextStatus !== "Yes"
+                      ? {
+                          disabilityType: "",
+                          disabilityTypeCustom: "",
+                          disabilitySeverity: "",
+                          disabilityNotes: "",
+                        }
+                      : {}),
+                  }));
+                }}
+              >
+                {DISABILITY_STATUS_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span
+                className={`lg-about-value ${
+                  extras.disabilityStatus === "None" ? "is-muted" : ""
+                }`}
+              >
+                {DISABILITY_STATUS_OPTIONS.find((opt) => opt.value === extras.disabilityStatus)
+                  ?.label ?? extras.disabilityStatus}
+              </span>
+            )}
+          </div>
+
+          {(showEditMode ? extrasDraft.disabilityStatus : extras.disabilityStatus) === "Yes" && (
+            <>
+              <div className="lg-about-field">
+                <div className="lg-field-label-row">
+                  <label className="lg-about-label" htmlFor="sp-disability-type">
+                    Type of Disability
+                  </label>
+                  <FieldRequirementTag required={false} show={showEditMode} />
+                </div>
+                {showEditMode ? (
+                  <select
+                    id="sp-disability-type"
+                    className="lg-about-select"
+                    value={extrasDraft.disabilityType}
+                    onChange={(e) => {
+                      const nextType = e.target.value;
+                      setExtrasDraft((p) => ({
+                        ...p,
+                        disabilityType: nextType,
+                        disabilityTypeCustom: nextType === "Other" ? p.disabilityTypeCustom : "",
+                      }));
+                    }}
+                  >
+                    <option value="">Select disability type…</option>
+                    {DISABILITY_TYPE_OPTIONS.filter(Boolean).map((opt) => (
+                      <option key={opt} value={opt}>
+                        {opt}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <span
+                    className={`lg-about-value ${
+                      !extras.disabilityType ? "is-muted" : ""
+                    }`}
+                  >
+                    {extras.disabilityType === "Other"
+                      ? extras.disabilityTypeCustom.trim() || "Other"
+                      : extras.disabilityType || "Not specified"}
+                  </span>
+                )}
+              </div>
+
+              {showEditMode && extrasDraft.disabilityType === "Other" && (
+                <div className="lg-about-field is-full">
+                  <div className="lg-field-label-row">
+                    <label className="lg-about-label" htmlFor="sp-disability-type-custom">
+                      Please specify disability type
+                    </label>
+                    <FieldRequirementTag required={false} show={showEditMode} />
+                  </div>
+                  <input
+                    id="sp-disability-type-custom"
+                    className="lg-about-input"
+                    value={extrasDraft.disabilityTypeCustom}
+                    onChange={(e) =>
+                      setExtrasDraft((p) => ({
+                        ...p,
+                        disabilityTypeCustom: e.target.value,
+                      }))
+                    }
+                    placeholder="e.g. Chronic health condition, autism spectrum"
+                  />
+                </div>
+              )}
+
+              <div className="lg-about-field">
+                <div className="lg-field-label-row">
+                  <label className="lg-about-label" htmlFor="sp-disability-severity">
+                    Severity
+                  </label>
+                  <FieldRequirementTag required={false} show={showEditMode} />
+                </div>
+                {showEditMode ? (
+                  <select
+                    id="sp-disability-severity"
+                    className="lg-about-select"
+                    value={extrasDraft.disabilitySeverity}
+                    onChange={(e) =>
+                      setExtrasDraft((p) => ({
+                        ...p,
+                        disabilitySeverity: e.target.value,
+                      }))
+                    }
+                  >
+                    <option value="">Select severity…</option>
+                    {DISABILITY_SEVERITY_OPTIONS.filter(Boolean).map((opt) => (
+                      <option key={opt} value={opt}>
+                        {opt}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <span
+                    className={`lg-about-value ${
+                      !extras.disabilitySeverity ? "is-muted" : ""
+                    }`}
+                  >
+                    {extras.disabilitySeverity || "Not specified"}
+                  </span>
+                )}
+              </div>
+
+              <div className="lg-about-field is-full">
+                <div className="lg-field-label-row">
+                  <label className="lg-about-label" htmlFor="sp-disability-notes">
+                    Notes &amp; Accommodations
+                  </label>
+                  <FieldRequirementTag required={false} show={showEditMode} />
+                </div>
+                {showEditMode ? (
+                  <textarea
+                    id="sp-disability-notes"
+                    rows={2}
+                    className="lg-rich-textarea"
+                    style={{ minHeight: 68 }}
+                    value={extrasDraft.disabilityNotes}
+                    onChange={(e) =>
+                      setExtrasDraft((p) => ({
+                        ...p,
+                        disabilityNotes: e.target.value,
+                      }))
+                    }
+                    placeholder="Optional: JKM OKU registration number, assistive needs, or relevant notes for scholarship applications…"
+                  />
+                ) : (
+                  <span
+                    className={`lg-about-value ${
+                      !extras.disabilityNotes ? "is-muted" : ""
+                    }`}
+                  >
+                    {extras.disabilityNotes || "No additional notes"}
+                  </span>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      </section>
 
       {/* SEPARATE CARD 3: Co-Curricular & Leadership Highlights (Text fields + Simple Formatting) */}
       <section className="lg-about-card" aria-label="Co-curricular and leadership highlights">
@@ -2619,7 +2829,171 @@ export const ProfilePage: React.FC = () => {
             ))}
           </div>
         )}
+
+        {/* Saved Backend Subject Grades Summary (visible if imported/entered via API) */}
+        {draft.academicResults.length > 0 && (
+          <div className="lg-about-grades-block" style={{ marginTop: "0.9rem" }}>
+            <span className="lg-about-label">Recorded Eligibility Subject Grades</span>
+            <div className="lg-grade-pills">
+              {draft.academicResults.map(([subj, grade]) => (
+                <span key={subj} className="lg-grade-pill">
+                  <span>{subj}</span>
+                  <strong>{grade}</strong>
+                  {showEditMode && (
+                    <button
+                      type="button"
+                      className="lg-grade-remove-btn"
+                      onClick={() => {
+                        setDraft((p) => ({
+                          ...p,
+                          academicResults: p.academicResults.filter(([s]) => s !== subj),
+                        }));
+                        setExtrasDraft((prev) => ({
+                          ...prev,
+                          academicQualifications: prev.academicQualifications.map((q) => ({
+                            ...q,
+                            subjects: q.subjects.filter(
+                              (s) => `${q.level}: ${s.subject}` !== subj
+                            ),
+                          })),
+                        }));
+                      }}
+                      aria-label={`Remove recorded grade ${subj}`}
+                    >
+                      <X size={13} aria-hidden="true" />
+                    </button>
+                  )}
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
       </section>
+
+      {/* Profile Management & Deletion Footer (per Privacy Notice) */}
+      {!isFirstTimeSetup && profile && (
+        <section
+          className="lg-about-card"
+          style={{
+            display: "flex",
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: "0.85rem",
+          }}
+          aria-label="Profile data controls"
+        >
+          <div>
+            <h3 className="lg-about-card-title" style={{ fontSize: "0.95rem" }}>
+              Profile Data &amp; Privacy Controls
+            </h3>
+            <p className="lg-about-card-sub">
+              Update your account password or delete your stored student profile record at any time.
+            </p>
+          </div>
+          <div style={{ display: "flex", gap: "0.6rem", alignItems: "center" }}>
+            <button
+              type="button"
+              className="sp-profile-icon-btn"
+              onClick={() => setChangePasswordOpen(true)}
+              title="Change Password"
+              aria-label="Change Password"
+            >
+              <KeyRound size={18} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="sp-profile-icon-btn is-danger"
+              onClick={() => setConfirmDeleteOpen(true)}
+              disabled={deleteProfileMutation.isPending}
+              title="Delete Saved Profile"
+              aria-label="Delete Saved Profile"
+            >
+              <Trash2 size={18} aria-hidden="true" />
+            </button>
+          </div>
+        </section>
+      )}
+
+      {confirmDeleteOpen && (
+        <ModalPortal>
+        <div
+          className="lg-modal-backdrop"
+          role="presentation"
+          onClick={() => setConfirmDeleteOpen(false)}
+        >
+          <div
+            className="lg-modal-card"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-profile-title"
+            style={{ maxWidth: 440 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="lg-modal-header">
+              <h3 id="delete-profile-title" style={{ margin: 0 }}>
+                Delete Your Saved Profile?
+              </h3>
+              <button
+                type="button"
+                className="lg-collapse-btn"
+                onClick={() => setConfirmDeleteOpen(false)}
+                aria-label="Close delete confirmation"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <p className="text-muted" style={{ margin: 0 }}>
+              This deletes your saved student profile from ScholarPal&apos;s database. Your user
+              account remains active, and you can recreate your profile anytime.
+            </p>
+            <div className="lg-modal-actions">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setConfirmDeleteOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                variant="danger"
+                size="sm"
+                disabled={deleteProfileMutation.isPending}
+                onClick={async () => {
+                  try {
+                    await deleteProfileMutation.mutateAsync();
+                    clearUnsyncedSupplementaryProfile(user?.id);
+                    setHasUnsyncedExtras(false);
+                    saveSupplementaryProfile(user?.id, DEFAULT_SUPPLEMENTARY_PROFILE);
+                    setExtras(DEFAULT_SUPPLEMENTARY_PROFILE);
+                    setExtrasDraft(DEFAULT_SUPPLEMENTARY_PROFILE);
+                    setConfirmDeleteOpen(false);
+                    setActiveProposal(null);
+                    setPendingExtrasForProposal(null);
+                    setIsEditing(true);
+                    setStatusMsg("Your saved student profile has been deleted.");
+                  } catch (err) {
+                    setApiError(parseProfileApiError(err));
+                    setConfirmDeleteOpen(false);
+                  }
+                }}
+              >
+                {deleteProfileMutation.isPending ? "Deleting..." : "Confirm Delete"}
+              </Button>
+            </div>
+          </div>
+        </div>
+        </ModalPortal>
+      )}
+
+      <ChangePasswordModal
+        open={changePasswordOpen}
+        onClose={() => setChangePasswordOpen(false)}
+        onSuccess={(msg) => setStatusMsg(msg)}
+      />
     </form>
   );
 };

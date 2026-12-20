@@ -15,6 +15,7 @@ from sqlalchemy import (
     Index,
     String,
     Text,
+    event,
     func,
     text,
 )
@@ -49,6 +50,10 @@ class Reminder(Base):
     message: Mapped[str] = mapped_column(String, nullable=False)
     is_sent: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, index=True)
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    is_cancelled: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False, index=True
+    )
+    suppressed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -118,4 +123,45 @@ class AuditLog(Base):
     ip_address: Mapped[str | None] = mapped_column(String, nullable=True)
     timestamp: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
+    )
+
+
+@event.listens_for(AuditLog, "before_update")
+def _prevent_audit_log_update(mapper: Any, connection: Any, target: AuditLog) -> None:
+    raise ValueError("AuditLog is strictly append-only; updates are forbidden.")
+
+
+@event.listens_for(AuditLog, "before_delete")
+def _prevent_audit_log_delete(mapper: Any, connection: Any, target: AuditLog) -> None:
+    raise ValueError("AuditLog is strictly append-only; deletions are forbidden.")
+
+
+class SupportReport(Base):
+    """Student-submitted bug reports, scholarship data corrections, and support tickets."""
+
+    __tablename__ = "support_reports"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        String, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    scholarship_id: Mapped[str | None] = mapped_column(
+        String, ForeignKey("scholarships.id", ondelete="SET NULL"), index=True, nullable=True
+    )
+    category: Mapped[str] = mapped_column(String(100), nullable=False)
+    subject: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(32), default="open", server_default="open", nullable=False, index=True
+    )
+    admin_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    resolved_by: Mapped[str | None] = mapped_column(
+        String, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )

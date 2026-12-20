@@ -19,6 +19,9 @@ class LoginRateLimiter:
     Thread-safe in-memory sliding-window rate limiter for login attempts.
     Tracks failed attempts and in-flight reservations per key.
     Periodically evicts expired entries globally to bound memory growth.
+
+    Single-worker assumption: state is held in-process memory. Multi-worker
+    deployments should terminate rate limiting at a shared reverse proxy or Redis.
     """
 
     def __init__(
@@ -132,6 +135,107 @@ class LoginRateLimiter:
 
 
 login_rate_limiter = LoginRateLimiter()
+
+
+class SlidingWindowRateLimiter:
+    """
+    Thread-safe in-memory sliding-window request rate limiter for auth endpoints.
+
+    Single-worker assumption: counters are process-local. Multi-worker production
+    deployments should layer shared Redis or ingress-level rate limiting.
+    """
+
+    def __init__(
+        self,
+        *,
+        max_requests: int,
+        window_seconds: int,
+        detail: str = "Too many requests. Please try again later.",
+    ) -> None:
+        self.max_requests = max_requests
+        self.window_seconds = window_seconds
+        self.detail = detail
+        self._events: dict[str, list[float]] = defaultdict(list)
+        self._cleanup_counter: int = 0
+        self._lock = threading.Lock()
+
+    def _cleanup_key(self, key: str, now: float) -> list[float]:
+        cutoff = now - self.window_seconds
+        valid = [t for t in self._events[key] if t > cutoff]
+        if valid:
+            self._events[key] = valid
+        else:
+            self._events.pop(key, None)
+        return valid
+
+    def _maybe_evict(self, now: float) -> None:
+        self._cleanup_counter += 1
+        if self._cleanup_counter < 50:
+            return
+        self._cleanup_counter = 0
+        cutoff = now - self.window_seconds
+        stale = [k for k, v in self._events.items() if not v or max(v) <= cutoff]
+        for k in stale:
+            self._events.pop(k, None)
+
+    def check_and_record(self, key: str) -> None:
+        """Record a request under `key` or raise HTTP 429 with Retry-After."""
+        now = time.time()
+        with self._lock:
+            self._maybe_evict(now)
+            events = self._cleanup_key(key, now)
+            if len(events) >= self.max_requests:
+                oldest = events[0] if events else now
+                retry_after = max(1, ceil(oldest + self.window_seconds - now))
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail=f"{self.detail} Try again in {retry_after}s.",
+                    headers={"Retry-After": str(retry_after)},
+                )
+            events.append(now)
+            self._events[key] = events
+
+    def clear(self) -> None:
+        with self._lock:
+            self._events.clear()
+            self._cleanup_counter = 0
+
+
+register_rate_limiter = SlidingWindowRateLimiter(
+    max_requests=settings.REGISTER_RATE_LIMIT_MAX_ATTEMPTS,
+    window_seconds=settings.REGISTER_RATE_LIMIT_WINDOW_SECONDS,
+    detail="Too many registration attempts.",
+)
+forgot_password_rate_limiter = SlidingWindowRateLimiter(
+    max_requests=settings.PASSWORD_RESET_RATE_LIMIT_MAX_ATTEMPTS,
+    window_seconds=settings.PASSWORD_RESET_RATE_LIMIT_WINDOW_SECONDS,
+    detail="Too many password reset requests.",
+)
+reset_password_rate_limiter = SlidingWindowRateLimiter(
+    max_requests=settings.PASSWORD_RESET_RATE_LIMIT_MAX_ATTEMPTS,
+    window_seconds=settings.PASSWORD_RESET_RATE_LIMIT_WINDOW_SECONDS,
+    detail="Too many password reset attempts.",
+)
+refresh_rate_limiter = SlidingWindowRateLimiter(
+    max_requests=settings.REFRESH_RATE_LIMIT_MAX_ATTEMPTS,
+    window_seconds=settings.REFRESH_RATE_LIMIT_WINDOW_SECONDS,
+    detail="Too many token refresh attempts.",
+)
+change_password_rate_limiter = SlidingWindowRateLimiter(
+    max_requests=settings.CHANGE_PASSWORD_RATE_LIMIT_MAX_ATTEMPTS,
+    window_seconds=settings.CHANGE_PASSWORD_RATE_LIMIT_WINDOW_SECONDS,
+    detail="Too many password change attempts.",
+)
+
+
+def clear_all_rate_limiters() -> None:
+    """Reset all in-memory auth rate limiters (used by test fixtures)."""
+    login_rate_limiter.clear()
+    register_rate_limiter.clear()
+    forgot_password_rate_limiter.clear()
+    reset_password_rate_limiter.clear()
+    refresh_rate_limiter.clear()
+    change_password_rate_limiter.clear()
 
 
 def _is_trusted_proxy(peer_host: str) -> bool:

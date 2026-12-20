@@ -8,21 +8,70 @@ import {
   VersionStatus,
 } from "../types";
 import { Badge } from "./ui";
-import { CheckCircle2, AlertCircle, HelpCircle, XCircle, Clock } from "lucide-react";
+import { CheckCircle2, AlertCircle, HelpCircle, XCircle, Clock, CalendarClock } from "lucide-react";
+import {
+  type CoverageTier,
+  getCoverageTierBadgeVariant,
+  getCoverageTierLabel,
+} from "../utils/scholarshipCoverage";
 
-export const FreshnessBadge: React.FC<{ status: FreshnessStatus }> = ({ status }) => {
-  if (status === FreshnessStatus.FRESH) {
+export const FreshnessBadge: React.FC<{ status: FreshnessStatus | string }> = ({ status }) => {
+  const normalized = String(status || "").toLowerCase();
+  if (normalized === FreshnessStatus.FRESH || normalized === "verified") {
     return (
       <Badge variant="success" className="status-badge">
-        <CheckCircle2 size={12} style={{ marginRight: 4 }} /> Fresh & Verified
+        <CheckCircle2 size={12} style={{ marginRight: 4 }} /> Verified
+      </Badge>
+    );
+  }
+  if (normalized === "stale") {
+    return (
+      <Badge variant="warning" className="status-badge">
+        <Clock size={12} style={{ marginRight: 4 }} /> Stale Check
       </Badge>
     );
   }
   return (
     <Badge variant="warning" className="status-badge">
-      <AlertCircle size={12} style={{ marginRight: 4 }} /> Uncertain Freshness
+      <AlertCircle size={12} style={{ marginRight: 4 }} /> Freshness uncertain
     </Badge>
   );
+};
+
+export const ApplicationStatusBadge: React.FC<{ status?: string | null }> = ({ status }) => {
+  const normalized = String(status || "unknown").toLowerCase();
+  switch (normalized) {
+    case "open":
+      return (
+        <Badge variant="success" className="status-badge">
+          <CheckCircle2 size={12} style={{ marginRight: 4 }} /> Open
+        </Badge>
+      );
+    case "upcoming":
+      return (
+        <Badge variant="info" className="status-badge">
+          <CalendarClock size={12} style={{ marginRight: 4 }} /> Upcoming
+        </Badge>
+      );
+    case "rolling":
+      return (
+        <Badge variant="info" className="status-badge">
+          <Clock size={12} style={{ marginRight: 4 }} /> Rolling
+        </Badge>
+      );
+    case "closed":
+      return (
+        <Badge variant="danger" className="status-badge">
+          <XCircle size={12} style={{ marginRight: 4 }} /> Closed
+        </Badge>
+      );
+    default:
+      return (
+        <Badge variant="neutral" className="status-badge">
+          <HelpCircle size={12} style={{ marginRight: 4 }} /> Unknown deadline
+        </Badge>
+      );
+  }
 };
 
 export const OverallEligibilityBadge: React.FC<{ status: OverallEligibility }> = ({ status }) => {
@@ -121,6 +170,14 @@ export const JevVerdictBadge: React.FC<{ verdict: EvidenceLabel }> = ({ verdict 
   }
 };
 
+export const CoverageTierBadge: React.FC<{
+  tier: CoverageTier | null;
+  fallback?: React.ReactNode;
+}> = ({ tier, fallback = null }) => {
+  if (!tier) return <>{fallback}</>;
+  return <Badge variant={getCoverageTierBadgeVariant(tier)}>{getCoverageTierLabel(tier)}</Badge>;
+};
+
 export const VersionStatusBadge: React.FC<{ status: VersionStatus | string }> = ({
   status,
 }) => {
@@ -133,6 +190,8 @@ export const VersionStatusBadge: React.FC<{ status: VersionStatus | string }> = 
       return <Badge variant="neutral">Deferred</Badge>;
     case VersionStatus.REJECTED:
       return <Badge variant="danger">Rejected</Badge>;
+    case VersionStatus.ARCHIVED:
+      return <Badge variant="neutral">Archived</Badge>;
     case VersionStatus.DRAFT:
       return <Badge variant="neutral">Draft</Badge>;
     case "needs_clarification":

@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from uuid import NAMESPACE_DNS, uuid5
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from app.core.config import settings
 from app.core.db import AsyncSessionLocal
@@ -39,10 +39,12 @@ from app.core.security import get_password_hash, verify_password
 from app.domain import (
     Application,
     ApplicationStage,
+    ApplicationStatus,
     ApplicationTask,
     ComparisonSet,
-    EligibilityRule,
+    DeadlineType,
     Notification,
+    RecordOrigin,
     RequiredDocument,
     Requirement,
     Scholarship,
@@ -106,19 +108,6 @@ SAMPLE_SOURCES = [
         "is_active": True,
     },
     {
-        "id": "src-bank-negara-malaysia",
-        "name": "Bank Negara Malaysia",
-        "base_url": "https://www.bnm.gov.my",
-        "config": {
-            "spider_name": "bnm",
-            "listing_url": "https://www.bnm.gov.my/careers/scholarships",
-            "crawl_delay": 2,
-            "timeout": 15,
-        },
-        "schedule": "0 4 * * *",
-        "is_active": True,
-    },
-    {
         "id": "src-yayasan-petronas",
         "name": "PETRONAS",
         "base_url": "https://www.petronas.com/careers/students-graduates",
@@ -131,7 +120,103 @@ SAMPLE_SOURCES = [
         "schedule": "0 5 * * *",
         "is_active": True,
     },
+    {
+        "id": "src-yayasan-sarawak",
+        "name": "Yayasan Sarawak",
+        "base_url": "https://yayasansarawak.org.my",
+        "config": {
+            "spider_name": "yayasan_sarawak",
+            "listing_url": "https://yayasansarawak.org.my/en/biasiswa/",
+            "crawl_delay": 3,
+            "timeout": 20,
+        },
+        "schedule": "0 6 * * *",
+        "is_active": True,
+    },
+    {
+        "id": "src-kuok-foundation",
+        "name": "Kuok Foundation Berhad",
+        "base_url": "https://kuokfoundation.com",
+        "config": {
+            "spider_name": "generic_malaysia",
+            "portal_key": "kuok_foundation",
+            "listing_url": "https://kuokfoundation.com/study-awards/",
+            "crawl_delay": 2,
+            "timeout": 20,
+        },
+        "schedule": "0 7 * * *",
+        "is_active": True,
+    },
+    {
+        "id": "src-penang-future-foundation",
+        "name": "Penang Future Foundation",
+        "base_url": "https://penangfuturefoundation.my",
+        "config": {
+            "spider_name": "generic_malaysia",
+            "portal_key": "penang_future_foundation",
+            "listing_url": "https://penangfuturefoundation.my/scholarship-eligibility/",
+            "crawl_delay": 2,
+            "timeout": 20,
+        },
+        "schedule": "0 7 * * *",
+        "is_active": True,
+    },
+    {
+        "id": "src-ytar",
+        "name": "Yayasan Tunku Abdul Rahman",
+        "base_url": "https://www.yayasantar.org.my",
+        "config": {
+            "spider_name": "generic_malaysia",
+            "portal_key": "ytar",
+            "listing_url": "https://www.yayasantar.org.my/ytar-tar-scholarship",
+            "crawl_delay": 2,
+            "timeout": 20,
+        },
+        "schedule": "0 8 * * *",
+        "is_active": True,
+    },
+    {
+        "id": "src-yayasan-gamuda",
+        "name": "Yayasan Gamuda",
+        "base_url": "https://gamuda.com",
+        "config": {
+            "spider_name": "generic_malaysia",
+            "portal_key": "yayasan_gamuda",
+            "listing_url": "https://gamuda.com/yayasan-gamuda/scholarship/",
+            "crawl_delay": 2,
+            "timeout": 20,
+        },
+        "schedule": "0 8 * * *",
+        "is_active": True,
+    },
+    {
+        "id": "src-huazong-education-fund",
+        "name": "Huazong Education Fund (华总教育基金)",
+        "base_url": "https://www.dama-huazong.com",
+        "config": {
+            "spider_name": "generic_malaysia",
+            "portal_key": "huazong_education_fund",
+            "listing_url": "https://www.dama-huazong.com/fund",
+            "crawl_delay": 2,
+            "timeout": 20,
+        },
+        "schedule": "0 9 * * *",
+        "is_active": True,
+    },
 ]
+
+_LEGACY_PORTAL_URL_REPLACEMENTS: dict[str, tuple[str, str]] = {
+    "sch-khazanah-global-2026": (
+        "https://www.yayasankhazanah.com.my/scholarships/global",
+        "https://www.yayasankhazanah.com.my/scholarship-programmes/"
+        "khazanah-global-scholarship-programme",
+    ),
+    "sch-jpa-ppn-2026": (
+        "https://esilav2.jpa.gov.my",
+        "https://penajaan.jpa.gov.my/info-penajaan/latihan-sebelum-perkhidmatan/"
+        "program-pelajar/program-penajaan-nasional-ppn.html",
+    ),
+}
 
 SAMPLE_SCHOLARSHIPS = [
     {
@@ -139,9 +224,13 @@ SAMPLE_SCHOLARSHIPS = [
         "source_id": "src-yayasan-khazanah",
         "title": "Yayasan Khazanah Global Scholarship Programme 2026",
         "provider": "Yayasan Khazanah",
-        "official_portal_url": "https://www.yayasankhazanah.com.my/scholarships/global",
+        "programme_key": "khazanah-global-scholarship-programme",
+        "official_portal_url": _LEGACY_PORTAL_URL_REPLACEMENTS["sch-khazanah-global-2026"][1],
         "deadline": datetime(2026, 6, 30, 23, 59, 59, tzinfo=UTC),
+        "deadline_type": DeadlineType.FIXED.value,
         "status": "open",
+        "application_status": ApplicationStatus.CLOSED.value,
+        "record_origin": RecordOrigin.HISTORICAL.value,
         "freshness": "fresh",
         "last_verified_at": datetime.now(UTC),
     },
@@ -150,9 +239,13 @@ SAMPLE_SCHOLARSHIPS = [
         "source_id": "src-jpa-penajaan",
         "title": "JPA Program Penajaan Nasional (PPN) 2026",
         "provider": "Jabatan Perkhidmatan Awam (JPA)",
-        "official_portal_url": "https://esilav2.jpa.gov.my",
+        "programme_key": "program-penajaan-nasional-ppn",
+        "official_portal_url": _LEGACY_PORTAL_URL_REPLACEMENTS["sch-jpa-ppn-2026"][1],
         "deadline": datetime(2026, 7, 15, 23, 59, 59, tzinfo=UTC),
+        "deadline_type": DeadlineType.FIXED.value,
         "status": "open",
+        "application_status": ApplicationStatus.CLOSED.value,
+        "record_origin": RecordOrigin.HISTORICAL.value,
         "freshness": "fresh",
         "last_verified_at": datetime.now(UTC),
     },
@@ -163,7 +256,10 @@ SAMPLE_SCHOLARSHIPS = [
         "provider": "Yayasan PETRONAS",
         "official_portal_url": "https://educationsponsorship.petronas.com.my",
         "deadline": datetime(2026, 5, 31, 23, 59, 59, tzinfo=UTC),
+        "deadline_type": DeadlineType.FIXED.value,
         "status": "open",
+        "application_status": ApplicationStatus.CLOSED.value,
+        "record_origin": RecordOrigin.HISTORICAL.value,
         "freshness": "fresh",
         "last_verified_at": datetime.now(UTC),
     },
@@ -177,7 +273,21 @@ SAMPLE_VERSIONS = [
         "version_number": 1,
         "title": "Yayasan Khazanah Global Scholarship Programme 2026",
         "description": "Full scholarship for premier undergraduate degrees abroad.",
-        "coverage_details": {"tuition": "Full", "living_allowance": True, "airfare": True},
+        "coverage_details": {
+            "currency": "MYR",
+            "tuition": "Full",
+            "monthly_allowance": 3500,
+            "living_allowance": True,
+            "airfare": True,
+            "bond_years": 5,
+            "duration": "Up to 4 years (full undergraduate degree)",
+            "renewal_terms": "Maintain Second Class Upper / CGPA 3.50+ each academic year",
+            "notes": "Service bond with Khazanah Nasional or designated GLCs upon graduation.",
+            "other_benefits": ["Return airfare", "Leadership development programme", "Mentorship"],
+            "summary": (
+                "Full overseas tuition, living stipend, return flights, and leadership training."
+            ),
+        },
         "deadline": datetime(2026, 6, 30, 23, 59, 59, tzinfo=UTC),
         "status": VersionStatus.APPROVED.value,
         "approved_by": "admin-demo-001",
@@ -190,8 +300,49 @@ SAMPLE_VERSIONS = [
         "version_number": 1,
         "title": "JPA Program Penajaan Nasional (PPN) 2026",
         "description": "Federal civil service sponsorship for top SPM scorers.",
-        "coverage_details": {"tuition": "Full", "stipend": "Monthly", "book_allowance": True},
+        "coverage_details": {
+            "currency": "MYR",
+            "tuition": "Full",
+            "monthly_allowance": 2200,
+            "stipend": "Monthly",
+            "book_allowance": True,
+            "bond_years": 6,
+            "duration": "Pre-university + Undergraduate duration (4–5 years)",
+            "renewal_terms": "Maintain CGPA 3.30+ and good academic standing each semester",
+            "notes": "Convertible loan / civil service bond per JPA sponsorship agreement.",
+            "other_benefits": ["Book allowance", "Thesis allowance", "Return airfare (overseas)"],
+            "summary": "Federal tuition coverage with monthly stipend and academic allowances.",
+        },
         "deadline": datetime(2026, 7, 15, 23, 59, 59, tzinfo=UTC),
+        "status": VersionStatus.APPROVED.value,
+        "approved_by": "admin-demo-001",
+        "approved_at": datetime.now(UTC),
+    },
+    {
+        "id": "ver-petronas-pesp-2026-v1",
+        "scholarship_id": "sch-petronas-pesp-2026",
+        "application_cycle": "2026",
+        "version_number": 1,
+        "title": "Petronas Education Sponsorship Programme (PESP) 2026",
+        "description": (
+            "Education sponsorship for high-achieving Malaysian students in STEM "
+            "and energy-related fields."
+        ),
+        "coverage_details": {
+            "currency": "MYR",
+            "tuition": "Full tuition at UTP or approved partner universities",
+            "monthly_allowance": 1500,
+            "bond_years": 4,
+            "duration": "Foundation + Undergraduate degree (up to 5 years)",
+            "renewal_terms": "Maintain minimum CGPA 3.00 each semester with satisfactory conduct",
+            "notes": "Service bond with PETRONAS upon graduation.",
+            "other_benefits": ["Laptop grant", "Book allowance", "Industrial internship placement"],
+            "summary": (
+                "Full tuition, monthly subsistence allowance, laptop grant, "
+                "and PETRONAS career track."
+            ),
+        },
+        "deadline": datetime(2026, 5, 31, 23, 59, 59, tzinfo=UTC),
         "status": VersionStatus.APPROVED.value,
         "approved_by": "admin-demo-001",
         "approved_at": datetime.now(UTC),
@@ -257,60 +408,6 @@ SAMPLE_DOCUMENTS = [
         "description": "Front and back copy of MyKad.",
         "is_mandatory": True,
         "format_instructions": "PDF under 2MB",
-    },
-]
-
-SAMPLE_RULES = [
-    # Khazanah rules (legacy)
-    {
-        "id": "rule-khazanah-min-cgpa",
-        "scholarship_id": "sch-khazanah-global-2026",
-        "criterion_code": "min_cgpa",
-        "rule_type": "numeric_threshold_min",
-        "rule_parameters": {"field": "cgpa", "threshold": 3.75},
-        "is_mandatory": True,
-    },
-    {
-        "id": "rule-khazanah-citizenship",
-        "scholarship_id": "sch-khazanah-global-2026",
-        "criterion_code": "citizenship",
-        "rule_type": "exact_match",
-        "rule_parameters": {"field": "citizenship", "expected": "Malaysian"},
-        "is_mandatory": True,
-    },
-    # JPA rules (legacy)
-    {
-        "id": "rule-jpa-min-cgpa",
-        "scholarship_id": "sch-jpa-ppn-2026",
-        "criterion_code": "min_cgpa",
-        "rule_type": "numeric_threshold_min",
-        "rule_parameters": {"field": "cgpa", "threshold": 3.80},
-        "is_mandatory": True,
-    },
-    {
-        "id": "rule-jpa-citizenship",
-        "scholarship_id": "sch-jpa-ppn-2026",
-        "criterion_code": "citizenship",
-        "rule_type": "exact_match",
-        "rule_parameters": {"field": "citizenship", "expected": "Malaysian"},
-        "is_mandatory": True,
-    },
-    # Petronas rules (legacy)
-    {
-        "id": "rule-petronas-min-cgpa",
-        "scholarship_id": "sch-petronas-pesp-2026",
-        "criterion_code": "min_cgpa",
-        "rule_type": "numeric_threshold_min",
-        "rule_parameters": {"field": "cgpa", "threshold": 3.50},
-        "is_mandatory": True,
-    },
-    {
-        "id": "rule-petronas-income",
-        "scholarship_id": "sch-petronas-pesp-2026",
-        "criterion_code": "max_household_income",
-        "rule_type": "numeric_threshold_max",
-        "rule_parameters": {"field": "household_income", "threshold": 12000.0},
-        "is_mandatory": False,
     },
 ]
 
@@ -453,20 +550,107 @@ def _sync_source_record(
     return False
 
 
-async def seed_data(session: AsyncSession | None = None) -> None:
-    """Inserts baseline seed data and test fixtures into existing tables."""
+def _sync_scholarship_record(
+    session: AsyncSession | Session,
+    existing: Scholarship | None,
+    item: dict[str, Any],
+    *,
+    can_backfill_programme_key: bool = True,
+) -> bool:
+    """Insert a new Scholarship, replace known legacy URLs, and backfill canonical programme_key."""
+    if existing is None:
+        session.add(Scholarship(**item))
+        return True
+
+    replacement = _LEGACY_PORTAL_URL_REPLACEMENTS.get(existing.id)
+    if replacement is not None and existing.official_portal_url == replacement[0]:
+        existing.official_portal_url = replacement[1]
+    target_key = item.get("programme_key")
+    if can_backfill_programme_key and target_key and not existing.programme_key:
+        existing.programme_key = target_key
+    target_origin = item.get("record_origin")
+    if target_origin and existing.record_origin != target_origin:
+        existing.record_origin = target_origin
+    target_app_status = item.get("application_status")
+    if target_app_status and existing.application_status == ApplicationStatus.UNKNOWN.value:
+        existing.application_status = target_app_status
+    target_deadline_type = item.get("deadline_type")
+    if target_deadline_type and existing.deadline_type == DeadlineType.UNKNOWN.value:
+        existing.deadline_type = target_deadline_type
+    return False
+
+
+def _prepare_programme_key_conflict_query(existing: Scholarship, item: dict[str, Any]):
+    """Build a conflict query checking global (provider, key) and (source_id, key) ownership."""
+    target_key = item.get("programme_key")
+    if not target_key or existing.programme_key:
+        return None
+    target_source_id = existing.source_id or item.get("source_id")
+    owner_filters = [Scholarship.provider == existing.provider]
+    if target_source_id:
+        owner_filters.append(Scholarship.source_id == target_source_id)
+    return (
+        select(Scholarship.id)
+        .where(
+            Scholarship.programme_key == target_key,
+            Scholarship.id != existing.id,
+            or_(*owner_filters),
+        )
+        .limit(1)
+    )
+
+
+async def _can_backfill_programme_key_async(
+    session: AsyncSession,
+    existing: Scholarship,
+    item: dict[str, Any],
+) -> bool:
+    """Return True iff assigning item's programme_key causes no global or source conflict."""
+    stmt = _prepare_programme_key_conflict_query(existing, item)
+    return stmt is not None and (await session.scalar(stmt)) is None
+
+
+def _can_backfill_programme_key_sync(
+    session: Session,
+    existing: Scholarship,
+    item: dict[str, Any],
+) -> bool:
+    """Sync equivalent of _can_backfill_programme_key_async for SQLite test seeding."""
+    stmt = _prepare_programme_key_conflict_query(existing, item)
+    return stmt is not None and session.scalar(stmt) is None
+
+
+async def seed_data(
+    session: AsyncSession | None = None,
+    *,
+    include_demo_fixtures: bool | None = None,
+) -> None:
+    """Inserts monitored sources and, when enabled, isolated demo/historical fixtures."""
+    seed_demos = (
+        include_demo_fixtures
+        if include_demo_fixtures is not None
+        else settings.ENVIRONMENT.strip().lower() in _DEV_SEED_ENVIRONMENTS
+    )
     if session is not None:
-        await _seed_with_async_session(session)
+        await _seed_with_async_session(session, include_demo_fixtures=seed_demos)
     else:
         logger.info("Initializing database session for seed data...")
         async with AsyncSessionLocal() as db_session:
-            await _seed_with_async_session(db_session)
+            await _seed_with_async_session(db_session, include_demo_fixtures=seed_demos)
 
 
-async def _seed_with_async_session(session: AsyncSession) -> None:
+async def _seed_with_async_session(
+    session: AsyncSession,
+    *,
+    include_demo_fixtures: bool = True,
+) -> None:
     """Internal helper to execute seed insertion in an async session."""
-    # 1. Seed Users: Admins, baseline students, and boundary personas
-    all_users = SAMPLE_USERS + FIXTURE_ADMINISTRATORS + FIXTURE_STUDENT_USERS
+    # 1. Seed Users: Admins, baseline students, and boundary personas (dev/demo only)
+    all_users = (
+        SAMPLE_USERS + FIXTURE_ADMINISTRATORS + FIXTURE_STUDENT_USERS
+        if include_demo_fixtures
+        else []
+    )
     for user_data in all_users:
         existing = await session.execute(select(User).where(User.id == user_data["id"]))
         if not existing.scalars().first():
@@ -481,7 +665,7 @@ async def _seed_with_async_session(session: AsyncSession) -> None:
             logger.info(f"Seeded dev administrator: {email}")
     await session.flush()
 
-    # 2. Seed Sources: 5 Monitored Malaysian Scholarship Sources
+    # 2. Seed Sources: Monitored Malaysian Scholarship Sources (crawl-permitted official portals)
     for src_data in _build_seed_sources():
         existing = (
             (await session.execute(select(Source).where(Source.id == src_data["id"])))
@@ -492,13 +676,44 @@ async def _seed_with_async_session(session: AsyncSession) -> None:
             logger.info(f"Seeded source: {src_data['name']}")
     await session.flush()
 
-    # 3. Seed Scholarships: Baseline + 15 Fictional Demo Scholarships
-    all_scholarships = SAMPLE_SCHOLARSHIPS + FIXTURE_SCHOLARSHIPS
+    if not include_demo_fixtures:
+        await session.commit()
+        logger.info("Seeded monitored sources only (demo/historical fixtures skipped).")
+        return
+
+    # 3. Seed Scholarships: Historical 2026 samples + 15 Fictional Demo Scholarships
+    all_scholarships = [dict(s) for s in SAMPLE_SCHOLARSHIPS] + [
+        {
+            **s,
+            "is_demo": True,
+            "record_origin": RecordOrigin.DEMO.value,
+            "deadline_type": (
+                DeadlineType.FIXED.value
+                if s.get("deadline") is not None
+                else DeadlineType.UNKNOWN.value
+            ),
+        }
+        for s in FIXTURE_SCHOLARSHIPS
+    ]
     for item in all_scholarships:
         item.setdefault("is_demo", item.get("status") == "demo")
-        existing = await session.execute(select(Scholarship).where(Scholarship.id == item["id"]))
-        if not existing.scalars().first():
-            session.add(Scholarship(**item))
+        item.setdefault(
+            "record_origin",
+            RecordOrigin.DEMO.value if item.get("is_demo") else RecordOrigin.HISTORICAL.value,
+        )
+        existing = (
+            (await session.execute(select(Scholarship).where(Scholarship.id == item["id"])))
+            .scalars()
+            .first()
+        )
+        can_backfill = (
+            await _can_backfill_programme_key_async(session, existing, item)
+            if existing is not None
+            else True
+        )
+        if _sync_scholarship_record(
+            session, existing, item, can_backfill_programme_key=can_backfill
+        ):
             logger.info(f"Seeded scholarship: {item['title']} (status: {item.get('status')})")
     await session.flush()
 
@@ -509,7 +724,14 @@ async def _seed_with_async_session(session: AsyncSession) -> None:
             select(ScholarshipVersion).where(ScholarshipVersion.id == ver_data["id"])
         )
         if not existing.scalars().first():
-            session.add(ScholarshipVersion(**ver_data))
+            payload = dict(ver_data)
+            payload.setdefault(
+                "deadline_type",
+                DeadlineType.FIXED.value
+                if payload.get("deadline") is not None
+                else DeadlineType.UNKNOWN.value,
+            )
+            session.add(ScholarshipVersion(**payload))
             logger.info(f"Seeded version: {ver_data['id']}")
     await session.flush()
 
@@ -532,15 +754,6 @@ async def _seed_with_async_session(session: AsyncSession) -> None:
         if not existing.scalars().first():
             session.add(RequiredDocument(**doc_data))
             logger.info(f"Seeded required document: {doc_data['name']}")
-
-    # 7. Seed Predefined Deterministic Eligibility Rules (Legacy compatibility)
-    for rule_data in SAMPLE_RULES:
-        existing = await session.execute(
-            select(EligibilityRule).where(EligibilityRule.id == rule_data["id"])
-        )
-        if not existing.scalars().first():
-            session.add(EligibilityRule(**rule_data))
-            logger.info(f"Seeded legacy rule: {rule_data['id']}")
     await session.flush()
 
     # 8. Seed Student Profiles: Baseline + 5 Boundary Cases
@@ -640,14 +853,40 @@ def seed_data_sync(session: Session) -> None:
     session.flush()
 
     # 3. Scholarships
-    all_scholarships = SAMPLE_SCHOLARSHIPS + FIXTURE_SCHOLARSHIPS
+    all_scholarships = [dict(s) for s in SAMPLE_SCHOLARSHIPS] + [
+        {
+            **s,
+            "is_demo": True,
+            "record_origin": RecordOrigin.DEMO.value,
+            "deadline_type": (
+                DeadlineType.FIXED.value
+                if s.get("deadline") is not None
+                else DeadlineType.UNKNOWN.value
+            ),
+        }
+        for s in FIXTURE_SCHOLARSHIPS
+    ]
     for item in all_scholarships:
-        if (
-            not session.execute(select(Scholarship).where(Scholarship.id == item["id"]))
+        payload = dict(item)
+        if payload.get("status") == "demo" and "is_demo" not in payload:
+            payload["is_demo"] = True
+        payload.setdefault(
+            "record_origin",
+            RecordOrigin.DEMO.value if payload.get("is_demo") else RecordOrigin.HISTORICAL.value,
+        )
+        existing = (
+            session.execute(select(Scholarship).where(Scholarship.id == payload["id"]))
             .scalars()
             .first()
-        ):
-            session.add(Scholarship(**item))
+        )
+        can_backfill = (
+            _can_backfill_programme_key_sync(session, existing, payload)
+            if existing is not None
+            else True
+        )
+        _sync_scholarship_record(
+            session, existing, payload, can_backfill_programme_key=can_backfill
+        )
     session.flush()
 
     # 4. Scholarship Versions
@@ -660,7 +899,14 @@ def seed_data_sync(session: Session) -> None:
             .scalars()
             .first()
         ):
-            session.add(ScholarshipVersion(**ver_data))
+            payload = dict(ver_data)
+            payload.setdefault(
+                "deadline_type",
+                DeadlineType.FIXED.value
+                if payload.get("deadline") is not None
+                else DeadlineType.UNKNOWN.value,
+            )
+            session.add(ScholarshipVersion(**payload))
     session.flush()
 
     # 5. Requirements
@@ -684,17 +930,6 @@ def seed_data_sync(session: Session) -> None:
             .first()
         ):
             session.add(RequiredDocument(**doc_data))
-
-    # 7. Rules
-    for rule_data in SAMPLE_RULES:
-        if (
-            not session.execute(
-                select(EligibilityRule).where(EligibilityRule.id == rule_data["id"])
-            )
-            .scalars()
-            .first()
-        ):
-            session.add(EligibilityRule(**rule_data))
     session.flush()
 
     # 8. Profiles
@@ -780,6 +1015,16 @@ def main() -> None:
         action="store_true",
         help="Print summary count of seeded fixtures.",
     )
+    parser.add_argument(
+        "--skip-demo",
+        action="store_true",
+        help="Seed monitored sources only and skip demo/historical fixtures.",
+    )
+    parser.add_argument(
+        "--include-demo",
+        action="store_true",
+        help="Explicitly include demo/historical fixtures even outside dev environments.",
+    )
     args = parser.parse_args()
 
     if args.summary:
@@ -793,7 +1038,12 @@ def main() -> None:
         print(f"- Required Documents: {len(FIXTURE_DOCUMENTS)}")
         return
 
-    asyncio.run(seed_data())
+    include_demo: bool | None = None
+    if args.skip_demo:
+        include_demo = False
+    elif args.include_demo:
+        include_demo = True
+    asyncio.run(seed_data(include_demo_fixtures=include_demo))
 
 
 if __name__ == "__main__":

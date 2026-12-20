@@ -469,7 +469,7 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
                       <div className="lg-import-row-main">
                         <strong>{l.title}</strong>
                         <span className="lg-about-value">
-                          {[l.organization, l.period].filter(Boolean).join(" · ") || "—"}
+                          {[l.organization, l.period].filter(Boolean).join(" · ") || "-"}
                         </span>
                         {l.formattedDetails && (
                           <span className="lg-import-source">{l.formattedDetails.split("\n")[0]}</span>

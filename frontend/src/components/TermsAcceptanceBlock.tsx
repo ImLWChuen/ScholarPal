@@ -88,10 +88,16 @@ export const TermsAcceptanceBlock: React.FC<TermsAcceptanceBlockProps> = ({
 
   const handleTermsChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const next = e.target.checked;
-    if (!hasOpenedTerms) {
+    if (next && !hasOpenedTerms) {
       e.preventDefault();
       setTermsOpenHint("Please review the Terms of Service first, then check to agree.");
       openDocumentDialog("terms");
+      return;
+    }
+    if (next && hasPrivacyCheckbox && !hasOpenedPrivacy) {
+      e.preventDefault();
+      setPrivacyOpenHint("Please also review the Privacy Policy before agreeing.");
+      openDocumentDialog("privacy");
       return;
     }
     setTermsOpenHint(null);
@@ -181,19 +187,13 @@ export const TermsAcceptanceBlock: React.FC<TermsAcceptanceBlockProps> = ({
                 <>
                   <p className="legal-meta">Effective date: 2 December 2026 · Version 2026-12-02</p>
 
-                  <div className="legal-review-flag">
-                    <strong>Team review before publication:</strong> Confirm legal operator name,
-                    governing jurisdiction, contact email, retention periods, and third-party
-                    processing disclosures marked below before public release.
-                  </div>
-
                   <section className="legal-section">
                     <h2>1. What ScholarPal provides</h2>
                     <p>
-                      ScholarPal provides a scholarship discovery catalogue, deterministic
+                      ScholarPal (CAT304 Group 2, School of Computer Sciences, Universiti Sains
+                      Malaysia) provides a scholarship discovery catalogue, deterministic
                       eligibility estimates, document readiness checklists, interview conflict
-                      checks, and award offer comparison tools for students.{" "}
-                      <em>[Team review: Confirm legal operator/entity name before publication.]</em>
+                      checks, and award offer comparison tools for students.
                     </p>
                   </section>
 
@@ -237,11 +237,10 @@ export const TermsAcceptanceBlock: React.FC<TermsAcceptanceBlockProps> = ({
                       >
                         Privacy Policy
                       </button>
-                      . Questions about these Terms may be directed to:{" "}
-                      <em>
-                        [Team review: Insert verified support/legal contact email and retention
-                        policy]
-                      </em>
+                      . Questions about these Terms may be directed to{" "}
+                      <a href="mailto:support@scholarpal.my" className="signin-register-link">
+                        support@scholarpal.my
+                      </a>
                       .
                     </p>
                   </section>
@@ -250,21 +249,12 @@ export const TermsAcceptanceBlock: React.FC<TermsAcceptanceBlockProps> = ({
                 <>
                   <p className="legal-meta">Effective date: 2 December 2026 · Version 2026-12-02</p>
 
-                  <div className="legal-review-flag">
-                    <strong>Team review before publication:</strong> Confirm the legal operator
-                    name, privacy contact email, data retention periods, and third-party processor
-                    details marked below before public launch.
-                  </div>
-
                   <section className="legal-section">
                     <h2>1. Who operates ScholarPal</h2>
                     <p>
                       ScholarPal is a student scholarship discovery, eligibility estimation, and
-                      application preparation platform.{" "}
-                      <em>
-                        [Team review: Confirm legal operator/organisation name and official contact
-                        email before publication.]
-                      </em>
+                      application preparation platform operated by CAT304 Group 2, School of
+                      Computer Sciences, Universiti Sains Malaysia.
                     </p>
                   </section>
 
@@ -281,7 +271,7 @@ export const TermsAcceptanceBlock: React.FC<TermsAcceptanceBlockProps> = ({
                     <p>
                       <strong>Profile data collected later for matching:</strong> After
                       registration, you may optionally add academic and demographic details in your
-                      Student Profile—such as study level, citizenship, state of origin, CGPA, field
+                      Student Profile, such as study level, citizenship, state of origin, CGPA, field
                       of study, subject grades, and monthly household income. Household income is
                       optional and remains undisclosed (null) unless you enter it; it is used solely
                       for need-based eligibility matching.
@@ -316,12 +306,9 @@ export const TermsAcceptanceBlock: React.FC<TermsAcceptanceBlockProps> = ({
                       there is governed by that provider’s own privacy policy.
                     </p>
                     <p>
-                      <em>
-                        [Team review: Confirm hosting infrastructure, email delivery provider (SMTP),
-                        and retention periods before publication. External LLM/Jev services, when
-                        configured, are used for extracting public scholarship criteria rather than
-                        student profile decisions.]
-                      </em>
+                      External AI extraction and verification services, when configured, are used
+                      for extracting public scholarship criteria rather than student profile
+                      decisions.
                     </p>
                   </section>
 
@@ -331,10 +318,10 @@ export const TermsAcceptanceBlock: React.FC<TermsAcceptanceBlockProps> = ({
                       You can view, update, or delete your reusable Student Profile at any time from
                       your workspace. Any optional data-sharing or communication preferences are
                       separate from account creation and are never required to use ScholarPal. To
-                      request access, correction, or ask privacy questions, contact:{" "}
-                      <em>
-                        [Team review: Insert verified privacy contact email before publication]
-                      </em>
+                      request access, correction, or ask privacy questions, contact{" "}
+                      <a href="mailto:privacy@scholarpal.my" className="signin-register-link">
+                        privacy@scholarpal.my
+                      </a>
                       .
                     </p>
                   </section>

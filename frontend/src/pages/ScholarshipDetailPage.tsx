@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -14,11 +14,15 @@ import {
   RotateCcw,
   ShieldAlert,
   Sparkles,
+  Trash2,
 } from "lucide-react";
+import { ApiError } from "../api/client";
 import { parseProfileApiError } from "../api/profiles";
 import { ProposalCard } from "../components/ProposalCard";
 import { ReadinessBar } from "../components/ReadinessBar";
 import {
+  ApplicationStatusBadge,
+  CoverageTierBadge,
   FreshnessBadge,
   OverallEligibilityBadge,
   RequirementOutcomeBadge,
@@ -34,6 +38,7 @@ import { useAuth } from "../features/auth/AuthContext";
 import {
   useApplicationChecklist,
   useCreateChecklistItem,
+  useDeleteChecklistItem,
   useSyncChecklistRequirements,
   useUpdateChecklistItem,
 } from "../features/preparation/hooks";
@@ -42,38 +47,77 @@ import {
   useConfirmProfileChange,
   useCreateProfileChangeProposal,
   useMyProfile,
+  usePublishedScholarship,
   usePublishedScholarships,
   useScholarshipEligibility,
   useWhatIfEligibility,
 } from "../features/profile/hooks";
-import { getStoredScholarship, MockScholarship } from "../mock/mockData";
-import {
-  ApplicationStage,
-  StudyLevel,
-} from "../types";
+import { ApplicationStage, FreshnessStatus, StudyLevel } from "../types";
 import type {
   DocumentChecklistItemRead,
   EligibilityWhatIfResponse,
   ProfileChangeProposalResponse,
   SimulationOverrides,
 } from "../types/api";
+import {
+  formatDeadlineDisplay,
+  formatFieldsOfStudy,
+  formatScholarshipDate,
+  formatStudyLevels,
+  parseScholarshipCoverage,
+  resolveEffectiveApplicationStatus,
+  sanitizeExternalPortalUrl,
+} from "../utils/scholarshipCoverage";
 
 export const ScholarshipDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
+  const { hash } = useLocation();
   const navigate = useNavigate();
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, user } = useAuth();
+  const isAdmin = user?.role === "administrator";
+  const isStudent = isAuthenticated && !isAdmin;
 
-  const [scholarship, setScholarship] = useState<MockScholarship | undefined>(() =>
-    id ? getStoredScholarship(id) : undefined
-  );
   const [activeTab, setActiveTab] = useState<"overview" | "eligibility" | "whatif" | "checklist">(
-    "eligibility"
+    () => {
+      const normalized = hash.replace(/^#/, "").toLowerCase();
+      if (normalized === "checklist" || normalized === "whatif" || normalized === "overview") {
+        return normalized;
+      }
+      return "eligibility";
+    }
   );
 
-  // Persisted student profile from live API
-  const { data: savedProfile } = useMyProfile(isAuthenticated);
-  const { data: publishedScholarships = [] } = usePublishedScholarships();
-  const publishedScholarship = publishedScholarships.find((item) => item.id === id);
+  useEffect(() => {
+    const normalized = hash.replace(/^#/, "").toLowerCase();
+    if (
+      normalized === "checklist" ||
+      normalized === "whatif" ||
+      normalized === "overview" ||
+      normalized === "eligibility"
+    ) {
+      setActiveTab(normalized);
+    }
+  }, [hash]);
+
+  // Persisted student profile and published scholarship from live API
+  const { data: savedProfile } = useMyProfile(isStudent);
+  const {
+    data: publishedScholarships = [],
+    isLoading: isListLoading,
+    isError: isListError,
+    error: listError,
+    refetch: refetchList,
+  } = usePublishedScholarships();
+  const listMatch = publishedScholarships.find((item) => item.id === id);
+  const {
+    data: fetchedScholarship,
+    isLoading: isDetailLoading,
+    isError: isDetailError,
+    error: detailError,
+    refetch: refetchDetail,
+  } = usePublishedScholarship(id, Boolean(id) && !listMatch);
+  const scholarship = listMatch ?? fetchedScholarship;
+  const publishedScholarship = scholarship;
   const createProposalMutation = useCreateProfileChangeProposal();
   const confirmProposalMutation = useConfirmProfileChange();
   const cancelProposalMutation = useCancelProfileChange();
@@ -82,7 +126,7 @@ export const ScholarshipDetailPage: React.FC = () => {
   // What-If Simulator Temporary State (Figure 12 Workflow)
   const [simulatedCgpaDraft, setSimulatedCgpaDraft] = useState<string>("");
   const [simulatedIncomeDraft, setSimulatedIncomeDraft] = useState<string>("");
-  const [simulatedStudyLevel, setSimulatedStudyLevel] = useState<string>(StudyLevel.UNDERGRADUATE);
+  const [simulatedStudyLevel, setSimulatedStudyLevel] = useState<string>("");
   const [simulatedField, setSimulatedField] = useState<string>("");
   const [hasSimulated, setHasSimulated] = useState<boolean>(false);
   const [whatIfResult, setWhatIfResult] = useState<EligibilityWhatIfResponse | null>(null);
@@ -95,9 +139,27 @@ export const ScholarshipDetailPage: React.FC = () => {
   const [notesDraft, setNotesDraft] = useState<string>("");
   const [fileNameDraft, setFileNameDraft] = useState<string>("");
 
-  const { data: applications = [] } = useApplications(isAuthenticated);
+  const { data: applications = [] } = useApplications(isStudent);
   const createApplicationMutation = useCreateApplication();
   const updateApplicationMutation = useUpdateApplication();
+
+  // Existing active application check (Rule: Withdrawn applications can be re-tracked)
+  const resolvedScholarshipId = scholarship?.id ?? id;
+  const existingApp = applications.find(
+    (a) => a.scholarship_id === resolvedScholarshipId && a.stage !== ApplicationStage.WITHDRAWN
+  );
+
+  const {
+    data: checklistData,
+    isLoading: isChecklistLoading,
+    isError: isChecklistError,
+    error: checklistLoadError,
+  } = useApplicationChecklist(existingApp?.id, isStudent && Boolean(existingApp?.id));
+
+  const updateChecklistMutation = useUpdateChecklistItem(existingApp?.id ?? "");
+  const createChecklistMutation = useCreateChecklistItem(existingApp?.id ?? "");
+  const deleteChecklistMutation = useDeleteChecklistItem(existingApp?.id ?? "");
+  const syncChecklistMutation = useSyncChecklistRequirements(existingApp?.id ?? "");
 
   // Live deterministic eligibility from backend when an approved scholarship version exists
   const {
@@ -107,14 +169,8 @@ export const ScholarshipDetailPage: React.FC = () => {
     error: eligibilityError,
   } = useScholarshipEligibility(
     id,
-    isAuthenticated && Boolean(savedProfile) && Boolean(publishedScholarship)
+    isStudent && Boolean(savedProfile) && Boolean(publishedScholarship)
   );
-
-  useEffect(() => {
-    if (id) {
-      setScholarship(getStoredScholarship(id));
-    }
-  }, [id]);
 
   useEffect(() => {
     if (!hasSimulated) {
@@ -122,16 +178,57 @@ export const ScholarshipDetailPage: React.FC = () => {
       setSimulatedIncomeDraft(
         savedProfile?.household_income != null ? String(savedProfile.household_income) : ""
       );
-      setSimulatedStudyLevel(savedProfile?.study_level ?? StudyLevel.UNDERGRADUATE);
+      setSimulatedStudyLevel(savedProfile?.study_level ?? "");
       setSimulatedField(savedProfile?.field_of_study ?? "");
     }
   }, [savedProfile, hasSimulated]);
+
+  if (!scholarship && (isListLoading || isDetailLoading)) {
+    return (
+      <div className="not-found-container">
+        <h3>Loading Scholarship…</h3>
+        <p>Fetching the latest published scholarship specification.</p>
+      </div>
+    );
+  }
+
+  const isConfirmedNotFound =
+    detailError instanceof ApiError && detailError.status === 404;
+  const hasLoadError =
+    !scholarship &&
+    ((isDetailError && !isConfirmedNotFound) || (isListError && !isDetailError));
+
+  if (hasLoadError) {
+    const loadErrorMessage = parseProfileApiError(detailError ?? listError).message;
+    return (
+      <div className="not-found-container" role="alert">
+        <h3>Unable to Load Scholarship</h3>
+        <p>{loadErrorMessage}</p>
+        <div style={{ display: "flex", gap: "0.75rem", justifyContent: "center" }}>
+          <Button
+            type="button"
+            onClick={() => {
+              void refetchList();
+              void refetchDetail();
+            }}
+          >
+            <RotateCcw size={16} style={{ marginRight: 6 }} /> Retry
+          </Button>
+          <Link to="/scholarships">
+            <Button variant="outline">
+              <ArrowLeft size={16} style={{ marginRight: 6 }} /> Back to Scholarships
+            </Button>
+          </Link>
+        </div>
+      </div>
+    );
+  }
 
   if (!scholarship) {
     return (
       <div className="not-found-container">
         <h3>Scholarship Not Found</h3>
-        <p>The requested scholarship could not be found or has been archived.</p>
+        <p>The requested scholarship could not be found or has not been published yet.</p>
         <Link to="/scholarships">
           <Button variant="outline">
             <ArrowLeft size={16} style={{ marginRight: 6 }} /> Back to Scholarships
@@ -141,27 +238,16 @@ export const ScholarshipDetailPage: React.FC = () => {
     );
   }
 
+  const coverage = parseScholarshipCoverage(scholarship.coverage_details);
+  const safePortalUrl = sanitizeExternalPortalUrl(scholarship.official_portal_url);
+  const scholarshipFreshness =
+    (scholarship.freshness as FreshnessStatus | undefined) ?? FreshnessStatus.FRESH;
+
   const whatIfImpact = whatIfResult?.items.find((item) => item.scholarship_id === scholarship.id);
   const whatIfUnchanged = whatIfResult?.unchanged?.find(
     (item) => item.scholarship_id === scholarship.id
   );
   const whatIfOverall = whatIfImpact?.after.overall_result ?? whatIfUnchanged?.overall_result;
-
-  // Existing active application check (Rule: Withdrawn applications can be re-tracked)
-  const existingApp = applications.find(
-    (a) => a.scholarship_id === scholarship.id && a.stage !== ApplicationStage.WITHDRAWN
-  );
-
-  const {
-    data: checklistData,
-    isLoading: isChecklistLoading,
-    isError: isChecklistError,
-    error: checklistLoadError,
-  } = useApplicationChecklist(existingApp?.id, isAuthenticated && Boolean(existingApp?.id));
-
-  const updateChecklistMutation = useUpdateChecklistItem(existingApp?.id ?? "");
-  const createChecklistMutation = useCreateChecklistItem(existingApp?.id ?? "");
-  const syncChecklistMutation = useSyncChecklistRequirements(existingApp?.id ?? "");
 
   const handleToggleChecklist = async (item: DocumentChecklistItemRead) => {
     if (!existingApp) return;
@@ -315,7 +401,7 @@ export const ScholarshipDetailPage: React.FC = () => {
       return;
     }
     if (!publishedScholarship) {
-      setWhatIfError("This prototype scholarship is not in the published backend catalogue.");
+      setWhatIfError("This scholarship is not currently published in the approved catalogue.");
       return;
     }
     const overrides = getChangedOverrides();
@@ -417,24 +503,18 @@ export const ScholarshipDetailPage: React.FC = () => {
         </Link>
       </div>
 
-      {!publishedScholarship && (
-        <div className="alert-banner warning-banner" role="note">
-          <Info size={18} />
-          <span>
-            Prototype data: scholarship descriptions, benefits, checklist samples and dates are
-            illustrative. Eligibility checks are available only for scholarships in the published
-            backend catalogue.
-          </span>
-        </div>
-      )}
-
       {/* Main Header Card with Rule 7 disclaimer and Crawl Timestamps */}
       <div className="detail-header-card">
         <div className="detail-header-main">
           <div className="header-badges">
             <span className="provider-pill">{scholarship.provider}</span>
-            <span className="cycle-pill">Cycle: {scholarship.application_cycle}</span>
-            <FreshnessBadge status={scholarship.freshness} />
+            <span className="cycle-pill">
+              {scholarship.application_cycle
+                ? `Cycle: ${scholarship.application_cycle}`
+                : "Cycle unknown"}
+            </span>
+            <ApplicationStatusBadge status={resolveEffectiveApplicationStatus(scholarship)} />
+            <FreshnessBadge status={scholarship.freshness_status ?? scholarshipFreshness} />
             {existingApp && (
               <StageBadge
                 stage={(existingApp.stage as ApplicationStage) ?? ApplicationStage.SAVED}
@@ -444,45 +524,71 @@ export const ScholarshipDetailPage: React.FC = () => {
 
           <h2 className="detail-title">{scholarship.title}</h2>
 
+          {resolveEffectiveApplicationStatus(scholarship) === "closed" && (
+            <div className="alert-banner warning-banner" role="status" style={{ marginTop: "0.75rem" }}>
+              <AlertTriangle size={16} aria-hidden="true" />
+              <span>
+                This scholarship intake is <strong>Closed</strong> (deadline passed or past cycle).
+                {existingApp
+                  ? " Your saved application, checklist, and notes remain preserved for reference."
+                  : " Verify the official portal before preparing a new submission."}
+              </span>
+            </div>
+          )}
+
           <div className="detail-header-meta">
             <div className="meta-pill">
               <Clock size={14} />
               <span>
-                Last checked: <strong>{scholarship.last_successful_check}</strong>
+                Last checked:{" "}
+                <strong>
+                  {formatScholarshipDate(
+                    scholarship.last_successful_check_at ??
+                      scholarship.last_checked_at ??
+                      scholarship.last_verified_at
+                  )}
+                </strong>
               </span>
             </div>
             <div className="meta-pill">
               <Calendar size={14} />
               <span>
-                Last human review: <strong>{scholarship.last_review_at}</strong>
+                Last human review:{" "}
+                <strong>
+                  {formatScholarshipDate(
+                    scholarship.last_reviewed_at ?? scholarship.last_verified_at
+                  )}
+                </strong>
               </span>
             </div>
             <div className="meta-pill deadline">
               <span>
                 Official Deadline:{" "}
-                <strong>
-                  {scholarship.deadline
-                    ? new Date(scholarship.deadline).toLocaleDateString("en-GB", {
-                        day: "numeric",
-                        month: "short",
-                        year: "numeric",
-                      })
-                    : "TBA"}
-                </strong>
+                <strong>{formatDeadlineDisplay(scholarship)}</strong>
               </span>
             </div>
           </div>
         </div>
 
         <div className="header-actions-col">
-          <a
-            href={scholarship.official_portal_url}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="btn-portal-official"
-          >
-            Visit Official Portal <ExternalLink size={16} style={{ marginLeft: 6 }} />
-          </a>
+          {safePortalUrl && (
+            <a
+              href={safePortalUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="btn-portal-official"
+              style={
+                resolveEffectiveApplicationStatus(scholarship) === "closed"
+                  ? { opacity: 0.72 }
+                  : undefined
+              }
+            >
+              {resolveEffectiveApplicationStatus(scholarship) === "closed"
+                ? "View Official Portal (Closed)"
+                : "Visit Official Portal"}{" "}
+              <ExternalLink size={16} style={{ marginLeft: 6 }} />
+            </a>
+          )}
           <div className="portal-rule-disclaimer">
             <ShieldAlert size={14} />
             <span>
@@ -491,7 +597,13 @@ export const ScholarshipDetailPage: React.FC = () => {
             </span>
           </div>
 
-          {!existingApp ? (
+          {isAdmin ? (
+            <Link to="/admin">
+              <Button variant="outline" size="sm">
+                Open Admin Review Queue
+              </Button>
+            </Link>
+          ) : !existingApp ? (
             <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
               <Button
                 variant="outline"
@@ -540,7 +652,7 @@ export const ScholarshipDetailPage: React.FC = () => {
           onClick={() => setActiveTab("eligibility")}
         >
           <CheckCircle2 size={16} />
-          <span>Eligibility Explanation Panel (Rule 2)</span>
+          <span>Eligibility Explanation</span>
         </button>
 
         <button
@@ -549,7 +661,7 @@ export const ScholarshipDetailPage: React.FC = () => {
           onClick={() => setActiveTab("whatif")}
         >
           <Sparkles size={16} />
-          <span>What-If Simulation (Figure 12)</span>
+          <span>What-If Simulation</span>
         </button>
 
         <button
@@ -585,7 +697,7 @@ export const ScholarshipDetailPage: React.FC = () => {
             </div>
             <div className="verdict-banner-right">
               <span className="rule-compliance-tag">
-                Complies with Non-Negotiable Rule 2 (No LLM hallucinations)
+                Verified via deterministic eligibility rules
               </span>
             </div>
           </div>
@@ -611,7 +723,7 @@ export const ScholarshipDetailPage: React.FC = () => {
             {!isAuthenticated ? (
               <p>Sign in and complete your profile to check recorded requirements.</p>
             ) : !publishedScholarship ? (
-              <p>This prototype scholarship is not in the published backend catalogue.</p>
+              <p>This scholarship is not currently published in the approved catalogue.</p>
             ) : !savedProfile ? (
               <p>
                 Create your student profile on the <Link to="/profile">profile page</Link> before
@@ -633,9 +745,11 @@ export const ScholarshipDetailPage: React.FC = () => {
                   <details>
                     <summary>View evidence</summary>
                     <blockquote>{item.source_excerpt || "Source excerpt unavailable."}</blockquote>
-                    <a href={scholarship.official_portal_url} target="_blank" rel="noopener noreferrer">
-                      Official provider portal
-                    </a>
+                    {safePortalUrl && (
+                      <a href={safePortalUrl} target="_blank" rel="noopener noreferrer">
+                        Official provider portal
+                      </a>
+                    )}
                   </details>
                 </article>
               ))
@@ -743,6 +857,7 @@ export const ScholarshipDetailPage: React.FC = () => {
                     setWhatIfResult(null);
                   }}
                 >
+                  <option value="">Not specified</option>
                   <option value={StudyLevel.UNDERGRADUATE}>Undergraduate</option>
                   <option value={StudyLevel.POSTGRADUATE}>Postgraduate</option>
                   <option value={StudyLevel.PRE_UNIVERSITY}>
@@ -862,19 +977,46 @@ export const ScholarshipDetailPage: React.FC = () => {
                   </div>
                   {whatIfImpact?.changed_requirements?.length ? (
                     <div className="criteria-diff-list">
-                      {whatIfImpact.changed_requirements.map((change) => (
-                        <div key={change.requirement_id} className="diff-item-row diff-highlight">
-                          <div className="diff-item-left">
-                            <strong>Requirement outcome changed</strong>
-                            <p className="diff-item-reason">{change.requirement_id}</p>
+                      {whatIfImpact.changed_requirements.map((change) => {
+                        const matchedEval =
+                          whatIfImpact.after.evaluations.find(
+                            (e) => e.requirement_id === change.requirement_id
+                          ) ??
+                          whatIfImpact.before.evaluations.find(
+                            (e) => e.requirement_id === change.requirement_id
+                          );
+                        const formatOutcome = (state?: string | null) =>
+                          state
+                            ? state.charAt(0).toUpperCase() + state.slice(1).replaceAll("_", " ")
+                            : "Unknown";
+                        return (
+                          <div key={change.requirement_id} className="diff-item-row diff-highlight">
+                            <div className="diff-item-left">
+                              <strong>
+                                {matchedEval?.criterion_name ?? "Requirement outcome changed"}
+                              </strong>
+                              {matchedEval?.source_excerpt && (
+                                <p className="diff-item-reason">{matchedEval.source_excerpt}</p>
+                              )}
+                            </div>
+                            <div className="diff-item-right">
+                              <Badge variant="neutral">{formatOutcome(change.state_before)}</Badge>
+                              <span aria-hidden="true"> → </span>
+                              <Badge
+                                variant={
+                                  change.state_after === "satisfied"
+                                    ? "success"
+                                    : change.state_after === "unmet"
+                                      ? "danger"
+                                      : "warning"
+                                }
+                              >
+                                {formatOutcome(change.state_after)}
+                              </Badge>
+                            </div>
                           </div>
-                          <div className="diff-item-right">
-                            <span>{change.state_before ?? "Unknown"}</span>
-                            <span aria-hidden="true"> → </span>
-                            <span>{change.state_after ?? "Unknown"}</span>
-                          </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   ) : (
                     <p>
@@ -1061,16 +1203,37 @@ export const ScholarshipDetailPage: React.FC = () => {
                                   </div>
                                 )}
                                 {item.notes && <div>Notes: {item.notes}</div>}
-                                <button
-                                  type="button"
-                                  className="signin-register-link"
-                                  style={{ marginTop: "0.25rem", fontSize: "0.82rem" }}
-                                  onClick={() => handleOpenItemEditor(item)}
-                                >
-                                  {item.notes || item.file_name
-                                    ? "Edit notes / file ref"
-                                    : "Add notes / file ref"}
-                                </button>
+                                <div style={{ display: "flex", gap: "0.75rem", alignItems: "center", marginTop: "0.25rem" }}>
+                                  <button
+                                    type="button"
+                                    className="signin-register-link"
+                                    style={{ fontSize: "0.82rem" }}
+                                    onClick={() => handleOpenItemEditor(item)}
+                                  >
+                                    {item.notes || item.file_name
+                                      ? "Edit notes / file ref"
+                                      : "Add notes / file ref"}
+                                  </button>
+                                  {(item.is_current_version === false ||
+                                    item.is_mandatory === false) &&
+                                    existingApp && (
+                                    <button
+                                      type="button"
+                                      className="signin-register-link"
+                                      style={{ fontSize: "0.82rem", color: "#b91c1c" }}
+                                      disabled={deleteChecklistMutation.isPending}
+                                      onClick={() =>
+                                        deleteChecklistMutation.mutate(item.id, {
+                                          onError: (err) =>
+                                            setChecklistError(parseProfileApiError(err).message),
+                                        })
+                                      }
+                                    >
+                                      <Trash2 size={12} style={{ verticalAlign: "-2px", marginRight: 3 }} />
+                                      Delete item
+                                    </button>
+                                  )}
+                                </div>
                               </div>
                             ) : (
                               <div
@@ -1178,56 +1341,107 @@ export const ScholarshipDetailPage: React.FC = () => {
       {activeTab === "overview" && (
         <div className="tab-pane-overview">
           <div className="overview-grid">
-            <Card title="Financial Coverage & Allowances" subtitle="Sponsorship package terms">
+            <Card
+              title="Financial Coverage & Allowances"
+              subtitle="Sponsorship package terms from published source record"
+            >
+              <div className="spec-item">
+                <span className="spec-label">Coverage Type:</span>
+                <span className="spec-val">
+                  <CoverageTierBadge tier={coverage.coverageTier} fallback="Not specified" />
+                </span>
+              </div>
               <div className="spec-item">
                 <span className="spec-label">Tuition Fees:</span>
                 <span className="spec-val">
-                  {scholarship.tuition_covered ? (
-                    <Badge variant="success">100% Fully Covered</Badge>
+                  {coverage.tuitionIsFull === true ? (
+                    <Badge variant="success">{coverage.tuitionLabel ?? "Full Tuition Covered"}</Badge>
+                  ) : coverage.tuitionLabel ? (
+                    coverage.tuitionLabel
                   ) : (
-                    "Partial"
+                    "Not specified"
                   )}
                 </span>
               </div>
               <div className="spec-item">
                 <span className="spec-label">Monthly Living Allowance:</span>
                 <span className="spec-val">
-                  RM {scholarship.monthly_allowance.toLocaleString()} / month
+                  {coverage.monthlyAllowanceLabel ?? "Not specified"}
                 </span>
               </div>
-              <div className="spec-item">
-                <span className="spec-label">Coverage Summary:</span>
-                <span className="spec-val">{scholarship.coverage_summary}</span>
-              </div>
-              <div className="spec-item">
-                <span className="spec-label">Estimated Annual Cost:</span>
-                <span className="spec-val">
-                  RM {scholarship.estimated_annual_cost.toLocaleString()}
-                </span>
-              </div>
+              {(!coverage.sourceExcerpt ||
+                (coverage.coverageSummary &&
+                  coverage.coverageSummary !== coverage.sourceExcerpt)) && (
+                <div className="spec-item">
+                  <span className="spec-label">Coverage Summary:</span>
+                  <span className="spec-val">{coverage.coverageSummary ?? "Not specified"}</span>
+                </div>
+              )}
+              {coverage.otherBenefits.length > 0 && (
+                <div className="spec-item">
+                  <span className="spec-label">Additional Benefits:</span>
+                  <span className="spec-val">{coverage.otherBenefits.join(", ")}</span>
+                </div>
+              )}
+              {coverage.sourceExcerpt && (
+                <div className="spec-item">
+                  <span className="spec-label">
+                    {scholarship.approved_version_id
+                      ? "Source Quote (Official Portal):"
+                      : "Portal Excerpt (Unverified Crawl):"}
+                  </span>
+                  <span className="spec-val">
+                    <blockquote
+                      style={{
+                        margin: 0,
+                        padding: "0.45rem 0.7rem",
+                        borderLeft: "3px solid var(--sp-outline)",
+                        background: "var(--sp-shell-bg)",
+                        fontSize: "0.875rem",
+                      }}
+                    >
+                      &ldquo;{coverage.sourceExcerpt}&rdquo;
+                    </blockquote>
+                  </span>
+                </div>
+              )}
+              {scholarship.description && (
+                <div className="spec-item">
+                  <span className="spec-label">Programme Overview:</span>
+                  <span className="spec-val">{scholarship.description}</span>
+                </div>
+              )}
             </Card>
 
             <Card
-              title="Obligations & Governance"
-              subtitle="Post-graduation service bonds and academic conditions"
+              title="Obligations & Programme Scope"
+              subtitle="Post-graduation service bonds and verified eligibility scope"
             >
               <div className="spec-item">
                 <span className="spec-label">Service Bond Duration:</span>
                 <span className="spec-val">
-                  {scholarship.bond_duration_years > 0 ? (
-                    <strong>{scholarship.bond_duration_years} Years Obligation</strong>
-                  ) : (
+                  {coverage.bondYears !== null && coverage.bondYears > 0 ? (
+                    <strong>{coverage.bondLabel}</strong>
+                  ) : coverage.bondYears === 0 ? (
                     <Badge variant="success">Bond-Free</Badge>
+                  ) : (
+                    "Not specified"
                   )}
                 </span>
               </div>
               <div className="spec-item">
-                <span className="spec-label">Service Obligation Details:</span>
-                <span className="spec-val">{scholarship.service_obligation_notes}</span>
+                <span className="spec-label">Service Obligation &amp; Notes:</span>
+                <span className="spec-val">
+                  {coverage.notes ?? "Not specified in published record"}
+                </span>
               </div>
               <div className="spec-item">
-                <span className="spec-label">Renewal Conditions:</span>
-                <span className="spec-val">{scholarship.renewal_conditions}</span>
+                <span className="spec-label">Study Level:</span>
+                <span className="spec-val">{formatStudyLevels(scholarship)}</span>
+              </div>
+              <div className="spec-item">
+                <span className="spec-label">Target Fields:</span>
+                <span className="spec-val">{formatFieldsOfStudy(scholarship)}</span>
               </div>
             </Card>
           </div>

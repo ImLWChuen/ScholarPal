@@ -15,6 +15,7 @@ import re
 import tempfile
 import time
 from contextlib import nullcontext
+from datetime import UTC, datetime
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -49,6 +50,66 @@ _MIN_MEANINGFUL_CHARS = 25
 _MAX_PDF_BYTES = 15 * 1024 * 1024
 _MAX_PDF_PAGES = 100
 _MULTI_BLANK_RE = re.compile(r"\n{3,}")
+_JSON_ARRAY_LINE_RE = re.compile(
+    r'^(?P<prefix>\s*(?:-\s*)?)(?P<arr>\\?\[(?:\s*"(?:[^"\\]|\\.)*"\s*(?:,\s*)?)+\\?\])\s*$'
+)
+_FOOTNOTE_LINE_RE = re.compile(r"^\s*(?:\\\*|\*(?!\*))\s*(?P<body>.{12,})$")
+_TRAILING_DISCLAIMER_RE = re.compile(
+    r"^\s*#{0,6}\s*(?:Disclaimer|Penafian|Other\s+Scholarship\s+Programmes)\s*$",
+    re.IGNORECASE,
+)
+_COPYRIGHT_FOOTER_RE = re.compile(
+    r"^\s*(?:©|&copy;|copyright\s*©?)\s*20\d{2}\b.*$|^\s*Ready\s+To\s+Join\s+Yayasan\s+Khazanah\??\s*$",
+    re.IGNORECASE,
+)
+
+
+def _clean_snapshot_artifacts(text: str) -> str:
+    """
+    Improve readability of cleaned HTML snapshots by:
+    1. Converting raw JSON string arrays (e.g. CMS-embedded Subject Areas lists)
+       into readable comma-separated text.
+    2. Deduplicating repeated identical footnote lines (e.g. UiTM/UUM notes).
+    3. Stripping trailing legal disclaimer blocks and copyright footer lines so
+       boilerplate never pollutes LLM extraction or triggers false document rules.
+    """
+    cleaned_lines: list[str] = []
+    seen_footnotes: set[str] = set()
+    kept_chars = 0
+
+    for line in text.replace("\r\n", "\n").splitlines():
+        if kept_chars >= 150 and _TRAILING_DISCLAIMER_RE.match(line):
+            break
+        if _COPYRIGHT_FOOTER_RE.match(line):
+            continue
+
+        arr_match = _JSON_ARRAY_LINE_RE.match(line)
+        if arr_match:
+            prefix = arr_match.group("prefix")
+            raw_arr = arr_match.group("arr").replace(r"\[", "[").replace(r"\]", "]")
+            try:
+                parsed = json.loads(raw_arr)
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, list) and parsed and all(isinstance(x, str) for x in parsed):
+                items = [x.strip() for x in parsed if x.strip()]
+                if items:
+                    formatted = f"{prefix}{', '.join(items)}"
+                    cleaned_lines.append(formatted)
+                    kept_chars += len(formatted)
+                    continue
+
+        fn_match = _FOOTNOTE_LINE_RE.match(line)
+        if fn_match:
+            normalized_fn = " ".join(fn_match.group("body").split()).lower()
+            if normalized_fn in seen_footnotes:
+                continue
+            seen_footnotes.add(normalized_fn)
+
+        cleaned_lines.append(line)
+        kept_chars += len(line)
+
+    return _normalize_text("\n".join(cleaned_lines))
 
 
 def _extract_pdf_text(raw_bytes: bytes) -> tuple[str | None, str | None]:
@@ -80,6 +141,97 @@ def _normalize_text(text: str) -> str:
 def compute_content_hash(cleaned_text: str) -> str:
     """Compute canonical SHA-256 hash matching backend ingestion canonicalization."""
     return hashlib.sha256(_normalize_text(cleaned_text).encode("utf-8")).hexdigest()
+
+
+def compute_bundle_content_hash(source_documents: list[dict[str, Any]]) -> str:
+    """
+    Compute a deterministic SHA-256 manifest hash over ordered (doc_id, content_hash).
+    For a single main_html document, equals its direct content_hash for 100% legacy parity.
+    """
+    valid = [doc for doc in source_documents if doc.get("content_hash")]
+    if not valid:
+        return hashlib.sha256(b"").hexdigest()
+    if len(valid) == 1 and valid[0].get("source_type") == "main_html":
+        return str(valid[0]["content_hash"])
+    manifest_lines = "\n".join(f"{doc['doc_id']}:{doc['content_hash']}" for doc in valid)
+    return hashlib.sha256(manifest_lines.encode("utf-8")).hexdigest()
+
+
+def build_source_document_bundle(
+    cleaned_docs: list[dict[str, Any]],
+) -> tuple[str, list[dict[str, Any]], str]:
+    """
+    Assemble already-cleaned per-document entries into a bundled snapshot with
+    explicit `<<<SOURCE_DOC ...>>>` boundary markers, exact character offsets
+    (`char_start`..`char_end`), and a deterministic manifest content_hash.
+
+    Each input entry should carry:
+      {doc_id, source_type, url, title, http_status, text, warnings}
+    """
+    readable_docs = [d for d in cleaned_docs if (d.get("text") or "").strip()]
+    use_markers = len(readable_docs) > 1 or any(
+        d.get("source_type") != "main_html" for d in readable_docs
+    )
+
+    chunks: list[str] = []
+    manifest: list[dict[str, Any]] = []
+    cursor = 0
+
+    for doc in cleaned_docs:
+        body = _normalize_text(str(doc.get("text") or ""))
+        doc_warnings = list(doc.get("warnings") or [])
+        if not body:
+            manifest.append(
+                {
+                    "doc_id": doc["doc_id"],
+                    "source_type": doc["source_type"],
+                    "url": doc.get("url") or "",
+                    "title": doc.get("title") or None,
+                    "http_status": doc.get("http_status"),
+                    "content_hash": None,
+                    "char_start": None,
+                    "char_end": None,
+                    "warnings": doc_warnings,
+                }
+            )
+            continue
+
+        doc_hash = compute_content_hash(body)
+        if chunks:
+            chunks.append("\n\n")
+            cursor += 2
+
+        if use_markers:
+            safe_url = str(doc.get("url") or "").replace('"', "%22")
+            header = (
+                f'<<<SOURCE_DOC hash="{doc_hash}" id="{doc["doc_id"]}" '
+                f'type="{doc["source_type"]}" url="{safe_url}">>>\n'
+            )
+            chunks.append(header)
+            cursor += len(header)
+
+        char_start = cursor
+        chunks.append(body)
+        cursor += len(body)
+        char_end = cursor
+
+        manifest.append(
+            {
+                "doc_id": doc["doc_id"],
+                "source_type": doc["source_type"],
+                "url": doc.get("url") or "",
+                "title": doc.get("title") or None,
+                "http_status": doc.get("http_status"),
+                "content_hash": doc_hash,
+                "char_start": char_start,
+                "char_end": char_end,
+                "warnings": doc_warnings,
+            }
+        )
+
+    bundled_text = "".join(chunks)
+    overall_hash = compute_bundle_content_hash(manifest)
+    return bundled_text, manifest, overall_hash
 
 
 def _sanitize_html_to_soup(raw_html: str) -> BeautifulSoup:
@@ -166,11 +318,11 @@ class ContentCleaningPipeline:
             output_format="markdown",
         )
         if extracted:
-            cleaned = _normalize_text(extracted)
+            cleaned = _clean_snapshot_artifacts(_normalize_text(extracted))
             if len(cleaned) >= _MIN_MEANINGFUL_CHARS:
                 return cleaned
 
-        return _extract_with_bs4_fallback(soup)
+        return _clean_snapshot_artifacts(_extract_with_bs4_fallback(soup))
 
     def _mark_parsing_failure(self, item, reason: str) -> None:
         item["extracted_text"] = ""
@@ -182,16 +334,16 @@ class ContentCleaningPipeline:
     def _process_attachments(
         self,
         item: Any,
-    ) -> tuple[list[str], list[str], list[str]]:
+    ) -> tuple[list[str], list[dict[str, Any]], list[str]]:
         """
         Extract readable text from linked PDF attachments, keeping attachment URLs
         and unreadable/download warnings separate from readable cycle-detection text.
-        Returns (attachment_urls, readable_pdf_texts, warnings).
+        Returns (attachment_urls, pdf_doc_entries, warnings).
         """
         attachments = list(item.get("attachments") or [])
         seen_urls: set[str] = set()
         attachment_urls: list[str] = []
-        readable_pdf_texts: list[str] = []
+        pdf_docs: list[dict[str, Any]] = []
         warnings: list[str] = list(item.get("attachment_warnings") or [])
 
         for pre_url in item.get("attachment_urls") or []:
@@ -199,6 +351,7 @@ class ContentCleaningPipeline:
                 seen_urls.add(pre_url)
                 attachment_urls.append(pre_url)
 
+        pdf_idx = 0
         for att in attachments:
             att_url = str(att.get("url") or "").strip()
             if att_url and att_url not in seen_urls:
@@ -211,7 +364,7 @@ class ContentCleaningPipeline:
 
             raw_text = att.get("text")
             if isinstance(raw_text, str):
-                normalized_override = _normalize_text(raw_text)
+                normalized_override = _clean_snapshot_artifacts(_normalize_text(raw_text))
                 if normalized_override:
                     pdf_text, warn = normalized_override, None
                 else:
@@ -219,13 +372,83 @@ class ContentCleaningPipeline:
             else:
                 raw_bytes = att.get("raw_bytes") or b""
                 pdf_text, warn = _extract_pdf_text(raw_bytes)
+                if pdf_text is not None:
+                    pdf_text = _clean_snapshot_artifacts(pdf_text)
 
             if pdf_text is not None:
-                readable_pdf_texts.append(pdf_text)
+                pdf_idx += 1
+                pdf_docs.append(
+                    {
+                        "doc_id": f"doc_pdf_{pdf_idx}",
+                        "source_type": "pdf_attachment",
+                        "url": att_url,
+                        "title": att_url.rsplit("/", 1)[-1] if att_url else f"PDF {pdf_idx}",
+                        "http_status": att.get("http_status"),
+                        "text": pdf_text,
+                        "warnings": [],
+                    }
+                )
             elif warn:
                 warnings.append(f"Unreadable PDF ({att_url}): {warn}")
 
-        return attachment_urls, readable_pdf_texts, warnings
+        return attachment_urls, pdf_docs, warnings
+
+    def _process_secondary_html_documents(self, item: Any) -> list[dict[str, Any]]:
+        """Clean each fetched secondary HTML page (FAQ/T&C/Guideline) independently."""
+        secondary_docs: list[dict[str, Any]] = []
+        counters: dict[str, int] = {}
+
+        for raw_sec in item.get("secondary_documents") or []:
+            source_type = str(raw_sec.get("source_type") or "guideline_html")
+            prefix = (
+                "doc_faq"
+                if source_type == "faq_html"
+                else ("doc_tc" if source_type == "tc_html" else "doc_guide")
+            )
+            counters[prefix] = counters.get(prefix, 0) + 1
+            doc_id = f"{prefix}_{counters[prefix]}"
+            sec_url = str(raw_sec.get("url") or "").strip()
+            sec_title = str(raw_sec.get("title") or "").strip() or None
+            http_status = raw_sec.get("http_status")
+
+            if raw_sec.get("error"):
+                secondary_docs.append(
+                    {
+                        "doc_id": doc_id,
+                        "source_type": source_type,
+                        "url": sec_url,
+                        "title": sec_title,
+                        "http_status": http_status,
+                        "text": "",
+                        "warnings": [str(raw_sec["error"])],
+                    }
+                )
+                continue
+
+            if isinstance(raw_sec.get("text"), str):
+                cleaned_sec = _clean_snapshot_artifacts(_normalize_text(raw_sec["text"]))
+            else:
+                sec_html = str(raw_sec.get("raw_html") or "")
+                cleaned_sec = self.clean_html(sec_html) if sec_html.strip() else ""
+
+            doc_warnings: list[str] = []
+            if len(cleaned_sec) < _MIN_MEANINGFUL_CHARS:
+                doc_warnings.append("Secondary page contained minimal or empty readable text.")
+                cleaned_sec = ""
+
+            secondary_docs.append(
+                {
+                    "doc_id": doc_id,
+                    "source_type": source_type,
+                    "url": sec_url,
+                    "title": sec_title,
+                    "http_status": http_status,
+                    "text": cleaned_sec,
+                    "warnings": doc_warnings,
+                }
+            )
+
+        return secondary_docs
 
     @staticmethod
     def _finalize_attachment_fields(
@@ -242,6 +465,16 @@ class ContentCleaningPipeline:
                 }
                 for att in (item.get("attachments") or [])
             ]
+        if "secondary_documents" in item and item.get("secondary_documents") is not None:
+            item["secondary_documents"] = [
+                {
+                    "url": str(sec.get("url") or ""),
+                    "source_type": sec.get("source_type"),
+                    "http_status": sec.get("http_status"),
+                    "error": sec.get("error"),
+                }
+                for sec in (item.get("secondary_documents") or [])
+            ]
         if attachment_urls:
             item["attachment_urls"] = attachment_urls
         if att_warnings:
@@ -255,15 +488,27 @@ class ContentCleaningPipeline:
 
         raw_html = item.get("raw_html")
         cleaned_html = self.clean_html(str(raw_html)) if raw_html and str(raw_html).strip() else ""
-        attachment_urls, readable_pdf_texts, att_warnings = self._process_attachments(item)
+        attachment_urls, pdf_docs, att_warnings = self._process_attachments(item)
+        secondary_html_docs = self._process_secondary_html_documents(item)
 
-        parts: list[str] = []
+        bundle_inputs: list[dict[str, Any]] = []
         if cleaned_html:
-            parts.append(cleaned_html)
-        parts.extend(readable_pdf_texts)
-        combined_readable = _normalize_text("\n\n".join(parts))
+            bundle_inputs.append(
+                {
+                    "doc_id": "doc_main",
+                    "source_type": "main_html",
+                    "url": str(item.get("source_url") or ""),
+                    "title": str(item.get("extracted_title") or "").strip() or None,
+                    "http_status": item.get("http_status"),
+                    "text": cleaned_html,
+                    "warnings": [],
+                }
+            )
+        bundle_inputs.extend(secondary_html_docs)
+        bundle_inputs.extend(pdf_docs)
 
-        if len(combined_readable) < _MIN_MEANINGFUL_CHARS:
+        total_readable_chars = sum(len(d["text"]) for d in bundle_inputs)
+        if total_readable_chars < _MIN_MEANINGFUL_CHARS:
             reason = (
                 "Parsing failed: empty or menu-only content"
                 if raw_html and str(raw_html).strip()
@@ -273,8 +518,10 @@ class ContentCleaningPipeline:
             self._finalize_attachment_fields(item, attachment_urls, att_warnings)
             return item
 
-        item["extracted_text"] = combined_readable
-        item["content_hash"] = compute_content_hash(item["extracted_text"])
+        bundled_text, manifest, bundle_hash = build_source_document_bundle(bundle_inputs)
+        item["extracted_text"] = bundled_text
+        item["source_documents"] = manifest
+        item["content_hash"] = bundle_hash
         self._finalize_attachment_fields(item, attachment_urls, att_warnings)
         return item
 
@@ -314,6 +561,7 @@ class BackendSyncPipeline:
         self.retry_backoff_seconds = max(0.0, retry_backoff_seconds)
         self._crawler = crawler
         self.failed_deliveries = 0
+        self.items_seen = 0
 
     @classmethod
     def from_crawler(cls, crawler) -> BackendSyncPipeline:
@@ -329,8 +577,42 @@ class BackendSyncPipeline:
         if self.ingestion_url:
             self.replay_spool()
 
-    def close_spider(self) -> None:
-        """Mark Scrapy run failed if any delivery remained unsynced."""
+    def close_spider(self, spider: Any = None) -> None:
+        """
+        Emit failed-retrieval telemetry when a spider finishes with 0 yielded items
+        (silent selector break / anti-bot block), and mark run failed on delivery errors.
+        """
+        active_spider = spider or (
+            getattr(self._crawler, "spider", None) if self._crawler is not None else None
+        )
+        if (
+            active_spider is not None
+            and self.items_seen == 0
+            and self.ingestion_url
+            and getattr(active_spider, "source_id", None)
+        ):
+            start_urls = getattr(active_spider, "start_urls", None) or []
+            target_url = str(start_urls[0]) if start_urls else f"spider://{active_spider.name}"
+            reason = (
+                f"Crawl completed with 0 yielded scholarship items for spider "
+                f"'{active_spider.name}' (possible selector break, URL change, or anti-bot block)"
+            )
+            logger.warning(reason)
+            zero_item = {
+                "source_id": active_spider.source_id,
+                "source_url": target_url,
+                "retrieval_status": "failed",
+                "http_status": None,
+                "error": reason,
+                "crawled_at": datetime.now(UTC).isoformat(),
+            }
+            payload = self.build_retrieval_payload(zero_item)
+            ok, retryable, _ = self._post_with_retry(payload)
+            if not ok:
+                if retryable:
+                    self._append_spool(payload)
+                self._record_delivery_failure()
+
         if self._crawler is not None and self.failed_deliveries > 0:
             self._crawler.stats.set_value("finish_reason_error", True)
 
@@ -369,6 +651,8 @@ class BackendSyncPipeline:
             payload["attachment_urls"] = list(item["attachment_urls"])
         if item.get("attachment_warnings"):
             payload["attachment_warnings"] = list(item["attachment_warnings"])
+        if item.get("source_documents"):
+            payload["source_documents"] = list(item["source_documents"])
         return payload
 
     def _request_headers(self) -> dict[str, str]:
@@ -398,27 +682,31 @@ class BackendSyncPipeline:
             return code == 429 or code >= 500
         return True
 
-    def _post_with_retry(self, payload: dict[str, Any]) -> tuple[bool, bool]:
+    def _post_with_retry(self, payload: dict[str, Any]) -> tuple[bool, bool, int | None]:
         """
         Attempt delivery with bounded backoff on transient failures.
-        Returns (succeeded, retryable_failure).
+        Returns (succeeded, retryable_failure, status_code).
         """
         last_retryable = False
+        last_status_code: int | None = None
         for attempt in range(self.max_retries + 1):
             try:
                 self._post_payload(payload)
-                return True, False
+                return True, False, None
             except httpx.HTTPError as exc:
                 last_retryable = self._is_retryable_error(exc)
+                last_status_code = (
+                    exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+                )
                 if not last_retryable or attempt >= self.max_retries:
                     logger.error(
                         f"Failed to sync retrieval for {payload.get('url')} "
                         f"to {self.ingestion_url}: {exc}"
                     )
-                    return False, last_retryable
+                    return False, last_retryable, last_status_code
                 if self.retry_backoff_seconds > 0:
                     time.sleep(self.retry_backoff_seconds * (2**attempt))
-        return False, last_retryable
+        return False, last_retryable, last_status_code
 
     def _load_spool(self) -> list[dict[str, Any]]:
         if not self.spool_path.exists():
@@ -467,15 +755,20 @@ class BackendSyncPipeline:
         replayed = 0
         remaining: list[dict[str, Any]] = []
         for idx, record in enumerate(pending):
-            ok, _retryable = self._post_with_retry(record)
+            ok, retryable, status_code = self._post_with_retry(record)
             if ok:
                 replayed += 1
-            else:
+            elif retryable or status_code in (401, 403):
                 remaining.extend(pending[idx:])
+                self._record_delivery_failure()
                 break
+            else:
+                logger.error(
+                    f"Skipping non-retryable spooled retrieval for {record.get('url')} "
+                    f"(HTTP {status_code})."
+                )
+                self._record_delivery_failure()
         self._write_spool(remaining)
-        if remaining:
-            self._record_delivery_failure()
         return replayed, len(remaining)
 
     def _record_delivery_failure(self) -> None:
@@ -485,6 +778,7 @@ class BackendSyncPipeline:
             self._crawler.stats.set_value("finish_reason_error", True)
 
     def process_item(self, item):
+        self.items_seen += 1
         source_url = item.get("source_url")
         status = item.get("retrieval_status") or ("failed" if item.get("error") else "success")
         logger.info(f"Processed {status} retrieval from {source_url}")
@@ -497,7 +791,7 @@ class BackendSyncPipeline:
             return item
 
         payload = self.build_retrieval_payload(item)
-        ok, retryable = self._post_with_retry(payload)
+        ok, retryable, _status_code = self._post_with_retry(payload)
         if not ok:
             if retryable:
                 self._append_spool(payload)

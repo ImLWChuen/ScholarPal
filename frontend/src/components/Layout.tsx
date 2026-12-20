@@ -1,6 +1,5 @@
 import { Link, Outlet } from "react-router-dom";
 import { Navbar, SidebarNav } from "./Navbar";
-import "./workspace-navigation.css";
 import "../styles/liquid-glass-dashboard.css";
 
 export function Layout() {

@@ -76,10 +76,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const login = useCallback(async (email: string, password: string): Promise<UserDto> => {
     sessionEpochRef.current += 1;
+    queryClient.clear();
     const res = await loginUser({ email, password });
     setUser(res.user);
     return res.user;
-  }, []);
+  }, [queryClient]);
 
   const register = useCallback(
     async (

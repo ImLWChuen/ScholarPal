@@ -48,6 +48,8 @@ export enum EvidenceLabel {
  */
 export enum FreshnessStatus {
   FRESH = "fresh",
+  VERIFIED = "verified",
+  STALE = "stale",
   UNCERTAIN = "uncertain",
 }
 
@@ -167,6 +169,7 @@ export enum VersionStatus {
   APPROVED = "approved",
   REJECTED = "rejected",
   DEFERRED = "deferred",
+  ARCHIVED = "archived",
 }
 
 // ===========================================================================
@@ -207,6 +210,10 @@ export interface AdminReviewDecisionRequest {
   decision: AdminReviewDecision;
   notes?: string | null;
   expected_status?: VersionStatus | null;
+  expected_revision?: string | null;
+  acknowledge_conflicts?: boolean;
+  allow_past_deadline_publish?: boolean;
+  override_reason?: string | null;
 }
 
 /**
@@ -233,6 +240,7 @@ export interface AdminReviewDetail {
   version_id?: string | null;
   clarification_id?: string | null;
   scholarship_id: string;
+  source_id?: string | null;
   retrieval_id?: string | null;
   version_number?: number | null;
   title: string;
@@ -240,8 +248,16 @@ export interface AdminReviewDetail {
   application_cycle?: string | null;
   official_portal_url: string;
   deadline?: string | null;
+  deadline_type?: string | null;
+  application_status?: string | null;
+  deadline_passed?: boolean;
+  is_past_cycle?: boolean;
+  deadline_missing?: boolean;
   review_status: VersionStatus | string;
   freshness: FreshnessStatus | string;
+  freshness_status?: FreshnessStatus | string;
+  ai_verification_status?: "verified" | "ai_pending" | "deterministic_only" | string;
+  has_conflicts?: boolean;
   retrieved_at?: string | null;
   retrieval_status?: RetrievalStatus | string | null;
   evidence_check_count?: number;
@@ -259,7 +275,23 @@ export interface AdminReviewDetail {
   required_documents?: RequiredDocumentRead[];
   evidence_checks?: EvidenceCheckRead[];
   clarification_notes?: string[];
+  requirement_verifications?: RequirementVerificationInsight[];
   audit_history?: AdminReviewAuditEntry[];
+}
+
+export interface AdminReviewDraftUpdateRequest {
+  title?: string | null;
+  description?: string | null;
+  application_cycle?: string | null;
+  deadline?: string | null;
+  deadline_type?: "fixed" | "rolling" | "unknown" | null;
+  clear_deadline?: boolean;
+  coverage_details?: ExtractedCoverageDetails | null;
+  field_restrictions?: Record<string, any> | null;
+  requirements?: DraftRequirementPatch[] | null;
+  required_documents?: DraftRequiredDocumentPatch[] | null;
+  notes?: string | null;
+  expected_status?: VersionStatus | null;
 }
 
 /**
@@ -270,6 +302,7 @@ export interface AdminReviewQueueItem {
   version_id?: string | null;
   clarification_id?: string | null;
   scholarship_id: string;
+  source_id?: string | null;
   retrieval_id?: string | null;
   version_number?: number | null;
   title: string;
@@ -277,8 +310,16 @@ export interface AdminReviewQueueItem {
   application_cycle?: string | null;
   official_portal_url: string;
   deadline?: string | null;
+  deadline_type?: string | null;
+  application_status?: string | null;
+  deadline_passed?: boolean;
+  is_past_cycle?: boolean;
+  deadline_missing?: boolean;
   review_status: VersionStatus | string;
   freshness: FreshnessStatus | string;
+  freshness_status?: FreshnessStatus | string;
+  ai_verification_status?: "verified" | "ai_pending" | "deterministic_only" | string;
+  has_conflicts?: boolean;
   retrieved_at?: string | null;
   retrieval_status?: RetrievalStatus | string | null;
   evidence_check_count?: number;
@@ -348,6 +389,11 @@ export interface ApplicationRead {
   scholarship_provider?: string | null;
   application_cycle?: string | null;
   scholarship_deadline?: string | null;
+  scholarship_deadline_type?: string | null;
+  scholarship_application_status?: string | null;
+  scholarship_freshness?: string | null;
+  scholarship_freshness_status?: string | null;
+  scholarship_last_checked_at?: string | null;
   official_portal_url?: string | null;
   readiness?: DocumentReadinessRead | null;
 }
@@ -430,6 +476,7 @@ export interface AwardOfferBase {
   application_id: string;
   offer_amount?: number | null;
   currency?: string;
+  coverage_terms?: Record<string, any> | null;
   bond_duration_years?: number | null;
   decision?: string;
   decision_deadline?: string | null;
@@ -439,6 +486,7 @@ export interface AwardOfferCreate {
   application_id: string;
   offer_amount?: number | null;
   currency?: string;
+  coverage_terms?: Record<string, any> | null;
   bond_duration_years?: number | null;
   decision?: string;
   decision_deadline?: string | null;
@@ -449,6 +497,7 @@ export interface AwardOfferRead {
   application_id: string;
   offer_amount?: number | null;
   currency?: string;
+  coverage_terms?: Record<string, any> | null;
   bond_duration_years?: number | null;
   decision?: string;
   decision_deadline?: string | null;
@@ -461,9 +510,22 @@ export interface AwardOfferRead {
 export interface AwardOfferUpdate {
   offer_amount?: number | null;
   currency?: string | null;
+  coverage_terms?: Record<string, any> | null;
   bond_duration_years?: number | null;
   decision?: string | null;
   decision_deadline?: string | null;
+}
+
+export interface CgpaOrSpmValue {
+  cgpa?: number | string | null;
+  spm_a_count?: number | string | boolean | null;
+}
+
+export interface ChangePasswordRequest {
+  /** Current account password */
+  current_password: string;
+  /** New account password */
+  new_password: string;
 }
 
 export interface ChatCheckAction {
@@ -518,6 +580,104 @@ export interface ClarificationBlock {
   options?: Record<string, string>[];
 }
 
+export interface ComparisonAddItemRequest {
+  estimated_annual_cost?: number | null;
+  cost_currency?: string;
+  item_type: "scholarship" | "award_offer";
+  item_id: string;
+  replace_item_type?: "scholarship" | "award_offer" | null;
+  replace_item_id?: string | null;
+}
+
+export interface ComparisonBoardReplaceRequest {
+  estimated_annual_cost?: number | null;
+  cost_currency?: string;
+  items?: ComparisonItemRef[];
+}
+
+export interface ComparisonBoardResponse {
+  board_id: string;
+  max_items?: number;
+  items?: ComparisonItemRef[];
+  pruned_items?: ComparisonItemRef[];
+  matrix: ComparisonMatrixResponse;
+}
+
+export interface ComparisonConflictDetail {
+  code: string;
+  message: string;
+  max_items: number;
+  current_items?: ComparisonSlotSummary[];
+}
+
+export interface ComparisonConflictResponse {
+  detail: ComparisonConflictDetail;
+}
+
+export interface ComparisonEligibilitySummary {
+  overall_status: OverallEligibility;
+  satisfied_count: number;
+  unmet_count: number;
+  unresolved_count: number;
+  total_requirements: number;
+}
+
+export interface ComparisonErrorResponse {
+  detail: string;
+}
+
+export interface ComparisonItemRef {
+  item_type: "scholarship" | "award_offer";
+  item_id: string;
+}
+
+export interface ComparisonMatrixOption {
+  item_type: "scholarship" | "award_offer";
+  item_id: string;
+  scholarship_id: string;
+  application_id?: string | null;
+  offer_id?: string | null;
+  title: string;
+  provider: string;
+  application_cycle?: string | null;
+  deadline?: string | null;
+  official_portal_url?: string | null;
+  freshness?: FreshnessStatus | null;
+  offer_decision?: string | null;
+  currency?: string | null;
+  tuition_coverage?: string | null;
+  monthly_allowance?: number | null;
+  estimated_annual_support?: number | null;
+  support_basis?: "allowance_only" | "offer_amount" | "not_disclosed";
+  estimated_annual_cost?: number | null;
+  cost_currency?: string | null;
+  estimated_funding_gap?: number | null;
+  funding_gap_note?: string | null;
+  bond_duration_years?: number | null;
+  bond_notes?: string | null;
+  funding_duration?: string | null;
+  renewal_terms?: string | null;
+  other_benefits?: string[];
+  coverage_summary?: string | null;
+  eligibility?: ComparisonEligibilitySummary | null;
+  readiness?: DocumentReadinessRead | null;
+}
+
+export interface ComparisonMatrixRequest {
+  estimated_annual_cost?: number | null;
+  cost_currency?: string;
+  items: ComparisonItemRef[];
+}
+
+export interface ComparisonMatrixResponse {
+  max_items?: number;
+  count: number;
+  estimated_annual_cost?: number | null;
+  cost_currency?: string | null;
+  has_student_profile: boolean;
+  options?: ComparisonMatrixOption[];
+}
+
 export interface ComparisonSetBase {
   student_id: string;
   name: string;
@@ -543,6 +703,13 @@ export interface ComparisonSetRead {
 export interface ComparisonSetUpdate {
   name?: string | null;
   scholarship_ids?: string[] | null;
+}
+
+export interface ComparisonSlotSummary {
+  item_type: "scholarship" | "award_offer";
+  item_id: string;
+  title: string;
+  provider: string;
 }
 
 export interface DocumentChecklistItemBase {
@@ -611,6 +778,24 @@ export interface DocumentReadinessRead {
   readiness_percentage: number | null;
   status: string;
   display: string;
+}
+
+export interface DraftRequiredDocumentPatch {
+  id?: string | null;
+  name: string;
+  description?: string | null;
+  is_mandatory?: boolean;
+  format_instructions?: string | null;
+}
+
+export interface DraftRequirementPatch {
+  type: RequirementType;
+  operator: RequirementOperator;
+  value: boolean | number | string | string[] | CgpaOrSpmValue;
+  is_mandatory?: boolean;
+  is_subjective?: boolean;
+  source_excerpt?: string | null;
+  id?: string | null;
 }
 
 export interface EligibilityCardBlock {
@@ -738,6 +923,9 @@ export interface EvidenceCheckBase {
   probabilities?: Record<string, number>;
   confidence: number;
   evidence_excerpt?: string | null;
+  provider_name?: string | null;
+  model_id?: string | null;
+  explanation?: string | null;
   admin_verdict?: string | null;
   admin_notes?: string | null;
 }
@@ -750,6 +938,9 @@ export interface EvidenceCheckCreate {
   probabilities?: Record<string, number>;
   confidence: number;
   evidence_excerpt?: string | null;
+  provider_name?: string | null;
+  model_id?: string | null;
+  explanation?: string | null;
   admin_verdict?: string | null;
   admin_notes?: string | null;
   id?: string | null;
@@ -763,6 +954,9 @@ export interface EvidenceCheckRead {
   probabilities?: Record<string, number>;
   confidence: number;
   evidence_excerpt?: string | null;
+  provider_name?: string | null;
+  model_id?: string | null;
+  explanation?: string | null;
   admin_verdict?: string | null;
   admin_notes?: string | null;
   id: string;
@@ -776,6 +970,17 @@ export interface EvidenceCheckUpdate {
   evidence_excerpt?: string | null;
   admin_verdict?: string | null;
   admin_notes?: string | null;
+}
+
+export interface ExcerptLocationRead {
+  status: string;
+  match_type?: string | null;
+  score?: number | null;
+  start?: number | null;
+  end?: number | null;
+  matched_text?: string | null;
+  context?: string | null;
+  warnings?: string[];
 }
 
 /**
@@ -796,6 +1001,7 @@ export interface ExtractedCoverageDetails {
   monthly_allowance?: number | null;
   monthly_stipend?: number | null;
   currency?: string | null;
+  other_benefits?: string[];
   bond_years?: number | null;
   notes?: string | null;
 }
@@ -817,7 +1023,7 @@ export interface ExtractedRequiredDocument {
 export interface ExtractedRequirement {
   type: RequirementType;
   operator: RequirementOperator;
-  value: any;
+  value: boolean | number | string | string[] | CgpaOrSpmValue;
   is_mandatory?: boolean;
   is_subjective?: boolean;
   source_excerpt?: string | null;
@@ -993,6 +1199,14 @@ export interface NotificationRead {
 
 export interface NotificationUpdate {
   is_read?: boolean | null;
+}
+
+export interface NumericPrecheckRead {
+  verdict?: EvidenceLabel | null;
+  confidence: number;
+  reason_code: string;
+  qualifiers?: string[];
+  explanation: string;
 }
 
 export interface OAuthCompleteRegistrationRequest {
@@ -1239,6 +1453,22 @@ export interface RequirementUpdate {
   is_subjective?: boolean | null;
 }
 
+export interface RequirementVerificationInsight {
+  check_id?: string | null;
+  requirement_id: string;
+  jev_label?: EvidenceLabel | null;
+  confidence?: number | null;
+  probabilities?: Record<string, number> | null;
+  evidence_excerpt?: string | null;
+  provider_name?: string | null;
+  model_id?: string | null;
+  explanation?: string | null;
+  admin_verdict?: EvidenceLabel | null;
+  admin_notes?: string | null;
+  excerpt_location?: ExcerptLocationRead | null;
+  numeric_precheck?: NumericPrecheckRead | null;
+}
+
 export interface ResetPasswordRequest {
   /** Password reset token */
   token: string;
@@ -1280,6 +1510,8 @@ export interface RetrievalIngestRequest {
   title?: string | null;
   programme_key?: string | null;
   application_cycle?: string | null;
+  attachment_urls?: string[];
+  attachment_warnings?: string[];
 }
 
 export interface RetrievalProcessingClaimBase {
@@ -1314,6 +1546,20 @@ export interface RetrievalRead {
   cleaned_snapshot?: string | null;
   id: string;
   retrieved_at: string;
+}
+
+/**
+ * Per-source aggregated retrieval counts for administrator history grouping.
+ */
+export interface RetrievalSourceSummary {
+  source_id: string;
+  source_name: string;
+  base_url: string;
+  is_active: boolean;
+  total_retrievals?: number;
+  success_count?: number;
+  failed_count?: number;
+  latest_retrieved_at?: string | null;
 }
 
 export interface ScholarshipBase {
@@ -1366,13 +1612,31 @@ export interface ScholarshipRead {
   programme_key?: string | null;
   official_portal_url: string;
   deadline?: string | null;
+  deadline_type?: "fixed" | "rolling" | "unknown" | string;
   status?: ScholarshipStatus;
+  application_status?: "open" | "upcoming" | "closed" | "rolling" | "unknown" | string;
+  record_origin?: "live_crawl" | "manual_admin" | "historical" | "demo" | string;
   freshness?: FreshnessStatus;
+  freshness_status?: "fresh" | "verified" | "stale" | "uncertain" | string;
+  deadline_passed?: boolean;
+  is_past_cycle?: boolean;
+  deadline_missing?: boolean;
   last_verified_at?: string | null;
+  last_successful_check_at?: string | null;
+  last_attempted_check_at?: string | null;
   id: string;
   source_id?: string | null;
   created_at: string;
   updated_at: string;
+  approved_version_id?: string | null;
+  application_cycle?: string | null;
+  description?: string | null;
+  coverage_details?: Record<string, any> | null;
+  study_levels?: string[];
+  fields_of_study?: string[];
+  last_checked_at?: string | null;
+  last_reviewed_at?: string | null;
+  last_reviewed_by?: string | null;
 }
 
 export interface ScholarshipUpdate {
@@ -1530,6 +1794,8 @@ export interface StudentProfileBase {
   household_income?: number | null;
   /** Cumulative Grade Point Average (0.00 to 4.00 inclusive) */
   cgpa?: number | null;
+  /** Supplementary profile details (avatar, contact, disability, qualifications, leadership) */
+  supplementary_data?: Record<string, any> | null;
 }
 
 export interface StudentProfileCreate {
@@ -1567,6 +1833,7 @@ export interface StudentProfileCreateRequest {
   academic_results?: Record<string, any> | AcademicResults | null;
   household_income?: number | null;
   cgpa?: number | null;
+  supplementary_data?: Record<string, any> | null;
 }
 
 export interface StudentProfileRead {
@@ -1586,9 +1853,21 @@ export interface StudentProfileRead {
   household_income?: number | null;
   /** Cumulative Grade Point Average (0.00 to 4.00 inclusive) */
   cgpa?: number | null;
+  /** Supplementary profile details (avatar, contact, disability, qualifications, leadership) */
+  supplementary_data?: Record<string, any> | null;
+  /** Deterministic SHA-256 hash of supplementary_data for optimistic concurrency */
+  supplementary_hash?: string | null;
   id: string;
   created_at?: string | null;
   updated_at?: string | null;
+}
+
+export interface StudentProfileSupplementaryUpdate {
+  supplementary_data: Record<string, any>;
+  merge?: boolean;
+  expected_user_id?: string | null;
+  expected_profile_id?: string | null;
+  expected_supplementary_hash?: string | null;
 }
 
 export interface StudentProfileUpdate {
@@ -1602,6 +1881,36 @@ export interface StudentProfileUpdate {
   academic_results?: Record<string, any> | AcademicResults | null;
   household_income?: number | null;
   cgpa?: number | null;
+}
+
+export interface SupportReportAdminUpdate {
+  status?: string | null;
+  admin_notes?: string | null;
+}
+
+export interface SupportReportCreateRequest {
+  category: string;
+  subject: string;
+  description: string;
+  scholarship_id?: string | null;
+}
+
+export interface SupportReportRead {
+  id: string;
+  user_id: string;
+  scholarship_id?: string | null;
+  scholarship_title?: string | null;
+  category: string;
+  subject: string;
+  description: string;
+  status: string;
+  admin_notes?: string | null;
+  resolved_by?: string | null;
+  resolved_at?: string | null;
+  reporter_name?: string | null;
+  reporter_email?: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface TextBlock {
@@ -1694,6 +2003,7 @@ export interface components {
     AdminReviewDecisionRequest: AdminReviewDecisionRequest;
     AdminReviewDecisionResponse: AdminReviewDecisionResponse;
     AdminReviewDetail: AdminReviewDetail;
+    AdminReviewDraftUpdateRequest: AdminReviewDraftUpdateRequest;
     AdminReviewQueueItem: AdminReviewQueueItem;
     ApplicationBase: ApplicationBase;
     ApplicationChecklistRead: ApplicationChecklistRead;
@@ -1713,6 +2023,8 @@ export interface components {
     AwardOfferCreate: AwardOfferCreate;
     AwardOfferRead: AwardOfferRead;
     AwardOfferUpdate: AwardOfferUpdate;
+    CgpaOrSpmValue: CgpaOrSpmValue;
+    ChangePasswordRequest: ChangePasswordRequest;
     ChatCheckAction: ChatCheckAction;
     ChatMessageRequest: ChatMessageRequest;
     ChatMessageResponse: ChatMessageResponse;
@@ -1721,16 +2033,30 @@ export interface components {
     ChatStatusResponse: ChatStatusResponse;
     ChatWhatIfAction: ChatWhatIfAction;
     ClarificationBlock: ClarificationBlock;
+    ComparisonAddItemRequest: ComparisonAddItemRequest;
+    ComparisonBoardReplaceRequest: ComparisonBoardReplaceRequest;
+    ComparisonBoardResponse: ComparisonBoardResponse;
+    ComparisonConflictDetail: ComparisonConflictDetail;
+    ComparisonConflictResponse: ComparisonConflictResponse;
+    ComparisonEligibilitySummary: ComparisonEligibilitySummary;
+    ComparisonErrorResponse: ComparisonErrorResponse;
+    ComparisonItemRef: ComparisonItemRef;
+    ComparisonMatrixOption: ComparisonMatrixOption;
+    ComparisonMatrixRequest: ComparisonMatrixRequest;
+    ComparisonMatrixResponse: ComparisonMatrixResponse;
     ComparisonSetBase: ComparisonSetBase;
     ComparisonSetCreate: ComparisonSetCreate;
     ComparisonSetRead: ComparisonSetRead;
     ComparisonSetUpdate: ComparisonSetUpdate;
+    ComparisonSlotSummary: ComparisonSlotSummary;
     DocumentChecklistItemBase: DocumentChecklistItemBase;
     DocumentChecklistItemCreate: DocumentChecklistItemCreate;
     DocumentChecklistItemCreateRequest: DocumentChecklistItemCreateRequest;
     DocumentChecklistItemRead: DocumentChecklistItemRead;
     DocumentChecklistItemUpdate: DocumentChecklistItemUpdate;
     DocumentReadinessRead: DocumentReadinessRead;
+    DraftRequiredDocumentPatch: DraftRequiredDocumentPatch;
+    DraftRequirementPatch: DraftRequirementPatch;
     EligibilityCardBlock: EligibilityCardBlock;
     EligibilityEvaluationBatch: EligibilityEvaluationBatch;
     EligibilityEvaluationRequest: EligibilityEvaluationRequest;
@@ -1748,6 +2074,7 @@ export interface components {
     EvidenceCheckRead: EvidenceCheckRead;
     EvidenceCheckUpdate: EvidenceCheckUpdate;
     EvidenceLabel: EvidenceLabel;
+    ExcerptLocationRead: ExcerptLocationRead;
     ExtractedAmbiguousCondition: ExtractedAmbiguousCondition;
     ExtractedCoverageDetails: ExtractedCoverageDetails;
     ExtractedRequiredDocument: ExtractedRequiredDocument;
@@ -1771,6 +2098,7 @@ export interface components {
     NotificationCreate: NotificationCreate;
     NotificationRead: NotificationRead;
     NotificationUpdate: NotificationUpdate;
+    NumericPrecheckRead: NumericPrecheckRead;
     OAuthCompleteRegistrationRequest: OAuthCompleteRegistrationRequest;
     OAuthLinkRequest: OAuthLinkRequest;
     OverallEligibility: OverallEligibility;
@@ -1801,6 +2129,7 @@ export interface components {
     RequirementRead: RequirementRead;
     RequirementType: RequirementType;
     RequirementUpdate: RequirementUpdate;
+    RequirementVerificationInsight: RequirementVerificationInsight;
     ResetPasswordRequest: ResetPasswordRequest;
     RetrievalBase: RetrievalBase;
     RetrievalCreate: RetrievalCreate;
@@ -1809,6 +2138,7 @@ export interface components {
     RetrievalProcessingClaimCreate: RetrievalProcessingClaimCreate;
     RetrievalProcessingClaimRead: RetrievalProcessingClaimRead;
     RetrievalRead: RetrievalRead;
+    RetrievalSourceSummary: RetrievalSourceSummary;
     RetrievalStatus: RetrievalStatus;
     ReviewStatus: ReviewStatus;
     ScholarshipBase: ScholarshipBase;
@@ -1834,6 +2164,9 @@ export interface components {
     StudentProfileRead: StudentProfileRead;
     StudentProfileUpdate: StudentProfileUpdate;
     StudyLevel: StudyLevel;
+    SupportReportAdminUpdate: SupportReportAdminUpdate;
+    SupportReportCreateRequest: SupportReportCreateRequest;
+    SupportReportRead: SupportReportRead;
     TextBlock: TextBlock;
     TokenResponse: TokenResponse;
     UnresolvedReason: UnresolvedReason;

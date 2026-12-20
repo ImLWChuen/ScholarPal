@@ -17,6 +17,8 @@ class RawScholarshipItem(scrapy.Item):
     attachment_urls = scrapy.Field()
     attachments = scrapy.Field()
     attachment_warnings = scrapy.Field()
+    secondary_documents = scrapy.Field()
+    source_documents = scrapy.Field()
     crawled_at = scrapy.Field()
     http_status = scrapy.Field()
     freshness = scrapy.Field()  # "fresh" or "uncertain"

@@ -1,262 +1,1003 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
+  AlertCircle,
   ArrowRight,
+  Banknote,
   Calendar,
+  Check,
+  ChevronDown,
   Clock,
   ExternalLink,
+  FileText,
+  Gift,
+  Globe,
+  GraduationCap,
+  MapPin,
+  RotateCcw,
   Scale,
   Search,
+  SlidersHorizontal,
+  Wallet,
+  X,
 } from "lucide-react";
-import { FreshnessBadge, OverallEligibilityBadge } from "../components/StatusBadges";
-import { Button, Input } from "../components/ui";
+import { extractComparisonConflict } from "../api/comparisons";
+import { parseProfileApiError } from "../api/profiles";
+import { ApplicationStatusBadge, FreshnessBadge } from "../components/StatusBadges";
+import { Button } from "../components/ui";
 import { useAuth } from "../features/auth/AuthContext";
-import { useMyProfile } from "../features/profile/hooks";
 import {
-  evaluateEligibility,
-  getStoredComparisonIds,
-  getStoredScholarships,
-  MockScholarship,
-  MockStudentProfile,
-  saveStoredComparisonIds,
-} from "../mock/mockData";
-import { FreshnessStatus, StudyLevel } from "../types";
+  useAddComparisonBoardItem,
+  useComparisonBoard,
+  useRemoveComparisonBoardItem,
+} from "../features/comparison/hooks";
+import {
+  useMyProfile,
+  usePublishedEligibility,
+  usePublishedScholarships,
+} from "../features/profile/hooks";
+import { FreshnessStatus, OverallEligibility, RequirementOutcome, StudyLevel } from "../types";
+import type { EligibilityEvaluationResult } from "../types/api";
+import {
+  CANONICAL_STUDY_LEVELS,
+  formatDeadlineDisplay,
+  formatFieldsOfStudy,
+  formatScholarshipDate,
+  getNormalizedStudyLevels,
+  parseScholarshipCoverage,
+  resolveEffectiveApplicationStatus,
+  sanitizeExternalPortalUrl,
+} from "../utils/scholarshipCoverage";
+
+type SortMode = "default" | "deadline_asc" | "title_asc";
+
+const DIRECTORY_REGIONS = [
+  { value: "Malaysia", label: "Malaysia", available: true },
+  { value: "Singapore", label: "Singapore (Coming Soon)", available: false },
+  { value: "United Kingdom", label: "United Kingdom (Coming Soon)", available: false },
+  { value: "Australia", label: "Australia (Coming Soon)", available: false },
+  { value: "Global", label: "Global (Coming Soon)", available: false },
+] as const;
+
+function parseStudyLevelParam(raw: string | null): string {
+  if (!raw) return "ALL";
+  const match = CANONICAL_STUDY_LEVELS.find(
+    (level) => level.toLowerCase() === raw.trim().toLowerCase()
+  );
+  return match ?? "ALL";
+}
+
+function formatRelativePosted(iso: string | null | undefined): string {
+  if (!iso) return "Posted recently";
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return "Posted recently";
+  const diffMs = Date.now() - ms;
+  if (diffMs < 0) return "Posted recently";
+  const mins = Math.floor(diffMs / 60_000);
+  if (mins < 60) return mins <= 1 ? "Posted just now" : `Posted ${mins}m ago`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `Posted ${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  if (days === 1) return "Posted 1 day ago";
+  if (days < 7) return `Posted ${days} days ago`;
+  const weeks = Math.floor(days / 7);
+  if (weeks < 5) return weeks === 1 ? "Posted 1 week ago" : `Posted ${weeks} weeks ago`;
+  if (days < 365) {
+    const months = Math.max(1, Math.floor(days / 30));
+    return months === 1 ? "Posted 1 month ago" : `Posted ${months} months ago`;
+  }
+  const years = Math.floor(days / 365);
+  return years === 1 ? "Posted 1 year ago" : `Posted ${years} years ago`;
+}
+
+interface ProviderBannerTheme {
+  variant: "khazanah" | "jpa" | "petronas" | "bnm" | "sarawak" | "default";
+  monogram: string;
+  label: string;
+}
+
+function getProviderBannerTheme(provider: string): ProviderBannerTheme {
+  const lower = provider.toLowerCase();
+  if (lower.includes("khazanah")) {
+    return { variant: "khazanah", monogram: "YK", label: "Yayasan Khazanah" };
+  }
+  if (lower.includes("jpa") || lower.includes("perkhidmatan awam")) {
+    return { variant: "jpa", monogram: "JPA", label: "Jabatan Perkhidmatan Awam" };
+  }
+  if (lower.includes("petronas")) {
+    return { variant: "petronas", monogram: "PETRONAS", label: "PETRONAS" };
+  }
+  if (lower.includes("bank negara") || lower.includes("bnm")) {
+    return { variant: "bnm", monogram: "BNM", label: "Bank Negara Malaysia" };
+  }
+  if (lower.includes("sarawak")) {
+    return { variant: "sarawak", monogram: "YS", label: "Yayasan Sarawak" };
+  }
+  const words = provider.trim().split(/\s+/).filter(Boolean);
+  const monogram =
+    words.length >= 2
+      ? `${words[0][0]}${words[1][0]}`.toUpperCase()
+      : (provider.slice(0, 3) || "SP").toUpperCase();
+  return { variant: "default", monogram, label: provider || "Scholarship Sponsor" };
+}
 
 export const ScholarshipsPage: React.FC = () => {
-  const [searchParams] = useSearchParams();
-  const { user, isAuthenticated } = useAuth();
-  const { data: savedProfile } = useMyProfile(isAuthenticated);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { isAuthenticated, user } = useAuth();
+  const isAdmin = user?.role === "administrator";
+  const isStudent = isAuthenticated && !isAdmin;
 
-  const [scholarships, setScholarships] = useState<MockScholarship[]>(getStoredScholarships());
-  const [comparisonIds, setComparisonIds] = useState<string[]>(getStoredComparisonIds());
+  const [showClosed, setShowClosed] = useState<boolean>(false);
 
-  // Search & Filter state
-  const [searchQuery, setSearchQuery] = useState(() => searchParams.get("q") || "");
-  const [studyLevelFilter, setStudyLevelFilter] = useState<string>("ALL");
-  const [freshnessFilter, setFreshnessFilter] = useState<string>("ALL");
-
-  useEffect(() => {
-    setScholarships(getStoredScholarships());
-    setComparisonIds(getStoredComparisonIds());
-  }, []);
-
-  useEffect(() => {
-    const q = searchParams.get("q");
-    if (q !== null) {
-      setSearchQuery(q);
-    }
-  }, [searchParams]);
-
-  const evalProfile = useMemo<MockStudentProfile>(
-    () => ({
-      id: savedProfile?.id ?? "guest-profile",
-      user_id: savedProfile?.user_id ?? "guest",
-      full_name: user?.full_name ?? "Guest",
-      email: user?.email ?? "",
-      study_level: savedProfile?.study_level ?? StudyLevel.UNDERGRADUATE,
-      nationality: savedProfile?.nationality ?? savedProfile?.citizenship ?? "",
-      citizenship: savedProfile?.citizenship ?? savedProfile?.nationality ?? "",
-      state_of_origin: savedProfile?.state_of_origin ?? "",
-      field_of_study: savedProfile?.field_of_study ?? "",
-      intended_field: savedProfile?.intended_field ?? "",
-      cgpa: savedProfile?.cgpa != null ? savedProfile.cgpa : Number.NaN,
-      household_income: savedProfile?.household_income ?? null,
-      academic_results: (savedProfile?.academic_results as Record<string, string>) ?? {},
-    }),
-    [savedProfile, user?.full_name, user?.email]
+  const { data: savedProfile } = useMyProfile(isStudent);
+  const {
+    data: scholarships = [],
+    isLoading,
+    isError,
+    error,
+    refetch,
+  } = usePublishedScholarships(true, showClosed);
+  const { data: publishedEligibility } = usePublishedEligibility(
+    isStudent && Boolean(savedProfile),
+    showClosed
   );
+  const { data: comparisonBoard } = useComparisonBoard(undefined, isStudent);
+  const addComparisonMutation = useAddComparisonBoardItem();
+  const removeComparisonMutation = useRemoveComparisonBoardItem();
 
-  const handleToggleCompare = (id: string) => {
-    let updated: string[];
-    if (comparisonIds.includes(id)) {
-      updated = comparisonIds.filter((item) => item !== id);
-    } else {
-      if (comparisonIds.length >= 3) {
-        alert("Comparison is limited to a maximum of 3 scholarships at a time.");
-        return;
-      }
-      updated = [...comparisonIds, id];
-    }
-    setComparisonIds(updated);
-    saveStoredComparisonIds(updated);
+  const comparisonIds = useMemo(
+    () =>
+      (comparisonBoard?.items ?? [])
+        .filter((item) => item.item_type === "scholarship")
+        .map((item) => item.item_id),
+    [comparisonBoard]
+  );
+  const totalBoardSlots = comparisonBoard?.items?.length ?? 0;
+
+  // Search, Filter & Sort state
+  const [regionFilter, setRegionFilter] = useState<string>("Malaysia");
+  const [filtersOpen, setFiltersOpen] = useState<boolean>(false);
+  const [searchQuery, setSearchQuery] = useState(() => searchParams.get("q") || "");
+  const [studyLevelFilter, setStudyLevelFilter] = useState<string>(() =>
+    parseStudyLevelParam(searchParams.get("study_level"))
+  );
+  const [freshnessFilter, setFreshnessFilter] = useState<string>("ALL");
+  const skipNextSearchSyncRef = useRef(false);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const filterToggleBtnRef = useRef<HTMLButtonElement | null>(null);
+  const [eligibilityFilter, setEligibilityFilter] = useState<string>("ALL");
+  const [sortMode, setSortMode] = useState<SortMode>("default");
+  const [compareNotice, setCompareNotice] = useState<string | null>(null);
+
+  const activeFilterCount =
+    (studyLevelFilter !== "ALL" ? 1 : 0) +
+    (freshnessFilter !== "ALL" ? 1 : 0) +
+    (eligibilityFilter !== "ALL" ? 1 : 0) +
+    (sortMode !== "default" ? 1 : 0) +
+    (showClosed ? 1 : 0);
+
+  const handleResetFilters = () => {
+    handleStudyLevelChange("ALL");
+    setFreshnessFilter("ALL");
+    setEligibilityFilter("ALL");
+    setSortMode("default");
+    setShowClosed(false);
+    filterToggleBtnRef.current?.focus();
   };
 
-  const filtered = scholarships.filter((s) => {
-    const matchesSearch =
-      s.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      s.provider.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      s.field_of_study.toLowerCase().includes(searchQuery.toLowerCase());
+  useEffect(() => {
+    if (skipNextSearchSyncRef.current) {
+      skipNextSearchSyncRef.current = false;
+    } else {
+      setSearchQuery(searchParams.get("q") ?? "");
+    }
+    setStudyLevelFilter(parseStudyLevelParam(searchParams.get("study_level")));
+  }, [searchParams]);
 
-    const matchesLevel = studyLevelFilter === "ALL" || s.study_level === studyLevelFilter;
-    const matchesFreshness = freshnessFilter === "ALL" || s.freshness === freshnessFilter;
+  const handleStudyLevelChange = (nextLevel: string) => {
+    setStudyLevelFilter(nextLevel);
+    const nextParams = new URLSearchParams(searchParams);
+    const trimmedQuery = searchQuery.trim();
+    if (trimmedQuery) {
+      nextParams.set("q", trimmedQuery);
+    } else {
+      nextParams.delete("q");
+    }
+    if (nextLevel === "ALL") {
+      nextParams.delete("study_level");
+    } else {
+      nextParams.set("study_level", nextLevel);
+    }
+    if (nextParams.toString() !== searchParams.toString()) {
+      skipNextSearchSyncRef.current = true;
+      setSearchParams(nextParams, { replace: true });
+    }
+  };
 
-    return matchesSearch && matchesLevel && matchesFreshness;
-  });
+  const eligibilityEvalByScholarshipId = useMemo(() => {
+    const map = new Map<string, EligibilityEvaluationResult>();
+    if (!isStudent || !savedProfile) {
+      return map;
+    }
+    for (const item of publishedEligibility?.items ?? []) {
+      map.set(item.scholarship_id, item);
+    }
+    return map;
+  }, [isStudent, savedProfile, publishedEligibility]);
+
+  const eligibilityByScholarshipId = useMemo(() => {
+    const map = new Map<string, OverallEligibility>();
+    for (const [schId, item] of eligibilityEvalByScholarshipId.entries()) {
+      map.set(schId, item.overall_result);
+    }
+    return map;
+  }, [eligibilityEvalByScholarshipId]);
+
+  const handleToggleCompare = async (id: string) => {
+    if (!isStudent) return;
+    setCompareNotice(null);
+    if (comparisonIds.includes(id)) {
+      try {
+        await removeComparisonMutation.mutateAsync({ itemType: "scholarship", itemId: id });
+      } catch (err) {
+        setCompareNotice(parseProfileApiError(err).message);
+      }
+      return;
+    }
+    try {
+      await addComparisonMutation.mutateAsync({ item_type: "scholarship", item_id: id });
+    } catch (err) {
+      const conflict = extractComparisonConflict(err);
+      if (conflict?.code === "comparison_limit_reached") {
+        setCompareNotice(
+          "Your comparison board already has 3 items. Open the Compare page to replace a slot."
+        );
+        return;
+      }
+      setCompareNotice(parseProfileApiError(err).message);
+    }
+  };
+
+  const scholarshipMetaById = useMemo(
+    () =>
+      new Map(
+        scholarships.map((sch) => [
+          sch.id,
+          {
+            coverage: parseScholarshipCoverage(sch.coverage_details),
+            studyLevels: getNormalizedStudyLevels(sch),
+          },
+        ])
+      ),
+    [scholarships]
+  );
+
+  const studyLevelCounts = useMemo(() => {
+    const counts: Record<StudyLevel, number> = {
+      [StudyLevel.SECONDARY]: 0,
+      [StudyLevel.PRE_UNIVERSITY]: 0,
+      [StudyLevel.UNDERGRADUATE]: 0,
+      [StudyLevel.POSTGRADUATE]: 0,
+    };
+    for (const meta of scholarshipMetaById.values()) {
+      for (const level of meta.studyLevels) {
+        counts[level] += 1;
+      }
+    }
+    return counts;
+  }, [scholarshipMetaById]);
+
+  const filtered = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+    const list = scholarships.filter((sch) => {
+      const meta = scholarshipMetaById.get(sch.id);
+      const coverage = meta?.coverage ?? parseScholarshipCoverage(sch.coverage_details);
+      const levels = meta?.studyLevels ?? getNormalizedStudyLevels(sch);
+      const matchesSearch =
+        query.length === 0 ||
+        sch.title.toLowerCase().includes(query) ||
+        sch.provider.toLowerCase().includes(query) ||
+        (sch.description ?? "").toLowerCase().includes(query) ||
+        levels.some((level) => level.toLowerCase().includes(query)) ||
+        (sch.fields_of_study ?? []).some((field) => field.toLowerCase().includes(query)) ||
+        (coverage.coverageTierLabel ?? "").toLowerCase().includes(query) ||
+        (coverage.coverageSummary ?? "").toLowerCase().includes(query) ||
+        (coverage.sourceExcerpt ?? "").toLowerCase().includes(query);
+
+      const matchesLevel =
+        studyLevelFilter === "ALL" ||
+        levels.some((level) => level.toLowerCase() === studyLevelFilter.toLowerCase());
+
+      const freshness = (sch.freshness as FreshnessStatus | undefined) ?? FreshnessStatus.FRESH;
+      const matchesFreshness = freshnessFilter === "ALL" || freshness === freshnessFilter;
+
+      const overall = eligibilityByScholarshipId.get(sch.id);
+      const matchesEligibility =
+        eligibilityFilter === "ALL" || overall === eligibilityFilter;
+
+      return matchesSearch && matchesLevel && matchesFreshness && matchesEligibility;
+    });
+    if (sortMode === "title_asc") {
+      return [...list].sort((a, b) => a.title.localeCompare(b.title));
+    }
+    if (sortMode === "deadline_asc") {
+      return [...list].sort((a, b) => {
+        const aMs = a.deadline ? Date.parse(a.deadline) : Number.POSITIVE_INFINITY;
+        const bMs = b.deadline ? Date.parse(b.deadline) : Number.POSITIVE_INFINITY;
+        return aMs - bMs;
+      });
+    }
+    return list;
+  }, [
+    scholarships,
+    scholarshipMetaById,
+    eligibilityByScholarshipId,
+    searchQuery,
+    studyLevelFilter,
+    freshnessFilter,
+    eligibilityFilter,
+    sortMode,
+  ]);
 
   return (
     <div className="page-scholarships">
-      <div className="page-header-row">
-        <div>
-          <h2>Malaysian Scholarship Directory</h2>
-          <p className="page-subtitle">
-            Curated from official portals (Yayasan Khazanah, Yayasan PETRONAS, JPA, BNM) with
-            verified freshness and deterministic criteria.
-          </p>
+      <div className="page-header-row sp-dir-header">
+        <div className="sp-dir-title-group">
+          <h2>Scholarship Directory</h2>
         </div>
 
-        {/* Floating / Header Compare Tray */}
-        <div className="compare-tray-pill">
-          <Scale size={16} />
-          <span>
-            Compare Queue: <strong>{comparisonIds.length}/3</strong>
-          </span>
-          {comparisonIds.length > 0 && (
-            <Link to="/comparison">
-              <Button size="sm">Compare Now ({comparisonIds.length})</Button>
-            </Link>
-          )}
-        </div>
+        {/* Floating / Header Compare Tray (students only) */}
+        {isStudent && (
+          <div className="compare-tray-pill">
+            <Scale size={16} />
+            <span>
+              Compare Board: <strong>{totalBoardSlots}/3</strong>
+            </span>
+            {totalBoardSlots > 0 && (
+              <Link to="/comparison">
+                <Button size="sm">Compare Now ({totalBoardSlots})</Button>
+              </Link>
+            )}
+          </div>
+        )}
       </div>
 
-      {/* Search and Filters Bar */}
-      <div className="filter-bar-card">
-        <div className="search-input-wrapper">
-          <Search size={18} className="search-icon" />
-          <Input
-            placeholder="Search by scholarship title, sponsor, or field of study…"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-          />
+      {compareNotice && (
+        <div className="alert-banner warning-banner" role="status" style={{ marginBottom: "1rem" }}>
+          <AlertCircle size={16} />
+          <span>{compareNotice}</span>
+          <Link to="/comparison" className="portal-link text-sm" style={{ marginLeft: "auto" }}>
+            Open Compare Board →
+          </Link>
         </div>
+      )}
 
-        <div className="filters-row">
-          <div className="filter-item">
-            <label htmlFor="scholarships-study-level" className="filter-label">
-              Study Level:
-            </label>
-            <select
-              id="scholarships-study-level"
-              className="filter-select"
-              value={studyLevelFilter}
-              onChange={(e) => setStudyLevelFilter(e.target.value)}
-            >
-              <option value="ALL">All Levels</option>
-              <option value={StudyLevel.UNDERGRADUATE}>Undergraduate</option>
-              <option value={StudyLevel.POSTGRADUATE}>Postgraduate</option>
-              <option value={StudyLevel.PRE_UNIVERSITY}>Pre-University</option>
-              <option value={StudyLevel.SECONDARY}>Secondary</option>
-            </select>
+      {/* Modern Collapsible Search & Filters Bar */}
+      <div className="filter-bar-card sp-dir-filter-shell">
+        <div className="sp-dir-toolbar">
+          <div className="sp-dir-search-box">
+            <Search size={17} className="sp-dir-search-icon" aria-hidden="true" />
+            <input
+              ref={searchInputRef}
+              type="text"
+              className="sp-dir-search-input"
+              placeholder="Search by scholarship title, sponsor, or field of study…"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              aria-label="Search scholarships"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                className="sp-dir-search-clear"
+                onClick={() => {
+                  setSearchQuery("");
+                  searchInputRef.current?.focus();
+                }}
+                aria-label="Clear search"
+              >
+                <X size={14} aria-hidden="true" />
+              </button>
+            )}
           </div>
 
-          <div className="filter-item">
-            <label htmlFor="scholarships-freshness" className="filter-label">
-              Freshness Status:
-            </label>
-            <select
-              id="scholarships-freshness"
-              className="filter-select"
-              value={freshnessFilter}
-              onChange={(e) => setFreshnessFilter(e.target.value)}
+          <div className="sp-dir-toolbar-right">
+            <div className="sp-region-picker">
+              <MapPin size={15} className="sp-region-icon" aria-hidden="true" />
+              <label htmlFor="scholarships-region" className="sr-only">
+                Region
+              </label>
+              <select
+                id="scholarships-region"
+                className="sp-region-select"
+                value={regionFilter}
+                onChange={(e) => setRegionFilter(e.target.value)}
+              >
+                {DIRECTORY_REGIONS.map((region) => (
+                  <option key={region.value} value={region.value} disabled={!region.available}>
+                    {region.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <label
+              className="sp-closed-toggle"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "0.4rem",
+                fontSize: "0.82rem",
+                fontWeight: 600,
+                color: "#2F2B24",
+                cursor: "pointer",
+                whiteSpace: "nowrap",
+              }}
             >
-              <option value="ALL">All Freshness</option>
-              <option value={FreshnessStatus.FRESH}>Fresh &amp; Verified Only</option>
-              <option value={FreshnessStatus.UNCERTAIN}>Uncertain Freshness</option>
-            </select>
+              <input
+                type="checkbox"
+                checked={showClosed}
+                onChange={(e) => setShowClosed(e.target.checked)}
+                aria-label="Show closed / past cycles"
+              />
+              <span>Show closed / past cycles</span>
+            </label>
+
+            <button
+              ref={filterToggleBtnRef}
+              type="button"
+              className={`sp-filter-toggle-btn ${filtersOpen ? "is-open" : ""} ${activeFilterCount > 0 ? "has-active" : ""}`}
+              aria-expanded={filtersOpen}
+              aria-controls="sp-dir-filters-panel"
+              onClick={() => setFiltersOpen((prev) => !prev)}
+            >
+              <SlidersHorizontal size={15} aria-hidden="true" />
+              <span>Filters</span>
+              {activeFilterCount > 0 && (
+                <span className="sp-filter-count-badge">{activeFilterCount}</span>
+              )}
+              <ChevronDown size={15} className="sp-filter-chevron" aria-hidden="true" />
+            </button>
+
+            <span className="results-count sp-dir-count">
+              Showing {filtered.length} of {scholarships.length} scholarships
+            </span>
           </div>
-
-          <span className="results-count">
-            Showing {filtered.length} of {scholarships.length} scholarships
-          </span>
         </div>
-      </div>
 
-      {/* Scholarship Cards Grid */}
-      <div className="scholarships-grid">
-        {filtered.map((sch) => {
-          const evalResult = evaluateEligibility(sch, evalProfile);
-          const isComparing = comparisonIds.includes(sch.id);
+        {!filtersOpen && activeFilterCount > 0 && (
+          <div className="sp-dir-active-tags" aria-label="Active filters">
+            {studyLevelFilter !== "ALL" && (
+              <button
+                type="button"
+                className="sp-active-tag"
+                onClick={() => {
+                  handleStudyLevelChange("ALL");
+                  filterToggleBtnRef.current?.focus();
+                }}
+              >
+                <span>Level: {studyLevelFilter}</span>
+                <X size={12} aria-hidden="true" />
+              </button>
+            )}
+            {freshnessFilter !== "ALL" && (
+              <button
+                type="button"
+                className="sp-active-tag"
+                onClick={() => {
+                  setFreshnessFilter("ALL");
+                  filterToggleBtnRef.current?.focus();
+                }}
+              >
+                <span>
+                  Freshness:{" "}
+                  {freshnessFilter === FreshnessStatus.FRESH ? "Fresh & Verified" : "Uncertain"}
+                </span>
+                <X size={12} aria-hidden="true" />
+              </button>
+            )}
+            {eligibilityFilter !== "ALL" && (
+              <button
+                type="button"
+                className="sp-active-tag"
+                onClick={() => {
+                  setEligibilityFilter("ALL");
+                  filterToggleBtnRef.current?.focus();
+                }}
+              >
+                <span>Eligibility: {eligibilityFilter}</span>
+                <X size={12} aria-hidden="true" />
+              </button>
+            )}
+            {sortMode !== "default" && (
+              <button
+                type="button"
+                className="sp-active-tag"
+                onClick={() => {
+                  setSortMode("default");
+                  filterToggleBtnRef.current?.focus();
+                }}
+              >
+                <span>
+                  Sort: {sortMode === "deadline_asc" ? "Nearest Deadline" : "Title (A–Z)"}
+                </span>
+                <X size={12} aria-hidden="true" />
+              </button>
+            )}
+            <button type="button" className="sp-reset-link" onClick={handleResetFilters}>
+              <RotateCcw size={12} aria-hidden="true" />
+              <span>Reset</span>
+            </button>
+          </div>
+        )}
 
-          return (
-            <div key={sch.id} className="scholarship-card">
-              <div className="card-top-meta">
-                <div className="meta-left">
-                  <span className="provider-name">{sch.provider}</span>
-                  <span className="cycle-badge">{sch.application_cycle}</span>
-                </div>
-                <FreshnessBadge status={sch.freshness} />
-              </div>
-
-              <h3 className="scholarship-title">
-                <Link to={`/scholarships/${sch.id}`}>{sch.title}</Link>
-              </h3>
-
-              <div className="card-attributes">
-                <div className="attr-row">
-                  <span className="attr-label">Study Level:</span>
-                  <span className="attr-val">{sch.study_level}</span>
-                </div>
-                <div className="attr-row">
-                  <span className="attr-label">Target Fields:</span>
-                  <span className="attr-val line-clamp-1">{sch.field_of_study}</span>
-                </div>
-                <div className="attr-row">
-                  <span className="attr-label">Financial Value:</span>
-                  <span className="attr-val line-clamp-1">{sch.coverage_summary}</span>
-                </div>
-                <div className="attr-row">
-                  <span className="attr-label">Service Bond:</span>
-                  <span className="attr-val">{sch.bond_duration_years} years obligation</span>
-                </div>
-              </div>
-
-              <div className="timestamps-box">
-                <div className="timestamp-row">
-                  <Clock size={12} />
-                  <span>Last Checked: {sch.last_successful_check}</span>
-                </div>
-                <div className="timestamp-row">
-                  <Calendar size={12} />
-                  <span>Last Human Review: {sch.last_review_at}</span>
-                </div>
-              </div>
-
-              <div className="eligibility-eval-box">
-                <span className="eval-heading">Rule 2 Match with Your Profile:</span>
-                <OverallEligibilityBadge status={evalResult.overall} />
-              </div>
-
-              <div className="card-footer-actions">
-                <button
-                  type="button"
-                  className={`btn-compare ${isComparing ? "selected" : ""}`}
-                  onClick={() => handleToggleCompare(sch.id)}
+        {filtersOpen && (
+          <div id="sp-dir-filters-panel" className="sp-dir-collapse-panel">
+            <div className="sp-dir-controls-grid">
+              <div className="sp-dir-control">
+                <label htmlFor="scholarships-study-level" className="sp-dir-control-label">
+                  Study Level:
+                </label>
+                <select
+                  id="scholarships-study-level"
+                  className="filter-select sp-dir-select"
+                  value={studyLevelFilter}
+                  onChange={(e) => handleStudyLevelChange(e.target.value)}
                 >
-                  <Scale size={14} />
-                  <span>{isComparing ? "Comparing ✓" : "Compare"}</span>
-                </button>
+                  <option value="ALL">All Levels ({scholarships.length})</option>
+                  {CANONICAL_STUDY_LEVELS.map((level) => (
+                    <option key={level} value={level}>
+                      {level} ({studyLevelCounts[level]})
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-                <div className="footer-right-links">
-                  <a
-                    href={sch.official_portal_url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="portal-link-btn"
-                    title="External Official Submission Portal (Rule 7)"
+              <div className="sp-dir-control">
+                <label htmlFor="scholarships-freshness" className="sp-dir-control-label">
+                  Freshness Status:
+                </label>
+                <select
+                  id="scholarships-freshness"
+                  className="filter-select sp-dir-select"
+                  value={freshnessFilter}
+                  onChange={(e) => setFreshnessFilter(e.target.value)}
+                >
+                  <option value="ALL">All Freshness</option>
+                  <option value={FreshnessStatus.FRESH}>Fresh &amp; Verified Only</option>
+                  <option value={FreshnessStatus.UNCERTAIN}>Uncertain Freshness</option>
+                </select>
+              </div>
+
+              {isStudent && savedProfile && (
+                <div className="sp-dir-control">
+                  <label htmlFor="scholarships-eligibility" className="sp-dir-control-label">
+                    Eligibility:
+                  </label>
+                  <select
+                    id="scholarships-eligibility"
+                    className="filter-select sp-dir-select"
+                    value={eligibilityFilter}
+                    onChange={(e) => setEligibilityFilter(e.target.value)}
                   >
-                    Portal <ExternalLink size={12} />
-                  </a>
-
-                  <Link to={`/scholarships/${sch.id}`}>
-                    <Button size="sm">
-                      Details &amp; What-If <ArrowRight size={14} style={{ marginLeft: 4 }} />
-                    </Button>
-                  </Link>
+                    <option value="ALL">All Outcomes</option>
+                    <option value={OverallEligibility.MEETS_RECORDED_REQUIREMENTS}>
+                      Meets Requirements
+                    </option>
+                    <option value={OverallEligibility.NEEDS_CLARIFICATION}>
+                      Needs Clarification
+                    </option>
+                    <option value={OverallEligibility.DOES_NOT_MEET_RECORDED_REQUIREMENTS}>
+                      Does Not Meet
+                    </option>
+                  </select>
                 </div>
+              )}
+
+              <div className="sp-dir-control">
+                <label htmlFor="scholarships-sort" className="sp-dir-control-label">
+                  Sort:
+                </label>
+                <select
+                  id="scholarships-sort"
+                  className="filter-select sp-dir-select"
+                  value={sortMode}
+                  onChange={(e) => setSortMode(e.target.value as SortMode)}
+                >
+                  <option value="default">Featured</option>
+                  <option value="deadline_asc">Nearest Deadline</option>
+                  <option value="title_asc">Title (A–Z)</option>
+                </select>
               </div>
             </div>
-          );
-        })}
+
+            <div className="sp-dir-panel-footer">
+              <div
+                className="selectors-list"
+                role="group"
+                aria-label="Quick filter by study level"
+              >
+                <button
+                  type="button"
+                  className={`selector-chip ${studyLevelFilter === "ALL" ? "selected" : ""}`}
+                  aria-pressed={studyLevelFilter === "ALL"}
+                  onClick={() => handleStudyLevelChange("ALL")}
+                >
+                  All Levels ({scholarships.length})
+                </button>
+                {CANONICAL_STUDY_LEVELS.map((level) => {
+                  const active = studyLevelFilter === level;
+                  return (
+                    <button
+                      key={level}
+                      type="button"
+                      className={`selector-chip ${active ? "selected" : ""}`}
+                      aria-pressed={active}
+                      onClick={() => handleStudyLevelChange(active ? "ALL" : level)}
+                    >
+                      {level} ({studyLevelCounts[level]})
+                    </button>
+                  );
+                })}
+              </div>
+
+              {activeFilterCount > 0 && (
+                <button type="button" className="sp-reset-link" onClick={handleResetFilters}>
+                  <RotateCcw size={13} aria-hidden="true" />
+                  <span>Reset filters</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
       </div>
+
+      {isLoading ? (
+        <div className="filter-bar-card">
+          <p className="text-muted">Loading published scholarships…</p>
+        </div>
+      ) : isError ? (
+        <div className="filter-bar-card">
+          <p className="text-muted">
+            Unable to load published scholarships
+            {error instanceof Error ? `: ${error.message}` : "."}
+          </p>
+          <Button size="sm" variant="outline" onClick={() => refetch()}>
+            Retry
+          </Button>
+        </div>
+      ) : filtered.length === 0 ? (
+        <div className="filter-bar-card">
+          <p className="text-muted">
+            {scholarships.length === 0
+              ? isAdmin
+                ? "No published scholarships yet. Approve a draft in the Review Queue to publish it here."
+                : "No published scholarships are available yet. Please check back soon."
+              : "No scholarships match your current search and filter criteria."}
+          </p>
+        </div>
+      ) : (
+        /* Scholarship Cards Grid */
+        <div className="scholarships-grid">
+          {filtered.map((sch) => {
+            const meta = scholarshipMetaById.get(sch.id);
+            const coverage = meta?.coverage ?? parseScholarshipCoverage(sch.coverage_details);
+            const studyLevels = meta?.studyLevels ?? [];
+            const safePortalUrl = sanitizeExternalPortalUrl(sch.official_portal_url);
+            const isComparing = comparisonIds.includes(sch.id);
+            const evalItem = eligibilityEvalByScholarshipId.get(sch.id);
+            const overallResult = evalItem?.overall_result;
+            const bannerTheme = getProviderBannerTheme(sch.provider);
+
+            const postedTimestamp =
+              sch.last_reviewed_at ?? sch.created_at ?? sch.last_verified_at;
+            const eligibilityTone =
+              overallResult === OverallEligibility.MEETS_RECORDED_REQUIREMENTS
+                ? "is-meets"
+                : overallResult === OverallEligibility.DOES_NOT_MEET_RECORDED_REQUIREMENTS
+                  ? "is-unmet"
+                  : overallResult === OverallEligibility.NEEDS_CLARIFICATION
+                    ? "is-clarify"
+                    : "is-neutral";
+
+            const evals = evalItem?.evaluations ?? [];
+            const totalCriteria = evals.length;
+            const satisfiedCount = evals.filter(
+              (ev) => ev.state === RequirementOutcome.SATISFIED
+            ).length;
+            const unmetCount = evals.filter(
+              (ev) => ev.state === RequirementOutcome.UNMET
+            ).length;
+            const scorePercent =
+              totalCriteria > 0
+                ? Math.round((satisfiedCount / totalCriteria) * 100)
+                : overallResult === OverallEligibility.MEETS_RECORDED_REQUIREMENTS
+                  ? 100
+                  : overallResult === OverallEligibility.DOES_NOT_MEET_RECORDED_REQUIREMENTS
+                    ? 0
+                    : null;
+
+            const shortEligibilityLabel = isAdmin
+              ? "Admin preview"
+              : overallResult === OverallEligibility.MEETS_RECORDED_REQUIREMENTS
+                ? "Meets recorded requirements"
+                : overallResult === OverallEligibility.DOES_NOT_MEET_RECORDED_REQUIREMENTS
+                  ? "Does not meet recorded requirements"
+                  : overallResult === OverallEligibility.NEEDS_CLARIFICATION
+                    ? "Needs clarification"
+                    : !isAuthenticated
+                      ? "Sign in to check"
+                      : !savedProfile
+                        ? "Complete profile"
+                        : "Check details";
+
+            const eligibilitySubtext =
+              totalCriteria > 0
+                ? unmetCount > 0
+                  ? `${satisfiedCount}/${totalCriteria} met · ${unmetCount} unmet`
+                  : `${satisfiedCount}/${totalCriteria} criteria met`
+                : isAdmin
+                  ? "Catalogue view"
+                  : overallResult
+                    ? "Deterministic check"
+                    : "Eligibility score";
+
+            const ringRadius = 17;
+            const ringCircumference = 2 * Math.PI * ringRadius;
+            const ringProgress = scorePercent !== null ? scorePercent : 0;
+            const ringDashOffset =
+              ringCircumference - (ringProgress / 100) * ringCircumference;
+
+            const effectiveStatus = resolveEffectiveApplicationStatus(sch);
+            const isClosedListing = effectiveStatus === "closed";
+            const freshnessValue = sch.freshness_status ?? sch.freshness ?? FreshnessStatus.FRESH;
+            const deadlineDisplay = formatDeadlineDisplay(sch);
+            const lastCheckedAt =
+              sch.last_successful_check_at ?? sch.last_checked_at ?? sch.last_verified_at;
+            const lastReviewedAt = sch.last_reviewed_at ?? sch.last_verified_at;
+
+            return (
+              <div
+                key={sch.id}
+                className={`scholarship-card sp-sch-card ${isClosedListing ? "is-closed" : ""}`}
+              >
+                <div className={`sp-sch-banner is-${bannerTheme.variant}`}>
+                  <div className="sp-sch-banner-left">
+                    <span className="sp-sch-banner-tag">{bannerTheme.label}</span>
+                    <span className="sp-sch-banner-cycle">
+                      {sch.application_cycle ? `Cycle ${sch.application_cycle}` : "Cycle unknown"}
+                    </span>
+                  </div>
+                  <span className="sp-sch-banner-watermark" aria-hidden="true">
+                    {bannerTheme.monogram}
+                  </span>
+                </div>
+
+                <div className="sp-sch-card-body">
+                  <div className="sp-sch-card-header">
+                    <div className="sp-sch-avatar" aria-hidden="true">
+                      <GraduationCap size={23} strokeWidth={2.1} />
+                    </div>
+
+                    <h3 className="scholarship-title sp-sch-title">
+                      <Link to={`/scholarships/${sch.id}`}>{sch.title}</Link>
+                    </h3>
+
+                    <div className="sp-sch-subtitle">
+                      <span>{sch.provider}</span>
+                      <span className="sp-sch-dot" aria-hidden="true">
+                        ·
+                      </span>
+                      <span>{formatRelativePosted(postedTimestamp)}</span>
+                    </div>
+
+                    <div
+                      className="sp-sch-status-strip"
+                      style={{
+                        display: "flex",
+                        flexWrap: "wrap",
+                        justifyContent: "center",
+                        gap: "0.35rem",
+                        marginTop: "0.5rem",
+                      }}
+                    >
+                      <ApplicationStatusBadge status={effectiveStatus} />
+                      <FreshnessBadge status={freshnessValue} />
+                    </div>
+                  </div>
+
+                  <div className="sp-sch-meta-grid">
+                    <div className="sp-sch-meta-item">
+                      <GraduationCap size={18} className="sp-sch-meta-icon" aria-hidden="true" />
+                      <div className="sp-sch-meta-copy">
+                        <span className="sp-sch-meta-label">Study Level</span>
+                        <span className="sp-sch-meta-val">
+                          {studyLevels.length > 0 ? studyLevels.join(" · ") : "Not specified"}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="sp-sch-meta-item">
+                      <Globe size={18} className="sp-sch-meta-icon" aria-hidden="true" />
+                      <div className="sp-sch-meta-copy">
+                        <span className="sp-sch-meta-label">Target Fields</span>
+                        <span className="sp-sch-meta-val line-clamp-1">
+                          {formatFieldsOfStudy(sch)}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="sp-sch-meta-item">
+                      <Banknote size={18} className="sp-sch-meta-icon" aria-hidden="true" />
+                      <div className="sp-sch-meta-copy">
+                        <span className="sp-sch-meta-label">Financial Value</span>
+                        <span className="sp-sch-meta-val">
+                          {coverage.coverageTierLabel ?? "Not specified"}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="sp-sch-meta-item">
+                      <FileText size={18} className="sp-sch-meta-icon" aria-hidden="true" />
+                      <div className="sp-sch-meta-copy">
+                        <span className="sp-sch-meta-label">Service Bond</span>
+                        <span className="sp-sch-meta-val">{coverage.bondLabel}</span>
+                      </div>
+                    </div>
+
+                    <div className="sp-sch-meta-item">
+                      <Calendar size={18} className="sp-sch-meta-icon" aria-hidden="true" />
+                      <div className="sp-sch-meta-copy">
+                        <span className="sp-sch-meta-label">Deadline</span>
+                        <span className="sp-sch-meta-val">{deadlineDisplay}</span>
+                      </div>
+                    </div>
+
+                    <div className="sp-sch-meta-item">
+                      <Clock size={18} className="sp-sch-meta-icon" aria-hidden="true" />
+                      <div className="sp-sch-meta-copy">
+                        <span className="sp-sch-meta-label">Last Checked</span>
+                        <span className="sp-sch-meta-val">
+                          {formatScholarshipDate(lastCheckedAt)}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="sp-sch-meta-item">
+                      <Clock size={18} className="sp-sch-meta-icon" aria-hidden="true" />
+                      <div className="sp-sch-meta-copy">
+                        <span className="sp-sch-meta-label">Last Human Review</span>
+                        <span className="sp-sch-meta-val">
+                          {formatScholarshipDate(lastReviewedAt)}
+                        </span>
+                      </div>
+                    </div>
+
+                    {coverage.monthlyAllowanceLabel && (
+                      <div className="sp-sch-meta-item">
+                        <Wallet size={18} className="sp-sch-meta-icon" aria-hidden="true" />
+                        <div className="sp-sch-meta-copy">
+                          <span className="sp-sch-meta-label">Allowance</span>
+                          <span className="sp-sch-meta-val">{coverage.monthlyAllowanceLabel}</span>
+                        </div>
+                      </div>
+                    )}
+
+                    {coverage.otherBenefits.length > 0 && (
+                      <div className="sp-sch-meta-item">
+                        <Gift size={18} className="sp-sch-meta-icon" aria-hidden="true" />
+                        <div className="sp-sch-meta-copy">
+                          <span className="sp-sch-meta-label">Benefits</span>
+                          <span className="sp-sch-meta-val line-clamp-1">
+                            {coverage.otherBenefits.slice(0, 3).join(" · ")}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className={`sp-sch-score-row ${eligibilityTone}`}>
+                    <div
+                      className="sp-sch-score-ring-wrap"
+                      aria-label={
+                        scorePercent !== null
+                          ? `Eligibility match score ${scorePercent}%`
+                          : "Eligibility match score not yet evaluated"
+                      }
+                    >
+                      <svg className="sp-sch-score-svg" viewBox="0 0 44 44" aria-hidden="true">
+                        <circle
+                          className="sp-sch-score-track"
+                          cx="22"
+                          cy="22"
+                          r={ringRadius}
+                          fill="none"
+                          strokeWidth="4"
+                        />
+                        <circle
+                          className="sp-sch-score-arc"
+                          cx="22"
+                          cy="22"
+                          r={ringRadius}
+                          fill="none"
+                          strokeWidth="4"
+                          strokeLinecap="round"
+                          strokeDasharray={ringCircumference}
+                          strokeDashoffset={ringDashOffset}
+                          transform="rotate(-90 22 22)"
+                        />
+                      </svg>
+                      <span className="sp-sch-score-num">
+                        {scorePercent !== null ? `${scorePercent}%` : "-"}
+                      </span>
+                    </div>
+                    <div className="sp-sch-score-copy">
+                      <strong className="sp-sch-score-title">{shortEligibilityLabel}</strong>
+                      <span className="sp-sch-score-sub">{eligibilitySubtext}</span>
+                    </div>
+                  </div>
+
+                  <div className="sp-sch-icon-actions">
+                    {isStudent && (
+                      <button
+                        type="button"
+                        className={`sp-sch-icon-btn ${isComparing ? "is-active" : ""}`}
+                        disabled={addComparisonMutation.isPending || removeComparisonMutation.isPending}
+                        onClick={() => void handleToggleCompare(sch.id)}
+                        title={isComparing ? "Remove from Compare Board" : "Add to Compare Board"}
+                        aria-label={
+                          isComparing
+                            ? `Remove ${sch.title} from Compare Board`
+                            : `Add ${sch.title} to Compare Board`
+                        }
+                        aria-pressed={isComparing}
+                      >
+                        <Scale size={18} aria-hidden="true" />
+                        {isComparing && (
+                          <span className="sp-sch-icon-check" aria-hidden="true">
+                            <Check size={10} strokeWidth={3} />
+                          </span>
+                        )}
+                      </button>
+                    )}
+
+                    {safePortalUrl && (
+                      <a
+                        href={safePortalUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="sp-sch-icon-btn"
+                        style={isClosedListing ? { opacity: 0.55 } : undefined}
+                        title={
+                          isClosedListing
+                            ? "Application closed: view official portal for archived terms"
+                            : "Visit External Official Application Portal"
+                        }
+                        aria-label={
+                          isClosedListing
+                            ? `Official portal for closed listing ${sch.title}`
+                            : `Open official portal for ${sch.title}`
+                        }
+                      >
+                        <ExternalLink size={18} aria-hidden="true" />
+                      </a>
+                    )}
+
+                    <Link
+                      to={`/scholarships/${sch.id}`}
+                      className="sp-sch-icon-btn"
+                      title="View Details & What-If Simulator"
+                      aria-label={`View details and What-If for ${sch.title}`}
+                    >
+                      <ArrowRight size={18} aria-hidden="true" />
+                    </Link>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 };

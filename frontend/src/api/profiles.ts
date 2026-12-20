@@ -8,6 +8,7 @@ import type {
   SimulationOverrides,
   StudentProfileCreateRequest,
   StudentProfileRead,
+  StudentProfileSupplementaryUpdate,
 } from "../types/api";
 
 export interface ParsedApiError {
@@ -72,6 +73,15 @@ export async function createMyProfile(
   });
 }
 
+export async function updateMySupplementaryProfile(
+  payload: StudentProfileSupplementaryUpdate
+): Promise<StudentProfileRead> {
+  return apiClient<StudentProfileRead>("/api/v1/profiles/me/supplementary", {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
 export async function createProfileChangeProposal(
   overrides: SimulationOverrides
 ): Promise<ProfileChangeProposalResponse> {
@@ -106,4 +116,10 @@ export async function cancelProfileChangeProposal(
     `/api/v1/eligibility/profile-changes/${encodeURIComponent(proposalId)}/cancel`,
     { method: "POST" }
   );
+}
+
+export async function deleteMyProfile(): Promise<{ message: string }> {
+  return apiClient<{ message: string }>("/api/v1/profiles/me", {
+    method: "DELETE",
+  });
 }

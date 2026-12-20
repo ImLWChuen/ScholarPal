@@ -1,12 +1,15 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.exceptions import RequestValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db
-from app.domain.scholarship_discovery.models import Scholarship, published_scholarship_filter
 from app.domain.scholarship_discovery.schemas import ScholarshipRead
+from app.services.scholarship_catalogue import (
+    get_published_catalogue_item,
+    list_published_catalogue,
+)
 
 router = APIRouter()
 
@@ -14,14 +17,51 @@ router = APIRouter()
 @router.get("", response_model=list[ScholarshipRead])
 async def list_published_scholarships(
     limit: int = Query(default=100, ge=1, le=200),
+    study_level: str | None = Query(
+        default=None,
+        description=(
+            "Optional study level filter (Secondary, Pre-University, Undergraduate, Postgraduate)."
+        ),
+    ),
+    include_closed: bool = Query(
+        default=False,
+        description="Include expired, closed, and historical past-cycle scholarships.",
+    ),
     db: AsyncSession = Depends(get_db),
-) -> list[Scholarship]:
-    """List published, non-demo scholarships for the public catalogue."""
+) -> list[ScholarshipRead]:
+    """List published, non-demo scholarships with their latest approved specification."""
 
-    result = await db.scalars(
-        select(Scholarship)
-        .where(*published_scholarship_filter(include_demo=False))
-        .order_by(Scholarship.title, Scholarship.id)
-        .limit(limit)
-    )
-    return list(result.all())
+    try:
+        return await list_published_catalogue(
+            db,
+            limit=limit,
+            study_level=study_level,
+            include_closed=include_closed,
+        )
+    except ValueError as exc:
+        raise RequestValidationError(
+            [
+                {
+                    "type": "value_error",
+                    "loc": ("query", "study_level"),
+                    "msg": str(exc),
+                    "input": study_level,
+                }
+            ]
+        ) from exc
+
+
+@router.get("/{scholarship_id}", response_model=ScholarshipRead)
+async def get_published_scholarship(
+    scholarship_id: str,
+    db: AsyncSession = Depends(get_db),
+) -> ScholarshipRead:
+    """Retrieve a single published, non-demo scholarship with its latest approved specification."""
+
+    item = await get_published_catalogue_item(db, scholarship_id)
+    if item is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Scholarship not found",
+        )
+    return item

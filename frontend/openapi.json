@@ -181,6 +181,52 @@
         ]
       }
     },
+    "/api/v1/auth/change-password": {
+      "post": {
+        "tags": [
+          "Authentication"
+        ],
+        "summary": "Change password for the currently authenticated user",
+        "operationId": "change_password_api_v1_auth_change_password_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangePasswordRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/auth/test-student": {
       "get": {
         "tags": [
@@ -1304,7 +1350,7 @@
           "Scholarships"
         ],
         "summary": "List Published Scholarships",
-        "description": "List published, non-demo scholarships for the public catalogue.",
+        "description": "List published, non-demo scholarships with their latest approved specification.",
         "operationId": "list_published_scholarships_api_v1_scholarships_get",
         "parameters": [
           {
@@ -1318,6 +1364,24 @@
               "default": 100,
               "title": "Limit"
             }
+          },
+          {
+            "name": "study_level",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional study level filter (Secondary, Pre-University, Undergraduate, Postgraduate).",
+              "title": "Study Level"
+            },
+            "description": "Optional study level filter (Secondary, Pre-University, Undergraduate, Postgraduate)."
           }
         ],
         "responses": {
@@ -1331,6 +1395,49 @@
                     "$ref": "#/components/schemas/ScholarshipRead"
                   },
                   "title": "Response List Published Scholarships Api V1 Scholarships Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/scholarships/{scholarship_id}": {
+      "get": {
+        "tags": [
+          "Scholarships"
+        ],
+        "summary": "Get Published Scholarship",
+        "description": "Retrieve a single published, non-demo scholarship with its latest approved specification.",
+        "operationId": "get_published_scholarship_api_v1_scholarships__scholarship_id__get",
+        "parameters": [
+          {
+            "name": "scholarship_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Scholarship Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScholarshipRead"
                 }
               }
             }
@@ -1467,6 +1574,57 @@
             "OAuth2PasswordBearer": []
           }
         ]
+      }
+    },
+    "/api/v1/eligibility/published": {
+      "get": {
+        "tags": [
+          "Eligibility"
+        ],
+        "summary": "Evaluate Published Eligibility",
+        "description": "Evaluate published non-demo scholarships for the authenticated student.",
+        "operationId": "evaluate_published_eligibility_api_v1_eligibility_published_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EligibilityEvaluationBatch"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/chat/status": {
@@ -2487,6 +2645,22 @@
         ],
         "parameters": [
           {
+            "name": "application_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Application Id"
+            }
+          },
+          {
             "name": "skip",
             "in": "query",
             "required": false,
@@ -2542,7 +2716,7 @@
           "Tasks"
         ],
         "summary": "Create Task",
-        "description": "Create a new task for an application owned by the current student.\nReturns 404 if application does not exist or belongs to another student.",
+        "description": "Create a new task for an application owned by the current student.\nReturns 404 if application does not exist or belongs to another student.\nReturns 409 if a task with the same task_key already exists on this application.",
         "operationId": "create_task_api_v1_tasks_post",
         "security": [
           {
@@ -3176,7 +3350,7 @@
           "Offers"
         ],
         "summary": "Create Offer",
-        "description": "Create a new award offer for an application owned by the current student.\nReturns 404 if application does not exist or belongs to another student.",
+        "description": "Create a new award offer for an application owned by the current student.\nReturns 404 if application does not exist or belongs to another student.\nReturns 409 if an award offer already exists for the application.",
         "operationId": "create_offer_api_v1_offers_post",
         "security": [
           {
@@ -3421,6 +3595,350 @@
             }
           }
         }
+      }
+    },
+    "/api/v1/comparisons/current": {
+      "get": {
+        "tags": [
+          "Comparisons"
+        ],
+        "summary": "Get Current",
+        "operationId": "get_current_api_v1_comparisons_current_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "estimated_annual_cost",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "number",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Estimated Annual Cost"
+            }
+          },
+          {
+            "name": "cost_currency",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 3,
+              "maxLength": 3,
+              "default": "MYR",
+              "title": "Cost Currency"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComparisonBoardResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Comparisons"
+        ],
+        "summary": "Replace Current",
+        "operationId": "replace_current_api_v1_comparisons_current_put",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ComparisonBoardReplaceRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComparisonBoardResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Referenced comparison item not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComparisonErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/comparisons/current/items": {
+      "post": {
+        "tags": [
+          "Comparisons"
+        ],
+        "summary": "Add Item",
+        "operationId": "add_item_api_v1_comparisons_current_items_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ComparisonAddItemRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComparisonBoardResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Referenced comparison item not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComparisonErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Comparison board is full or item already exists on the board",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComparisonConflictResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/comparisons/current/items/{item_type}/{item_id}": {
+      "delete": {
+        "tags": [
+          "Comparisons"
+        ],
+        "summary": "Remove Item",
+        "operationId": "remove_item_api_v1_comparisons_current_items__item_type___item_id__delete",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "item_type",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "scholarship",
+                "award_offer"
+              ],
+              "type": "string",
+              "title": "Item Type"
+            }
+          },
+          {
+            "name": "item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "title": "Item Id"
+            }
+          },
+          {
+            "name": "estimated_annual_cost",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "number",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Estimated Annual Cost"
+            }
+          },
+          {
+            "name": "cost_currency",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 3,
+              "maxLength": 3,
+              "default": "MYR",
+              "title": "Cost Currency"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComparisonBoardResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Referenced comparison item not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComparisonErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/comparisons/matrix": {
+      "post": {
+        "tags": [
+          "Comparisons"
+        ],
+        "summary": "Build Matrix",
+        "operationId": "build_matrix_api_v1_comparisons_matrix_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ComparisonMatrixRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComparisonMatrixResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Referenced comparison item not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComparisonErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
       }
     },
     "/api/v1/notifications": {
@@ -3909,6 +4427,305 @@
         }
       }
     },
+    "/api/v1/reports": {
+      "get": {
+        "tags": [
+          "Support Reports"
+        ],
+        "summary": "List My Reports",
+        "description": "List support reports submitted by the authenticated user (Rule 8 ownership).",
+        "operationId": "list_my_reports_api_v1_reports_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "skip",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Skip"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SupportReportRead"
+                  },
+                  "title": "Response List My Reports Api V1 Reports Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Support Reports"
+        ],
+        "summary": "Create Support Report",
+        "description": "Create a persistent support report or scholarship data correction ticket.",
+        "operationId": "create_support_report_api_v1_reports_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SupportReportCreateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SupportReportRead"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/reports/{report_id}": {
+      "delete": {
+        "tags": [
+          "Support Reports"
+        ],
+        "summary": "Delete My Report",
+        "description": "Delete a support report owned by the authenticated user (404 anti-enumeration).",
+        "operationId": "delete_my_report_api_v1_reports__report_id__delete",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "report_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Report Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Delete My Report Api V1 Reports  Report Id  Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/reports/admin": {
+      "get": {
+        "tags": [
+          "Support Reports"
+        ],
+        "summary": "List Admin Reports",
+        "description": "List all user support reports for administrator triage.",
+        "operationId": "list_admin_reports_api_v1_reports_admin_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "name": "skip",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Skip"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SupportReportRead"
+                  },
+                  "title": "Response List Admin Reports Api V1 Reports Admin Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/reports/admin/{report_id}": {
+      "patch": {
+        "tags": [
+          "Support Reports"
+        ],
+        "summary": "Update Admin Report",
+        "description": "Update status or resolution notes on a student support report with audit logging.",
+        "operationId": "update_admin_report_api_v1_reports_admin__report_id__patch",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "report_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Report Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SupportReportAdminUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SupportReportRead"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/ingestion/retrievals": {
       "post": {
         "tags": [
@@ -4063,6 +4880,37 @@
             }
           }
         }
+      }
+    },
+    "/api/v1/ingestion/sources": {
+      "get": {
+        "tags": [
+          "Ingestion"
+        ],
+        "summary": "List Retrieval Sources",
+        "description": "List scholarship sources with aggregated retrieval counts (administrator only).",
+        "operationId": "list_retrieval_sources_api_v1_ingestion_sources_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RetrievalSourceSummary"
+                  },
+                  "type": "array",
+                  "title": "Response List Retrieval Sources Api V1 Ingestion Sources Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
       }
     },
     "/api/v1/admin/reviews": {
@@ -4223,6 +5071,108 @@
             }
           }
         }
+      },
+      "patch": {
+        "tags": [
+          "Admin Reviews"
+        ],
+        "summary": "Correct Draft",
+        "operationId": "correct_draft_api_v1_admin_reviews__version_id__patch",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "version_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Version Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminReviewDraftUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminReviewDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/reviews/{version_id}/reverify": {
+      "post": {
+        "tags": [
+          "Admin Reviews"
+        ],
+        "summary": "Reverify Evidence",
+        "operationId": "reverify_evidence_api_v1_admin_reviews__version_id__reverify_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "version_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Version Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminReviewDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/admin/reviews/{version_id}/decision": {
@@ -4266,6 +5216,70 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AdminReviewDecisionResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/reviews/clarifications/{clarification_id}/dismiss": {
+      "post": {
+        "tags": [
+          "Admin Reviews"
+        ],
+        "summary": "Dismiss Versionless Clarification",
+        "description": "Dismiss a versionless clarification record (e.g., missing application cycle).",
+        "operationId": "dismiss_versionless_clarification_api_v1_admin_reviews_clarifications__clarification_id__dismiss_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "clarification_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Clarification Id"
+            }
+          },
+          {
+            "name": "notes",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Notes"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Dismiss Versionless Clarification Api V1 Admin Reviews Clarifications  Clarification Id  Dismiss Post"
                 }
               }
             }
@@ -4837,6 +5851,13 @@
             "type": "array",
             "title": "Clarification Notes"
           },
+          "requirement_verifications": {
+            "items": {
+              "$ref": "#/components/schemas/RequirementVerificationInsight"
+            },
+            "type": "array",
+            "title": "Requirement Verifications"
+          },
           "audit_history": {
             "items": {
               "$ref": "#/components/schemas/AdminReviewAuditEntry"
@@ -4858,6 +5879,128 @@
         ],
         "title": "AdminReviewDetail",
         "description": "Detailed version, source snapshot, child criteria, and evidence payload."
+      },
+      "AdminReviewDraftUpdateRequest": {
+        "properties": {
+          "title": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 255,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 10000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "application_cycle": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Application Cycle"
+          },
+          "deadline": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deadline"
+          },
+          "clear_deadline": {
+            "type": "boolean",
+            "title": "Clear Deadline",
+            "default": false
+          },
+          "coverage_details": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExtractedCoverageDetails"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "requirements": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/DraftRequirementPatch"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requirements"
+          },
+          "required_documents": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/DraftRequiredDocumentPatch"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Required Documents"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes"
+          },
+          "expected_status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VersionStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "AdminReviewDraftUpdateRequest"
       },
       "AdminReviewQueueItem": {
         "properties": {
@@ -5625,8 +6768,22 @@
           },
           "currency": {
             "type": "string",
+            "maxLength": 3,
+            "minLength": 3,
             "title": "Currency",
             "default": "MYR"
+          },
+          "coverage_terms": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coverage Terms"
           },
           "bond_duration_years": {
             "anyOf": [
@@ -5697,6 +6854,18 @@
             "type": "string",
             "title": "Currency",
             "default": "MYR"
+          },
+          "coverage_terms": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coverage Terms"
           },
           "bond_duration_years": {
             "anyOf": [
@@ -5780,13 +6949,27 @@
           "currency": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 3,
+                "minLength": 3
               },
               {
                 "type": "null"
               }
             ],
             "title": "Currency"
+          },
+          "coverage_terms": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coverage Terms"
           },
           "bond_duration_years": {
             "anyOf": [
@@ -5826,6 +7009,71 @@
         },
         "type": "object",
         "title": "AwardOfferUpdate"
+      },
+      "CgpaOrSpmValue": {
+        "properties": {
+          "cgpa": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cgpa"
+          },
+          "spm_a_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spm A Count"
+          }
+        },
+        "type": "object",
+        "title": "CgpaOrSpmValue"
+      },
+      "ChangePasswordRequest": {
+        "properties": {
+          "current_password": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Current Password",
+            "description": "Current account password"
+          },
+          "new_password": {
+            "type": "string",
+            "minLength": 6,
+            "title": "New Password",
+            "description": "New account password"
+          }
+        },
+        "type": "object",
+        "required": [
+          "current_password",
+          "new_password"
+        ],
+        "title": "ChangePasswordRequest"
       },
       "ChatCheckAction": {
         "properties": {
@@ -6181,6 +7429,713 @@
         ],
         "title": "ClarificationBlock"
       },
+      "ComparisonAddItemRequest": {
+        "anyOf": [
+          {
+            "properties": {
+              "replace_item_type": {
+                "type": "null"
+              },
+              "replace_item_id": {
+                "type": "null"
+              }
+            }
+          },
+          {
+            "properties": {
+              "replace_item_type": {
+                "not": {
+                  "type": "null"
+                }
+              },
+              "replace_item_id": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "replace_item_type",
+              "replace_item_id"
+            ]
+          }
+        ],
+        "properties": {
+          "estimated_annual_cost": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Annual Cost"
+          },
+          "cost_currency": {
+            "type": "string",
+            "maxLength": 3,
+            "minLength": 3,
+            "title": "Cost Currency",
+            "default": "MYR"
+          },
+          "item_type": {
+            "type": "string",
+            "enum": [
+              "scholarship",
+              "award_offer"
+            ],
+            "title": "Item Type"
+          },
+          "item_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Item Id"
+          },
+          "replace_item_type": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "scholarship",
+                  "award_offer"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replace Item Type"
+          },
+          "replace_item_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replace Item Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "item_type",
+          "item_id"
+        ],
+        "title": "ComparisonAddItemRequest"
+      },
+      "ComparisonBoardReplaceRequest": {
+        "properties": {
+          "estimated_annual_cost": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Annual Cost"
+          },
+          "cost_currency": {
+            "type": "string",
+            "maxLength": 3,
+            "minLength": 3,
+            "title": "Cost Currency",
+            "default": "MYR"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ComparisonItemRef"
+            },
+            "type": "array",
+            "maxItems": 3,
+            "title": "Items"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ComparisonBoardReplaceRequest"
+      },
+      "ComparisonBoardResponse": {
+        "properties": {
+          "board_id": {
+            "type": "string",
+            "title": "Board Id"
+          },
+          "max_items": {
+            "type": "integer",
+            "title": "Max Items",
+            "default": 3
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ComparisonItemRef"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "pruned_items": {
+            "items": {
+              "$ref": "#/components/schemas/ComparisonItemRef"
+            },
+            "type": "array",
+            "title": "Pruned Items"
+          },
+          "matrix": {
+            "$ref": "#/components/schemas/ComparisonMatrixResponse"
+          }
+        },
+        "type": "object",
+        "required": [
+          "board_id",
+          "matrix"
+        ],
+        "title": "ComparisonBoardResponse"
+      },
+      "ComparisonConflictDetail": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "max_items": {
+            "type": "integer",
+            "title": "Max Items"
+          },
+          "current_items": {
+            "items": {
+              "$ref": "#/components/schemas/ComparisonSlotSummary"
+            },
+            "type": "array",
+            "title": "Current Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "message",
+          "max_items"
+        ],
+        "title": "ComparisonConflictDetail"
+      },
+      "ComparisonConflictResponse": {
+        "properties": {
+          "detail": {
+            "$ref": "#/components/schemas/ComparisonConflictDetail"
+          }
+        },
+        "type": "object",
+        "required": [
+          "detail"
+        ],
+        "title": "ComparisonConflictResponse"
+      },
+      "ComparisonEligibilitySummary": {
+        "properties": {
+          "overall_status": {
+            "$ref": "#/components/schemas/OverallEligibility"
+          },
+          "satisfied_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Satisfied Count"
+          },
+          "unmet_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Unmet Count"
+          },
+          "unresolved_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Unresolved Count"
+          },
+          "total_requirements": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Total Requirements"
+          }
+        },
+        "type": "object",
+        "required": [
+          "overall_status",
+          "satisfied_count",
+          "unmet_count",
+          "unresolved_count",
+          "total_requirements"
+        ],
+        "title": "ComparisonEligibilitySummary"
+      },
+      "ComparisonErrorResponse": {
+        "properties": {
+          "detail": {
+            "type": "string",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "required": [
+          "detail"
+        ],
+        "title": "ComparisonErrorResponse"
+      },
+      "ComparisonItemRef": {
+        "properties": {
+          "item_type": {
+            "type": "string",
+            "enum": [
+              "scholarship",
+              "award_offer"
+            ],
+            "title": "Item Type"
+          },
+          "item_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Item Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "item_type",
+          "item_id"
+        ],
+        "title": "ComparisonItemRef"
+      },
+      "ComparisonMatrixOption": {
+        "properties": {
+          "item_type": {
+            "type": "string",
+            "enum": [
+              "scholarship",
+              "award_offer"
+            ],
+            "title": "Item Type"
+          },
+          "item_id": {
+            "type": "string",
+            "title": "Item Id"
+          },
+          "scholarship_id": {
+            "type": "string",
+            "title": "Scholarship Id"
+          },
+          "application_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Application Id"
+          },
+          "offer_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Offer Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "provider": {
+            "type": "string",
+            "title": "Provider"
+          },
+          "application_cycle": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Application Cycle"
+          },
+          "deadline": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deadline"
+          },
+          "official_portal_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Official Portal Url"
+          },
+          "freshness": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FreshnessStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "offer_decision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Offer Decision"
+          },
+          "currency": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currency"
+          },
+          "tuition_coverage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tuition Coverage"
+          },
+          "monthly_allowance": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Monthly Allowance"
+          },
+          "estimated_annual_support": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Annual Support"
+          },
+          "support_basis": {
+            "type": "string",
+            "enum": [
+              "allowance_only",
+              "offer_amount",
+              "not_disclosed"
+            ],
+            "title": "Support Basis",
+            "default": "not_disclosed"
+          },
+          "estimated_annual_cost": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Annual Cost"
+          },
+          "cost_currency": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Currency"
+          },
+          "estimated_funding_gap": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Funding Gap"
+          },
+          "funding_gap_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Funding Gap Note"
+          },
+          "bond_duration_years": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bond Duration Years"
+          },
+          "bond_notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bond Notes"
+          },
+          "funding_duration": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Funding Duration"
+          },
+          "renewal_terms": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Renewal Terms"
+          },
+          "other_benefits": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Other Benefits"
+          },
+          "coverage_summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coverage Summary"
+          },
+          "eligibility": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ComparisonEligibilitySummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "readiness": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DocumentReadinessRead"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "item_type",
+          "item_id",
+          "scholarship_id",
+          "title",
+          "provider"
+        ],
+        "title": "ComparisonMatrixOption"
+      },
+      "ComparisonMatrixRequest": {
+        "properties": {
+          "estimated_annual_cost": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Annual Cost"
+          },
+          "cost_currency": {
+            "type": "string",
+            "maxLength": 3,
+            "minLength": 3,
+            "title": "Cost Currency",
+            "default": "MYR"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ComparisonItemRef"
+            },
+            "type": "array",
+            "maxItems": 3,
+            "minItems": 1,
+            "title": "Items"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "ComparisonMatrixRequest"
+      },
+      "ComparisonMatrixResponse": {
+        "properties": {
+          "max_items": {
+            "type": "integer",
+            "title": "Max Items",
+            "default": 3
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          },
+          "estimated_annual_cost": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Annual Cost"
+          },
+          "cost_currency": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Currency"
+          },
+          "has_student_profile": {
+            "type": "boolean",
+            "title": "Has Student Profile"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/ComparisonMatrixOption"
+            },
+            "type": "array",
+            "title": "Options"
+          }
+        },
+        "type": "object",
+        "required": [
+          "count",
+          "has_student_profile"
+        ],
+        "title": "ComparisonMatrixResponse"
+      },
+      "ComparisonSlotSummary": {
+        "properties": {
+          "item_type": {
+            "type": "string",
+            "enum": [
+              "scholarship",
+              "award_offer"
+            ],
+            "title": "Item Type"
+          },
+          "item_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Item Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "provider": {
+            "type": "string",
+            "title": "Provider"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "item_type",
+          "item_id",
+          "title",
+          "provider"
+        ],
+        "title": "ComparisonSlotSummary"
+      },
       "DocumentChecklistItemCreateRequest": {
         "properties": {
           "id": {
@@ -6492,6 +8447,138 @@
         ],
         "title": "DocumentReadinessRead",
         "description": "Document readiness calculation result for an application."
+      },
+      "DraftRequiredDocumentPatch": {
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "is_mandatory": {
+            "type": "boolean",
+            "title": "Is Mandatory",
+            "default": true
+          },
+          "format_instructions": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Format Instructions"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "DraftRequiredDocumentPatch"
+      },
+      "DraftRequirementPatch": {
+        "properties": {
+          "type": {
+            "$ref": "#/components/schemas/RequirementType"
+          },
+          "operator": {
+            "$ref": "#/components/schemas/RequirementOperator"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "$ref": "#/components/schemas/CgpaOrSpmValue"
+              }
+            ],
+            "title": "Value"
+          },
+          "is_mandatory": {
+            "type": "boolean",
+            "title": "Is Mandatory",
+            "default": true
+          },
+          "is_subjective": {
+            "type": "boolean",
+            "title": "Is Subjective",
+            "default": false
+          },
+          "source_excerpt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Excerpt"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "type",
+          "operator",
+          "value"
+        ],
+        "title": "DraftRequirementPatch"
       },
       "EligibilityCardBlock": {
         "properties": {
@@ -7124,6 +9211,186 @@
           "unclear"
         ]
       },
+      "ExcerptLocationRead": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "match_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Match Type"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
+          },
+          "end": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End"
+          },
+          "matched_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Matched Text"
+          },
+          "context": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Context"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "title": "ExcerptLocationRead"
+      },
+      "ExtractedCoverageDetails": {
+        "properties": {
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          },
+          "tuition": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tuition"
+          },
+          "monthly_allowance": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Monthly Allowance"
+          },
+          "monthly_stipend": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Monthly Stipend"
+          },
+          "currency": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currency"
+          },
+          "other_benefits": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Other Benefits"
+          },
+          "bond_years": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bond Years"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes"
+          }
+        },
+        "type": "object",
+        "title": "ExtractedCoverageDetails",
+        "description": "Structured funding and tenure coverage extracted from source text."
+      },
       "ForgotPasswordRequest": {
         "properties": {
           "email": {
@@ -7698,6 +9965,46 @@
         },
         "type": "object",
         "title": "NotificationUpdate"
+      },
+      "NumericPrecheckRead": {
+        "properties": {
+          "verdict": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvidenceLabel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "confidence": {
+            "type": "number",
+            "title": "Confidence"
+          },
+          "reason_code": {
+            "type": "string",
+            "title": "Reason Code"
+          },
+          "qualifiers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Qualifiers"
+          },
+          "explanation": {
+            "type": "string",
+            "title": "Explanation"
+          }
+        },
+        "type": "object",
+        "required": [
+          "confidence",
+          "reason_code",
+          "explanation"
+        ],
+        "title": "NumericPrecheckRead"
       },
       "OAuthCompleteRegistrationRequest": {
         "properties": {
@@ -8430,6 +10737,20 @@
         ],
         "title": "RequirementImpactChange"
       },
+      "RequirementOperator": {
+        "type": "string",
+        "title": "RequirementOperator",
+        "description": "Allowed deterministic requirement comparison operators.",
+        "enum": [
+          "eq",
+          "gte",
+          "lte",
+          "lt",
+          "gt",
+          "in",
+          "contains"
+        ]
+      },
       "RequirementOutcome": {
         "type": "string",
         "title": "RequirementOutcome",
@@ -8501,6 +10822,127 @@
           "created_at"
         ],
         "title": "RequirementRead"
+      },
+      "RequirementType": {
+        "type": "string",
+        "title": "RequirementType",
+        "description": "Supported requirement dimensions aligned with deterministic eligibility rules.",
+        "enum": [
+          "academic_cgpa",
+          "academic_spm",
+          "academic_cgpa_or_spm",
+          "household_income",
+          "household_income_max",
+          "nationality",
+          "study_level",
+          "state_of_origin",
+          "field_of_study",
+          "stem_field",
+          "age_max",
+          "work_experience_years",
+          "leadership_assessment",
+          "subjective_requirement"
+        ]
+      },
+      "RequirementVerificationInsight": {
+        "properties": {
+          "requirement_id": {
+            "type": "string",
+            "title": "Requirement Id"
+          },
+          "jev_label": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvidenceLabel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "confidence": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence"
+          },
+          "probabilities": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "number"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Probabilities"
+          },
+          "evidence_excerpt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Excerpt"
+          },
+          "admin_verdict": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvidenceLabel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "admin_notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Admin Notes"
+          },
+          "excerpt_location": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExcerptLocationRead"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "numeric_precheck": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NumericPrecheckRead"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "requirement_id"
+        ],
+        "title": "RequirementVerificationInsight"
       },
       "ResetPasswordRequest": {
         "properties": {
@@ -8639,6 +11081,20 @@
               }
             ],
             "title": "Application Cycle"
+          },
+          "attachment_urls": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Attachment Urls"
+          },
+          "attachment_warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Attachment Warnings"
           }
         },
         "type": "object",
@@ -8725,6 +11181,62 @@
           "retrieved_at"
         ],
         "title": "RetrievalRead"
+      },
+      "RetrievalSourceSummary": {
+        "properties": {
+          "source_id": {
+            "type": "string",
+            "title": "Source Id"
+          },
+          "source_name": {
+            "type": "string",
+            "title": "Source Name"
+          },
+          "base_url": {
+            "type": "string",
+            "title": "Base Url"
+          },
+          "is_active": {
+            "type": "boolean",
+            "title": "Is Active"
+          },
+          "total_retrievals": {
+            "type": "integer",
+            "title": "Total Retrievals",
+            "default": 0
+          },
+          "success_count": {
+            "type": "integer",
+            "title": "Success Count",
+            "default": 0
+          },
+          "failed_count": {
+            "type": "integer",
+            "title": "Failed Count",
+            "default": 0
+          },
+          "latest_retrieved_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest Retrieved At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source_id",
+          "source_name",
+          "base_url",
+          "is_active"
+        ],
+        "title": "RetrievalSourceSummary",
+        "description": "Per-source aggregated retrieval counts for administrator history grouping."
       },
       "RetrievalStatus": {
         "type": "string",
@@ -8819,6 +11331,89 @@
             "type": "string",
             "format": "date-time",
             "title": "Updated At"
+          },
+          "approved_version_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approved Version Id"
+          },
+          "application_cycle": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Application Cycle"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "coverage_details": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coverage Details"
+          },
+          "study_levels": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Study Levels"
+          },
+          "fields_of_study": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Fields Of Study"
+          },
+          "last_checked_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Checked At"
+          },
+          "last_reviewed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Reviewed At"
           }
         },
         "type": "object",
@@ -9275,6 +11870,205 @@
         ],
         "title": "StudentProfileRead"
       },
+      "SupportReportAdminUpdate": {
+        "properties": {
+          "status": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 32
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          },
+          "admin_notes": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Admin Notes"
+          }
+        },
+        "type": "object",
+        "title": "SupportReportAdminUpdate"
+      },
+      "SupportReportCreateRequest": {
+        "properties": {
+          "category": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 2,
+            "title": "Category"
+          },
+          "subject": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 3,
+            "title": "Subject"
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 4000,
+            "minLength": 5,
+            "title": "Description"
+          },
+          "scholarship_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scholarship Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "category",
+          "subject",
+          "description"
+        ],
+        "title": "SupportReportCreateRequest"
+      },
+      "SupportReportRead": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "user_id": {
+            "type": "string",
+            "title": "User Id"
+          },
+          "scholarship_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scholarship Id"
+          },
+          "scholarship_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scholarship Title"
+          },
+          "category": {
+            "type": "string",
+            "title": "Category"
+          },
+          "subject": {
+            "type": "string",
+            "title": "Subject"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "admin_notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Admin Notes"
+          },
+          "resolved_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved By"
+          },
+          "resolved_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved At"
+          },
+          "reporter_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reporter Name"
+          },
+          "reporter_email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reporter Email"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "user_id",
+          "category",
+          "subject",
+          "description",
+          "status",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "SupportReportRead"
+      },
       "TextBlock": {
         "properties": {
           "type": {
@@ -9551,41 +12345,6 @@
           "pending_review",
           "approved",
           "rejected"
-        ]
-      },
-      "RequirementOperator": {
-        "type": "string",
-        "title": "RequirementOperator",
-        "description": "Allowed deterministic requirement comparison operators.",
-        "enum": [
-          "eq",
-          "gte",
-          "lte",
-          "lt",
-          "gt",
-          "in",
-          "contains"
-        ]
-      },
-      "RequirementType": {
-        "type": "string",
-        "title": "RequirementType",
-        "description": "Supported requirement dimensions aligned with deterministic eligibility rules.",
-        "enum": [
-          "academic_cgpa",
-          "academic_spm",
-          "academic_cgpa_or_spm",
-          "household_income",
-          "household_income_max",
-          "nationality",
-          "study_level",
-          "state_of_origin",
-          "field_of_study",
-          "stem_field",
-          "age_max",
-          "work_experience_years",
-          "leadership_assessment",
-          "subjective_requirement"
         ]
       },
       "UserBase": {
@@ -12620,101 +15379,6 @@
         "title": "ExtractionReviewRead",
         "type": "object"
       },
-      "ExtractedCoverageDetails": {
-        "additionalProperties": true,
-        "description": "Structured funding and tenure coverage extracted from source text.",
-        "properties": {
-          "summary": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Summary"
-          },
-          "tuition": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Tuition"
-          },
-          "monthly_allowance": {
-            "anyOf": [
-              {
-                "minimum": 0,
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Monthly Allowance"
-          },
-          "monthly_stipend": {
-            "anyOf": [
-              {
-                "minimum": 0,
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Monthly Stipend"
-          },
-          "currency": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": "MYR",
-            "title": "Currency"
-          },
-          "bond_years": {
-            "anyOf": [
-              {
-                "minimum": 0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Bond Years"
-          },
-          "notes": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Notes"
-          }
-        },
-        "title": "ExtractedCoverageDetails",
-        "type": "object"
-      },
       "ExtractedRequirement": {
         "description": "Deterministic or subjective eligibility condition extracted for review.",
         "properties": {
@@ -12725,6 +15389,29 @@
             "$ref": "#/components/schemas/RequirementOperator"
           },
           "value": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "$ref": "#/components/schemas/CgpaOrSpmValue"
+              }
+            ],
             "title": "Value"
           },
           "is_mandatory": {
@@ -13393,6 +16080,19 @@
             "default": "MYR",
             "title": "Currency",
             "type": "string"
+          },
+          "coverage_terms": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Coverage Terms"
           },
           "bond_duration_years": {
             "anyOf": [

@@ -1,0 +1,376 @@
+import { StudyLevel } from "../types";
+import type { ScholarshipRead } from "../types/api";
+import { formatMytDate } from "./mytDate";
+
+export const CANONICAL_STUDY_LEVELS: readonly StudyLevel[] = [
+  StudyLevel.SECONDARY,
+  StudyLevel.PRE_UNIVERSITY,
+  StudyLevel.UNDERGRADUATE,
+  StudyLevel.POSTGRADUATE,
+];
+
+const STUDY_LEVEL_ALIAS_MAP: Record<string, StudyLevel> = {
+  secondary: StudyLevel.SECONDARY,
+  spm: StudyLevel.SECONDARY,
+  "o-level": StudyLevel.SECONDARY,
+  "o-levels": StudyLevel.SECONDARY,
+  "pre-university": StudyLevel.PRE_UNIVERSITY,
+  "pre-u": StudyLevel.PRE_UNIVERSITY,
+  foundation: StudyLevel.PRE_UNIVERSITY,
+  "a-level": StudyLevel.PRE_UNIVERSITY,
+  "a-levels": StudyLevel.PRE_UNIVERSITY,
+  stpm: StudyLevel.PRE_UNIVERSITY,
+  matriculation: StudyLevel.PRE_UNIVERSITY,
+  matrikulasi: StudyLevel.PRE_UNIVERSITY,
+  asasi: StudyLevel.PRE_UNIVERSITY,
+  diploma: StudyLevel.PRE_UNIVERSITY,
+  undergraduate: StudyLevel.UNDERGRADUATE,
+  undergrad: StudyLevel.UNDERGRADUATE,
+  degree: StudyLevel.UNDERGRADUATE,
+  bachelor: StudyLevel.UNDERGRADUATE,
+  bachelors: StudyLevel.UNDERGRADUATE,
+  "bachelor's": StudyLevel.UNDERGRADUATE,
+  postgraduate: StudyLevel.POSTGRADUATE,
+  postgrad: StudyLevel.POSTGRADUATE,
+  master: StudyLevel.POSTGRADUATE,
+  masters: StudyLevel.POSTGRADUATE,
+  "master's": StudyLevel.POSTGRADUATE,
+  phd: StudyLevel.POSTGRADUATE,
+  doctorate: StudyLevel.POSTGRADUATE,
+};
+
+export type CoverageTier = "full" | "partial" | "convertible_loan" | "bursary";
+
+const COVERAGE_TIER_LABELS: Record<CoverageTier, string> = {
+  full: "Full Coverage",
+  partial: "Partial Coverage",
+  convertible_loan: "Convertible Loan (PBU)",
+  bursary: "Bursary (Dermasiswa)",
+};
+
+export function getCoverageTierLabel(tier: CoverageTier): string {
+  return COVERAGE_TIER_LABELS[tier];
+}
+
+export function getCoverageTierBadgeVariant(
+  tier: CoverageTier
+): "success" | "warning" | "info" {
+  if (tier === "full") return "success";
+  if (tier === "partial") return "warning";
+  return "info";
+}
+
+export interface ParsedScholarshipCoverage {
+  coverageTier: CoverageTier | null;
+  coverageTierLabel: string | null;
+  sourceExcerpt: string | null;
+  tuitionLabel: string | null;
+  tuitionIsFull: boolean | null;
+  monthlyAllowanceAmount: number | null;
+  monthlyAllowanceLabel: string | null;
+  currency: string;
+  coverageSummary: string | null;
+  otherBenefits: string[];
+  bondYears: number | null;
+  bondLabel: string;
+  notes: string | null;
+}
+
+const BOOLEAN_BENEFIT_LABELS: Record<string, string> = {
+  living_allowance: "Living allowance",
+  airfare: "Airfare",
+  book_allowance: "Book allowance",
+  laptop_allowance: "Laptop allowance",
+  accommodation: "Accommodation",
+  insurance: "Medical / travel insurance",
+};
+
+const NEGATIVE_OR_PARTIAL_TUITION_RE =
+  /(?:\b(?:not(?![ \t]+only\b)|no|non|never|cannot|partial|partially|excl\w*|without|unfunded|none|except)\b|(?:can|doesn|don|won|isn|aren)'t\b)/i;
+const POSITIVE_FULL_TUITION_RE = /(?:\bfull(?:y)?\b|(?<!\d)100%)/i;
+const PARTIAL_TUITION_LABEL_RE = /(?:\b(?:partial|partially|not\s+fully)\b|\bnot\s+100%(?!\w))/i;
+const PARTIAL_TIER_RE =
+  /\b(?:partial\s+(?:scholarship|funding|sponsorship|tuition|coverage)|partially\s+(?:funded|covered)|not\s+fully\s+(?:covered|funded)|not\s+full\s+tuition|not\s+100%\s+covered|separa\s+biasiswa)\b/i;
+const CONVERTIBLE_LOAN_TIER_RE =
+  /\b(?:pinjaman\s+boleh\s+ubah|convertible\s+(?:education\s+)?loan|pbu)\b/i;
+const BURSARY_TIER_RE = /\bdermasiswa\b/i;
+const FULL_TIER_RE =
+  /\b(?:full\s+(?:scholarship|sponsorship|tuition|funding|coverage)|fully\s+(?:funded|covered)|(?<!\d)100%\s+(?:tuition|fully\s+covered)|biasiswa\s+penuh)\b/gi;
+const NEGATED_FULL_PREFIX_RE =
+  /(?:\b(?:not(?![ \t]+only\b)|no|never|without|cannot|excludes?|excluding|except)\b|(?:can|doesn|don|won|isn|aren)'t\b)(?:[ \t]+\w+){0,3}[ \t]*$/i;
+
+function hasAffirmativeFullTier(text: string): boolean {
+  let hasAffirmative = false;
+  for (const match of text.matchAll(FULL_TIER_RE)) {
+    const start = match.index ?? 0;
+    const prefix = text.slice(Math.max(0, start - 40), start);
+    if (NEGATED_FULL_PREFIX_RE.test(prefix)) {
+      return false;
+    }
+    hasAffirmative = true;
+  }
+  return hasAffirmative;
+}
+
+function normalizeCoverageTier(value: unknown): CoverageTier | null {
+  if (typeof value !== "string") return null;
+  const normalized = value.trim().toLowerCase();
+  return Object.prototype.hasOwnProperty.call(COVERAGE_TIER_LABELS, normalized)
+    ? (normalized as CoverageTier)
+    : null;
+}
+
+function deriveCoverageTier(
+  rawType: unknown,
+  tuitionLabel: string | null,
+  tuitionIsFull: boolean | null,
+  summaryText: string | null,
+  sourceExcerpt: string | null
+): CoverageTier | null {
+  const explicit = normalizeCoverageTier(rawType);
+  if (explicit) return explicit;
+
+  const combinedText = [tuitionLabel, summaryText, sourceExcerpt]
+    .filter((t): t is string => Boolean(t))
+    .join(" ");
+
+  if (combinedText) {
+    if (
+      PARTIAL_TIER_RE.test(combinedText) ||
+      (tuitionIsFull === false &&
+        tuitionLabel !== null &&
+        PARTIAL_TUITION_LABEL_RE.test(tuitionLabel))
+    ) {
+      return "partial";
+    }
+    if (CONVERTIBLE_LOAN_TIER_RE.test(combinedText)) return "convertible_loan";
+    if (BURSARY_TIER_RE.test(combinedText)) return "bursary";
+    if (tuitionIsFull === true || hasAffirmativeFullTier(combinedText)) return "full";
+  }
+
+  return tuitionIsFull === true ? "full" : null;
+}
+
+function cleanText(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function toFiniteNonNegativeNumber(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+    return value;
+  }
+  if (typeof value === "string" && value.trim().length > 0) {
+    const parsed = Number(value.trim());
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      return parsed;
+    }
+  }
+  return null;
+}
+
+/**
+ * Normalize backend `coverage_details` JSON (from both LLM extraction and seeded records).
+ * Strictly preserves Rule 5: unknown values remain `null` / "Not specified" and are never coerced to 0.
+ */
+export function parseScholarshipCoverage(
+  coverageDetails?: Record<string, unknown> | null
+): ParsedScholarshipCoverage {
+  const raw = coverageDetails && typeof coverageDetails === "object" ? coverageDetails : {};
+
+  const currency = cleanText(raw.currency) ?? "RM";
+
+  // Tuition fee coverage
+  let tuitionLabel: string | null = null;
+  let tuitionIsFull: boolean | null = null;
+  if (typeof raw.tuition === "boolean") {
+    tuitionIsFull = raw.tuition;
+    tuitionLabel = raw.tuition ? "Full tuition covered" : "Tuition not covered";
+  } else {
+    const tuitionText = cleanText(raw.tuition);
+    if (tuitionText) {
+      tuitionLabel = tuitionText;
+      if (NEGATIVE_OR_PARTIAL_TUITION_RE.test(tuitionText)) {
+        tuitionIsFull = false;
+      } else if (POSITIVE_FULL_TUITION_RE.test(tuitionText)) {
+        tuitionIsFull = true;
+      }
+    }
+  }
+
+  // Monthly living allowance / stipend (Rule 5: never coerce missing to 0)
+  const numericAllowance =
+    toFiniteNonNegativeNumber(raw.monthly_allowance) ??
+    toFiniteNonNegativeNumber(raw.monthly_stipend);
+
+  let monthlyAllowanceLabel: string | null = null;
+  if (numericAllowance !== null) {
+    monthlyAllowanceLabel = `${currency} ${numericAllowance.toLocaleString()} / month`;
+  } else {
+    const stipendText = cleanText(raw.stipend) ?? cleanText(raw.living_allowance);
+    if (stipendText) {
+      monthlyAllowanceLabel = stipendText;
+    } else if (raw.living_allowance === true) {
+      monthlyAllowanceLabel = "Included (amount not specified)";
+    }
+  }
+
+  // Other benefits list + legacy boolean flags
+  const otherBenefits: string[] = [];
+  if (Array.isArray(raw.other_benefits)) {
+    for (const item of raw.other_benefits) {
+      const cleaned = cleanText(item);
+      if (cleaned && !otherBenefits.includes(cleaned)) {
+        otherBenefits.push(cleaned);
+      }
+    }
+  }
+  for (const [key, label] of Object.entries(BOOLEAN_BENEFIT_LABELS)) {
+    if (raw[key] === true && !otherBenefits.includes(label)) {
+      // Avoid duplicating living allowance if already surfaced explicitly
+      if (key === "living_allowance" && monthlyAllowanceLabel) continue;
+      otherBenefits.push(label);
+    }
+  }
+
+  // Service bond duration (Rule 5: null = Not specified, 0 = Bond-Free, >0 = N years)
+  const bondYears = toFiniteNonNegativeNumber(raw.bond_years);
+  let bondLabel = "Not specified";
+  if (bondYears !== null) {
+    if (bondYears === 0) {
+      bondLabel = "Bond-Free";
+    } else {
+      bondLabel = `${bondYears} ${bondYears === 1 ? "year" : "years"} obligation`;
+    }
+  }
+
+  const sourceExcerpt = cleanText(raw.source_excerpt);
+  const explicitSummary = cleanText(raw.summary);
+
+  // Coverage tier (explicit backend classification first, else conservative derivation from verbatim text)
+  const coverageTier = deriveCoverageTier(
+    raw.coverage_type,
+    tuitionLabel,
+    tuitionIsFull,
+    explicitSummary,
+    sourceExcerpt
+  );
+  const coverageTierLabel = coverageTier ? COVERAGE_TIER_LABELS[coverageTier] : null;
+
+  // Coverage summary: explicit summary, synthesized from verified literal fields, or verbatim excerpt
+  let coverageSummary = explicitSummary;
+  if (!coverageSummary) {
+    const parts: string[] = [];
+    if (tuitionLabel) parts.push(`Tuition: ${tuitionLabel}`);
+    if (monthlyAllowanceLabel) parts.push(`Allowance: ${monthlyAllowanceLabel}`);
+    if (otherBenefits.length > 0) parts.push(otherBenefits.join(", "));
+    coverageSummary = parts.length > 0 ? parts.join(" · ") : sourceExcerpt;
+  }
+
+  const notes = cleanText(raw.notes);
+
+  return {
+    coverageTier,
+    coverageTierLabel,
+    sourceExcerpt,
+    tuitionLabel,
+    tuitionIsFull,
+    monthlyAllowanceAmount: numericAllowance,
+    monthlyAllowanceLabel,
+    currency,
+    coverageSummary,
+    otherBenefits,
+    bondYears,
+    bondLabel,
+    notes,
+  };
+}
+
+export function formatScholarshipDate(iso: string | null | undefined, fallback = "Not recorded"): string {
+  return formatMytDate(iso, fallback);
+}
+
+export function resolveEffectiveApplicationStatus(
+  sch: Pick<
+    ScholarshipRead,
+    "application_status" | "status" | "deadline" | "deadline_type" | "deadline_passed"
+  >
+): "open" | "upcoming" | "closed" | "rolling" | "unknown" {
+  const explicit = (sch.application_status ?? "").toLowerCase();
+  if (
+    explicit === "open" ||
+    explicit === "upcoming" ||
+    explicit === "closed" ||
+    explicit === "rolling" ||
+    explicit === "unknown"
+  ) {
+    return explicit;
+  }
+  if (sch.deadline_passed || sch.status === "closed") return "closed";
+  if (sch.deadline_type === "rolling") return "rolling";
+  if (sch.deadline) {
+    const parsed = new Date(sch.deadline);
+    if (!Number.isNaN(parsed.getTime()) && parsed.getTime() < Date.now()) return "closed";
+    return sch.status === "upcoming" ? "upcoming" : "open";
+  }
+  return sch.status === "upcoming" ? "upcoming" : "unknown";
+}
+
+export function formatDeadlineDisplay(
+  sch: Pick<
+    ScholarshipRead,
+    "deadline" | "deadline_type" | "application_status" | "status" | "deadline_passed"
+  >
+): string {
+  const effStatus = resolveEffectiveApplicationStatus(sch);
+  if (sch.deadline) {
+    return formatMytDate(sch.deadline, "Unknown deadline", { includeZone: true });
+  }
+  if (effStatus === "rolling" || sch.deadline_type === "rolling") {
+    return "Rolling";
+  }
+  return "Unknown deadline";
+}
+
+export function getNormalizedStudyLevels(scholarship: ScholarshipRead): StudyLevel[] {
+  const found = new Set<StudyLevel>();
+  for (const raw of scholarship.study_levels ?? []) {
+    if (typeof raw !== "string") continue;
+    const mapped = STUDY_LEVEL_ALIAS_MAP[raw.trim().toLowerCase()];
+    if (mapped) {
+      found.add(mapped);
+    }
+  }
+  return CANONICAL_STUDY_LEVELS.filter((level) => found.has(level));
+}
+
+export function formatStudyLevels(scholarship: ScholarshipRead): string {
+  const levels = getNormalizedStudyLevels(scholarship);
+  if (levels.length > 0) return levels.join(", ");
+  const rawLevels = (scholarship.study_levels ?? []).filter(Boolean);
+  return rawLevels.length > 0 ? rawLevels.join(", ") : "Not specified";
+}
+
+export function formatFieldsOfStudy(scholarship: ScholarshipRead): string {
+  const fields = scholarship.fields_of_study ?? [];
+  return fields.length > 0 ? fields.join(", ") : "All / Not specified";
+}
+
+/**
+ * Allow only valid http(s) external URLs in anchor hrefs to block javascript:/data: XSS schemes.
+ */
+export function sanitizeExternalPortalUrl(raw: string | null | undefined): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return trimmed;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}

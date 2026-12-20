@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Iterable
-from typing import Any
+from typing import Any, Literal
 
 from app.domain.eligibility_impact.registry import (
     ATTRIBUTE_REGISTRY,
@@ -47,6 +47,7 @@ def evaluate_requirement(
         "unit": spec.unit if spec else None,
         "source_excerpt": requirement.source_excerpt,
         "is_subjective": requirement.is_subjective,
+        "study_level_scope": requirement.study_level_scope,
     }
 
     if requirement.is_subjective:
@@ -113,12 +114,175 @@ def evaluate_requirement(
     )
 
 
-def evaluate_requirements(
-    profile: ProfileView, requirements: Iterable[RequirementView]
-) -> tuple[OverallEligibility, list[RequirementEvaluation], str | None, UnresolvedReason | None]:
-    """Apply Rule 2 precedence after deterministic per-requirement evaluation."""
+def _requirement_scope_applicability(
+    profile: ProfileView, requirement: RequirementView
+) -> Literal["applicable", "not_applicable", "unknown"]:
+    """
+    Determine whether `requirement` applies to the student's study level:
+    - Global rules (`study_level_scope` is None or empty) -> "applicable"
+    - Scoped rules with missing/unrecognized student study_level -> "unknown" (never dropped)
+    - Scoped rules matching student's study level -> "applicable", else "not_applicable"
+    """
+    if not requirement.study_level_scope:
+        return "applicable"
+    student_raw = get_profile_value(profile, "study_level")
+    if student_raw is None:
+        return "unknown"
+    student_level = canonical_value("study_level", student_raw)
+    if student_level is None:
+        return "unknown"
+    allowed = {
+        canonical_value("study_level", item) for item in requirement.study_level_scope if item
+    }
+    return "applicable" if student_level in allowed else "not_applicable"
 
-    evaluations = [evaluate_requirement(profile, requirement) for requirement in requirements]
+
+def _field_matches_exclusion(student_field: str, excluded_field: str) -> bool:
+    student_tokens = set(_TOKEN_PATTERN.findall(student_field.casefold()))
+    excluded_tokens = [tok for tok in _TOKEN_PATTERN.findall(excluded_field.casefold()) if tok]
+    if not student_tokens or not excluded_tokens:
+        return False
+    return all(tok in student_tokens for tok in excluded_tokens)
+
+
+def _evaluate_field_restrictions(
+    profile: ProfileView,
+    field_restrictions: dict[str, Any] | None,
+) -> RequirementEvaluation | None:
+    """
+    Deterministically evaluate structured `field_restrictions.excluded_fields` against
+    the student's field of study and study level. Returns UNRESOLVED when required
+    profile fields (study level or field of study) are missing so exclusions are never
+    silently bypassed.
+    """
+    if not isinstance(field_restrictions, dict):
+        return None
+    excluded = [
+        str(f).strip()
+        for f in (field_restrictions.get("excluded_fields") or [])
+        if isinstance(f, str) and f.strip()
+    ]
+    if not excluded:
+        return None
+
+    applies_to_raw = [
+        str(lvl).strip()
+        for lvl in (field_restrictions.get("excluded_applies_to_levels") or [])
+        if isinstance(lvl, str) and lvl.strip()
+    ]
+    if applies_to_raw:
+        student_raw_lvl = get_profile_value(profile, "study_level")
+        student_lvl = canonical_value("study_level", student_raw_lvl) if student_raw_lvl else None
+        applies_canonical = {canonical_value("study_level", lvl) for lvl in applies_to_raw}
+        if student_lvl is None:
+            return RequirementEvaluation(
+                requirement_id="field_restriction_excluded",
+                criterion_name="Excluded field of study",
+                is_mandatory=True,
+                state=RequirementOutcome.UNRESOLVED,
+                reason=(
+                    "Missing study level to determine whether excluded fields of study "
+                    f"({', '.join(excluded)}) apply."
+                ),
+                reason_code=UnresolvedReason.MISSING_STUDENT_DATA,
+                operator="not_in",
+                required_value=excluded,
+                student_value=None,
+                source_excerpt=field_restrictions.get("source_excerpt"),
+                is_subjective=False,
+                study_level_scope=applies_to_raw,
+            )
+        if student_lvl not in applies_canonical:
+            return None
+
+    student_field = get_profile_value(profile, "field_of_study")
+    if not isinstance(student_field, str) or not student_field.strip():
+        return RequirementEvaluation(
+            requirement_id="field_restriction_excluded",
+            criterion_name="Excluded field of study",
+            is_mandatory=True,
+            state=RequirementOutcome.UNRESOLVED,
+            reason=(
+                "Missing field of study in profile to verify against excluded fields "
+                f"({', '.join(excluded)})."
+            ),
+            reason_code=UnresolvedReason.MISSING_STUDENT_DATA,
+            operator="not_in",
+            required_value=excluded,
+            student_value=None,
+            source_excerpt=field_restrictions.get("source_excerpt"),
+            is_subjective=False,
+            study_level_scope=applies_to_raw or None,
+        )
+
+    matched_excluded = next(
+        (ex for ex in excluded if _field_matches_exclusion(student_field, ex)),
+        None,
+    )
+    if matched_excluded is None:
+        return None
+
+    exception_note = field_restrictions.get("exception_note")
+    reason = f"Your field of study ('{student_field}') is excluded ({matched_excluded})."
+    if isinstance(exception_note, str) and exception_note.strip():
+        reason = f"{reason} {exception_note.strip()}"
+
+    return RequirementEvaluation(
+        requirement_id="field_restriction_excluded",
+        criterion_name="Excluded field of study",
+        is_mandatory=True,
+        state=RequirementOutcome.UNMET,
+        reason=reason,
+        operator="not_in",
+        required_value=excluded,
+        student_value=student_field,
+        source_excerpt=field_restrictions.get("source_excerpt"),
+        is_subjective=False,
+        study_level_scope=applies_to_raw or None,
+    )
+
+
+def evaluate_requirements(
+    profile: ProfileView,
+    requirements: Iterable[RequirementView],
+    *,
+    field_restrictions: dict[str, Any] | None = None,
+) -> tuple[OverallEligibility, list[RequirementEvaluation], str | None, UnresolvedReason | None]:
+    """Apply Rule 2 precedence after tier-scoped deterministic per-requirement evaluation."""
+
+    evaluations: list[RequirementEvaluation] = []
+    for requirement in requirements:
+        applicability = _requirement_scope_applicability(profile, requirement)
+        if applicability == "not_applicable":
+            continue
+        if applicability == "unknown":
+            scope_str = ", ".join(requirement.study_level_scope or [])
+            evaluations.append(
+                RequirementEvaluation(
+                    requirement_id=requirement.id,
+                    criterion_name=requirement.type,
+                    is_mandatory=requirement.is_mandatory,
+                    state=RequirementOutcome.UNRESOLVED,
+                    reason=(
+                        "Missing study level in profile to determine whether this "
+                        f"{scope_str}-scoped requirement applies."
+                    ),
+                    reason_code=UnresolvedReason.MISSING_STUDENT_DATA,
+                    operator=requirement.operator,
+                    required_value=requirement.value,
+                    student_value=None,
+                    source_excerpt=requirement.source_excerpt,
+                    is_subjective=requirement.is_subjective,
+                    study_level_scope=requirement.study_level_scope,
+                )
+            )
+            continue
+        evaluations.append(evaluate_requirement(profile, requirement))
+
+    exclusion_eval = _evaluate_field_restrictions(profile, field_restrictions)
+    if exclusion_eval is not None:
+        evaluations.append(exclusion_eval)
+
     if not evaluations:
         return (
             OverallEligibility.NEEDS_CLARIFICATION,

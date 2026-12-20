@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Any, Literal
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -27,11 +27,14 @@ from app.domain.eligibility_impact.whatif import apply_overrides
 from app.domain.profile_preparation.models import StudentProfile
 from app.domain.scholarship_discovery.models import (
     Scholarship,
-    ScholarshipVersion,
-    VersionStatus,
     published_scholarship_filter,
 )
 from app.domain.shared_enums import OverallEligibility, UnresolvedReason
+from app.services.deadline_status import compute_effective_deadline_status
+from app.services.scholarship_catalogue import (
+    load_latest_approved_versions,
+    resolve_effective_title,
+)
 
 EligibilityScope = Literal["saved", "all"]
 WHAT_IF_SCOPE_LIMIT = 100
@@ -49,6 +52,8 @@ class ScholarshipContext:
     deadline: datetime | None
     version_id: str | None
     requirements: tuple[RequirementView, ...]
+    field_restrictions: dict[str, Any] | None = None
+    is_active_for_discovery: bool = True
 
 
 @dataclass(frozen=True)
@@ -68,7 +73,11 @@ async def get_profile_view(db: AsyncSession, user_id: str) -> ProfileView | None
 
 
 async def load_scholarship_contexts(
-    db: AsyncSession, scholarship_ids: list[str]
+    db: AsyncSession,
+    scholarship_ids: list[str],
+    *,
+    now: datetime | None = None,
+    published_only: bool = False,
 ) -> dict[str, ScholarshipContext]:
     """Load all scholarship data in three batched queries, independent of batch size.
 
@@ -80,30 +89,12 @@ async def load_scholarship_contexts(
     if not ids:
         return {}
 
-    scholarships = list(
-        (await db.scalars(select(Scholarship).where(Scholarship.id.in_(ids)))).all()
-    )
+    sch_stmt = select(Scholarship).where(Scholarship.id.in_(ids))
+    if published_only:
+        sch_stmt = sch_stmt.where(*published_scholarship_filter(include_demo=False))
+    scholarships = list((await db.scalars(sch_stmt)).all())
     scholarship_by_id = {row.id: row for row in scholarships}
-    versions = list(
-        (
-            await db.scalars(
-                select(ScholarshipVersion)
-                .where(
-                    ScholarshipVersion.scholarship_id.in_(list(scholarship_by_id)),
-                    ScholarshipVersion.status == VersionStatus.APPROVED.value,
-                )
-                .order_by(
-                    ScholarshipVersion.scholarship_id,
-                    ScholarshipVersion.version_number.desc(),
-                    ScholarshipVersion.created_at.desc(),
-                    ScholarshipVersion.id.desc(),
-                )
-            )
-        ).all()
-    )
-    latest_version: dict[str, ScholarshipVersion] = {}
-    for version in versions:
-        latest_version.setdefault(version.scholarship_id, version)
+    latest_version = await load_latest_approved_versions(db, list(scholarship_by_id))
 
     version_ids = [version.id for version in latest_version.values()]
     requirements_by_version: dict[str, list[RequirementView]] = {id_: [] for id_ in version_ids}
@@ -124,17 +115,21 @@ async def load_scholarship_contexts(
         if scholarship is None:
             continue
         version = latest_version.get(scholarship_id)
+        eff = compute_effective_deadline_status(scholarship, version, now=now)
+        effective_status = (
+            "closed" if eff.application_status.value == "closed" else scholarship.status
+        )
         contexts[scholarship_id] = ScholarshipContext(
             scholarship_id=scholarship.id,
-            scholarship_title=version.title if version else scholarship.title,
-            scholarship_status=scholarship.status,
+            scholarship_title=resolve_effective_title(scholarship, version) or scholarship.title,
+            scholarship_status=effective_status,
             freshness=scholarship.freshness,
             last_verified_at=scholarship.last_verified_at,
-            deadline=(version.deadline or scholarship.deadline)
-            if version
-            else scholarship.deadline,
+            deadline=eff.deadline,
             version_id=version.id if version else None,
             requirements=tuple(requirements_by_version.get(version.id, [])) if version else (),
+            field_restrictions=version.field_restrictions if version else None,
+            is_active_for_discovery=eff.is_active_for_discovery,
         )
     return contexts
 
@@ -149,7 +144,9 @@ def evaluate_context(
     """Purely evaluate an already-loaded scholarship context against a profile view."""
 
     overall, evaluations, overall_reason, overall_reason_code = evaluate_requirements(
-        profile, context.requirements
+        profile,
+        context.requirements,
+        field_restrictions=context.field_restrictions,
     )
     if context.version_id is None:
         overall = OverallEligibility.NEEDS_CLARIFICATION
@@ -179,10 +176,11 @@ async def evaluate_scholarship(
     user_id: str,
     profile: ProfileView,
     scholarship_id: str,
+    published_only: bool = False,
 ) -> EligibilityEvaluationResult | None:
     """Single-scholarship wrapper around the shared batched loader and pure evaluator."""
 
-    contexts = await load_scholarship_contexts(db, [scholarship_id])
+    contexts = await load_scholarship_contexts(db, [scholarship_id], published_only=published_only)
     context = contexts.get(scholarship_id)
     if context is None:
         return None
@@ -198,26 +196,36 @@ async def evaluate_many(
     *,
     now: datetime | None = None,
     include_demo: bool = False,
+    include_closed: bool = False,
 ) -> EligibilityEvaluationBatch:
     """Evaluate saved or published scholarships with bounded, batched database reads.
 
     Results are ordered best first (*Meets*, then *Needs clarification*, then *Does not meet*),
     then by soonest non-expired deadline. Pass ``now`` to make the ordering deterministic.
+    For ``scope == "all"`` (discovery), closed/expired/historical/past-cycle scholarships are
+    excluded unless ``include_closed=True``. For ``scope == "saved"``, saved items are always
+    retained even if closed.
     """
 
     if not 1 <= limit <= 100:
         raise ValueError("limit must be between 1 and 100")
+    fetch_limit = limit if (scope == "saved" or include_closed) else min(max(limit * 3, 100), 500)
     ids, source_truncated = await _resolve_scope_ids(
-        db, user_id, scope, limit, include_demo=include_demo
+        db, user_id, scope, fetch_limit, include_demo=include_demo
     )
-    contexts = await load_scholarship_contexts(db, ids)
-    results = [evaluate_context(contexts[id_], profile, user_id) for id_ in ids if id_ in contexts]
     at = now or datetime.now(UTC)
+    contexts = await load_scholarship_contexts(db, ids, now=at)
+    results = [
+        evaluate_context(contexts[id_], profile, user_id)
+        for id_ in ids
+        if id_ in contexts
+        and (scope == "saved" or include_closed or contexts[id_].is_active_for_discovery)
+    ]
     results.sort(key=lambda item: _evaluation_sort_key(item, at))
     return EligibilityEvaluationBatch(
         scope=scope,
         items=results[:limit],
-        evaluated_count=len(results),
+        evaluated_count=len(results[:limit]),
         truncated=source_truncated or len(results) > limit,
     )
 
@@ -230,6 +238,7 @@ async def what_if(
     request: EligibilityWhatIfRequest,
     now: datetime | None = None,
     include_demo: bool = False,
+    published_only: bool = False,
 ) -> EligibilityWhatIfResponse:
     """Evaluate before and after using one immutable set of scholarship contexts.
 
@@ -249,6 +258,7 @@ async def what_if(
         is_simulation=True,
         now=now,
         include_demo=include_demo,
+        published_only=published_only,
     )
 
 
@@ -264,6 +274,7 @@ async def compare_profiles(
     now: datetime | None = None,
     result_limit: int = WHAT_IF_RESULT_LIMIT,
     include_demo: bool = False,
+    published_only: bool = False,
 ) -> EligibilityWhatIfResponse:
     """Compare two profile snapshots using the same loaded scholarship versions."""
 
@@ -276,7 +287,11 @@ async def compare_profiles(
             db, user_id, scope, WHAT_IF_SCOPE_LIMIT, include_demo=include_demo
         )
 
-    contexts = await load_scholarship_contexts(db, scholarship_ids)
+    contexts = await load_scholarship_contexts(
+        db,
+        scholarship_ids,
+        published_only=published_only and scope == "named",
+    )
     if len(contexts) != len(set(scholarship_ids)):
         raise LookupError("Scholarship not found")
 

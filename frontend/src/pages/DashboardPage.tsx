@@ -26,12 +26,9 @@ import {
   useMarkNotificationRead,
   useNotifications,
 } from "../features/notifications/hooks";
-import {
-  getStoredScholarships,
-  INITIAL_SCHOLARSHIPS,
-  MockScholarship,
-} from "../mock/mockData";
+import { usePublishedScholarships } from "../features/profile/hooks";
 import { ApplicationStage } from "../types";
+import { formatStudyLevels, parseScholarshipCoverage } from "../utils/scholarshipCoverage";
 import "../styles/liquid-glass-dashboard.css";
 
 const MYT_TIMEZONE = "Asia/Kuala_Lumpur";
@@ -107,22 +104,11 @@ function parseTimestamp(value: string | null | undefined): number | null {
   return Number.isFinite(ms) ? ms : null;
 }
 
-function safeLoadScholarships(): MockScholarship[] {
-  try {
-    if (typeof localStorage !== "undefined") {
-      return getStoredScholarships();
-    }
-  } catch {
-    // Fallback to static seed scholarships in SSR / restricted storage
-  }
-  return INITIAL_SCHOLARSHIPS;
-}
-
 export function DashboardPage(): React.ReactElement {
   const { isAuthenticated } = useAuth();
   const [eventIdx, setEventIdx] = useState(0);
 
-  const catalogueScholarships = useMemo(() => safeLoadScholarships(), []);
+  const { data: catalogueScholarships = [] } = usePublishedScholarships();
 
   const {
     data: applications = [],
@@ -275,13 +261,13 @@ export function DashboardPage(): React.ReactElement {
     );
   }
 
-  // Build event slides from real upcoming interviews, falling back to curated interview prep workshops
+  // Build event slides from real upcoming interviews or real upcoming deadlines
   const eventSlides =
     dashboardMetrics.upcomingInterviews.length > 0
       ? dashboardMetrics.upcomingInterviews.map(({ item, scheduledMs }) => ({
           id: item.id,
           title: `${item.scholarship_title || "Scholarship Interview"}${
-            item.round_name ? ` — ${item.round_name}` : ""
+            item.round_name ? ` (${item.round_name})` : ""
           }`,
           meta: `Malaysia | ${
             scheduledMs ? `${interviewFormat.format(new Date(scheduledMs))} MYT` : "TBA"
@@ -290,24 +276,36 @@ export function DashboardPage(): React.ReactElement {
           hasConflict: Boolean(item.has_conflict),
           isRescheduled: (item.status ?? "").toLowerCase() === "rescheduled",
         }))
-      : [
-          {
-            id: "prep-1",
-            title: "Scholarship Panel Prep — Two-way discussion",
-            meta: "Malaysia | 09am - 12pm MYT",
-            to: "/interviews",
+      : dashboardMetrics.upcomingDeadlines.length > 0
+        ? dashboardMetrics.upcomingDeadlines.slice(0, 3).map(({ app, deadlineMs }) => ({
+            id: `dead-${app.id}`,
+            title: app.scholarship_title || `Scholarship (${app.scholarship_id})`,
+            meta:
+              deadlineMs !== null
+                ? `Deadline | ${deadlineFormat.format(new Date(deadlineMs))} MYT`
+                : "Deadline TBA · Track checklist",
+            to: `/scholarships/${app.scholarship_id}#checklist`,
             hasConflict: false,
             isRescheduled: false,
-          },
-          {
-            id: "prep-2",
-            title: "Essay & Document Readiness Workshop",
-            meta: "Kuala Lumpur | 02pm - 04pm MYT",
-            to: "/applications",
-            hasConflict: false,
-            isRescheduled: false,
-          },
-        ];
+          }))
+        : [
+            {
+              id: "empty-1",
+              title: "No upcoming interviews scheduled yet",
+              meta: "Log interview rounds to track timings & overlap checks",
+              to: "/interviews",
+              hasConflict: false,
+              isRescheduled: false,
+            },
+            {
+              id: "empty-2",
+              title: "Organize document checklists & tasks",
+              meta: "Track readiness across your saved applications",
+              to: "/applications#checklists",
+              hasConflict: false,
+              isRescheduled: false,
+            },
+          ];
 
   const activeEvent = eventSlides[eventIdx % eventSlides.length];
 
@@ -326,7 +324,7 @@ export function DashboardPage(): React.ReactElement {
     ...catalogueScholarships.map((sch, idx) => ({
       id: `cat-${sch.id}`,
       title: sch.provider,
-      subtitle: `${sch.study_level} · Malaysia`,
+      subtitle: `${formatStudyLevels(sch)} · Malaysia`,
       to: `/scholarships/${sch.id}`,
       thumb: PARTNER_THUMBS[(idx + 1) % PARTNER_THUMBS.length],
     })),
@@ -462,12 +460,13 @@ export function DashboardPage(): React.ReactElement {
 
         <div className="lg-courses-grid">
           {featuredScholarships.map((sch) => {
-            const annualValue =
-              sch.estimated_annual_cost > 0
-                ? `RM ${sch.estimated_annual_cost.toLocaleString()}`
-                : sch.monthly_allowance > 0
-                  ? `RM ${(sch.monthly_allowance * 12).toLocaleString()}`
-                  : sch.coverage_summary;
+            const coverage = parseScholarshipCoverage(sch.coverage_details);
+            const summaryLabel =
+              coverage.monthlyAllowanceLabel ??
+              coverage.tuitionLabel ??
+              coverage.coverageSummary ??
+              sch.description ??
+              "Published opportunity";
 
             return (
               <Link
@@ -476,12 +475,12 @@ export function DashboardPage(): React.ReactElement {
                 className="lg-course-card"
               >
                 <h3 className="lg-course-title">{sch.title}</h3>
-                <p className="lg-course-amount">{annualValue}</p>
+                <p className="lg-course-amount">{summaryLabel}</p>
                 <div className="lg-course-provider-row">
                   <span className="lg-provider-crest" aria-hidden="true">
                     <GraduationCap size={14} />
                   </span>
-                  <span className="lg-provider-name">{sch.provider}, MY</span>
+                  <span className="lg-provider-name">{sch.provider}</span>
                 </div>
               </Link>
             );
@@ -579,7 +578,11 @@ export function DashboardPage(): React.ReactElement {
 
             <div className="lg-stage-chips">
               {dashboardMetrics.stageCounts.map(({ stage, count }) => (
-                <Link key={stage} to="/applications" className="lg-stage-chip">
+                <Link
+                  key={stage}
+                  to={`/applications?stage=${encodeURIComponent(stage)}`}
+                  className="lg-stage-chip"
+                >
                   <StageBadge stage={stage} />
                   <span>{count}</span>
                 </Link>

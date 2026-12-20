@@ -11,22 +11,28 @@ import re
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clients.evidence_verifier import EvidenceVerifier
 from app.clients.llm.client import LLMClient
 from app.core.config import settings
+from app.core.url_safety import canonicalize_url
 from app.domain.eligibility_impact.models import Requirement
 from app.domain.extraction_review.models import EvidenceCheck, ExtractionReview, RequiredDocument
 from app.domain.extraction_review.schemas import (
+    CycleStatus,
     EvidenceVerificationHandoff,
+    RequirementOperator,
+    RequirementType,
     StructuredScholarshipExtraction,
 )
 from app.domain.scholarship_discovery.models import Retrieval, ScholarshipVersion, Source
 from app.domain.scholarship_discovery.schemas import RetrievalStatus
+from app.repositories.audit_repository import audit_log_repository
 from app.repositories.base import supports_row_locks
 from app.repositories.retrieval_repository import (
     RetrievalRepository,
@@ -34,11 +40,16 @@ from app.repositories.retrieval_repository import (
     retrieval_repository,
 )
 from app.services.base import BaseService
+from app.services.deterministic_extractor import (
+    extract_structured_deterministically,
+    reconcile_cross_source_requirements,
+)
 from app.services.evidence_verification import evidence_verification_service
 from app.services.ingestion import (
     RetrievalNotFoundError,
     _derive_programme_key_from_url,
-    resolve_application_cycle,
+    resolve_cycle_info,
+    resolve_retrieval_source_documents,
 )
 from app.services.source_excerpt import locate_excerpt
 
@@ -149,6 +160,7 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
         *,
         retrieval_id: str,
         source: Source | None,
+        source_id: str,
         provider: str,
         retrieval_url: str,
         title: str,
@@ -162,7 +174,7 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
         linked_scholarships = [
             sch
             for sch in await self.repository.get_scholarships_linked_to_retrieval(db, retrieval_id)
-            if sch.provider == provider
+            if sch.provider == provider and sch.source_id == source_id
         ]
         if linked_scholarships:
             candidate_keys = {k for k in (model_programme_key, canonical_key, title_key) if k}
@@ -182,6 +194,7 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
                 if canonical_key:
                     existing_owner = await self.repository.find_scholarship(
                         db,
+                        source_id=source_id,
                         provider=provider,
                         programme_key=canonical_key,
                     )
@@ -201,6 +214,7 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
             elif not is_entry_url and linked_scholarships[0].programme_key:
                 return linked_scholarships[0].programme_key
 
+        effective_source_id = source.id if source is not None else source_id
         if canonical_key is None:
             return model_programme_key
 
@@ -210,6 +224,7 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
             programme_key=canonical_key,
             official_portal_url=retrieval_url,
             title=title,
+            source_id=effective_source_id,
         )
         if canonical_match is not None:
             return canonical_key
@@ -221,6 +236,7 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
                 programme_key=model_programme_key,
                 official_portal_url=retrieval_url,
                 title=title,
+                source_id=effective_source_id,
             )
             if model_match is not None:
                 return model_programme_key
@@ -232,6 +248,7 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
                 programme_key=url_key,
                 official_portal_url=retrieval_url,
                 title=title,
+                source_id=effective_source_id,
             )
             if (
                 legacy_match is not None
@@ -276,19 +293,83 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
         retrieved_at = retrieval.retrieved_at
         default_provider = source.name if source else source_id
 
+        source_docs = resolve_retrieval_source_documents(retrieval)
+        url_programme_key = _derive_programme_key_from_url(retrieval_url)
+
         # Release any read-only implicit transaction before the outbound LLM HTTP request
-        # without disrupting callers that hold uncommitted pending writes.
+        # without disrupting callers or expiring previously loaded ORM objects.
         if db.in_transaction() and not (db.new or db.dirty or db.deleted):
-            await db.rollback()
+            await db.commit()
 
         client = llm_client or self.llm_client
-        extracted = await client.extract_structured(
-            snapshot_text,
-            StructuredScholarshipExtraction,
+        use_llm = (
+            bool(client.is_configured)
+            if hasattr(client, "is_configured")
+            else (llm_client is not None)
         )
+        if use_llm:
+            extracted = await client.extract_structured(
+                snapshot_text,
+                StructuredScholarshipExtraction,
+            )
+            if len(source_docs) > 1 and extracted.requirements:
+                from app.services.evidence_verification import resolve_provenance_for_span
 
-        provider = extracted.provider or default_provider
-        cycle = resolve_application_cycle(snapshot_text, extracted.application_cycle)
+                docs_by_id = {str(d.get("doc_id")): d for d in source_docs if d.get("doc_id")}
+                fallback_doc = source_docs[0]
+                pairs = []
+                for req in extracted.requirements:
+                    doc_meta = docs_by_id.get(req.source_doc_id or "")
+                    if doc_meta is None and req.source_excerpt:
+                        loc = locate_excerpt(snapshot_text, req.source_excerpt)
+                        prov = resolve_provenance_for_span(
+                            loc.get("start"), loc.get("end"), source_docs
+                        )
+                        doc_meta = docs_by_id.get(prov.get("source_doc_id") or "")
+                    pairs.append((doc_meta or fallback_doc, req))
+                reconciled_reqs, conflict_warnings = reconcile_cross_source_requirements(pairs)
+                existing_warn_msgs = {
+                    (w.code, w.field, w.message) for w in extracted.extraction_warnings
+                }
+                merged_warnings = list(extracted.extraction_warnings)
+                for cw in conflict_warnings:
+                    if (cw.code, cw.field, cw.message) not in existing_warn_msgs:
+                        merged_warnings.append(cw)
+                extracted = extracted.model_copy(
+                    update={
+                        "requirements": reconciled_reqs,
+                        "extraction_warnings": merged_warnings,
+                    }
+                )
+        else:
+            extracted = extract_structured_deterministically(
+                snapshot_text,
+                default_provider=default_provider,
+                programme_key=url_programme_key,
+                source_documents=source_docs,
+            )
+
+        provider = (default_provider or "").strip() or extracted.provider
+        cycle_res = resolve_cycle_info(
+            snapshot_text,
+            model_cycle=extracted.application_cycle,
+            model_cycle_status=extracted.cycle_status,
+        )
+        has_extracted_content = bool(
+            extracted.requirements
+            or extracted.ambiguous_conditions
+            or extracted.required_documents
+            or extracted.coverage
+        )
+        cycle = cycle_res.application_cycle
+        if cycle is None and not cycle_res.has_explicit_conflict and has_extracted_content:
+            cycle = "Unspecified (Exact Dates Unconfirmed)"
+        extracted = extracted.model_copy(
+            update={
+                "application_cycle": cycle,
+                "cycle_status": cycle_res.cycle_status,
+            }
+        )
 
         version: ScholarshipVersion | None = None
         created_requirements: list[Requirement] = []
@@ -313,6 +394,7 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
             source = await self.repository.get_source_by_id(db, source_id)
             programme_key = await self._resolve_programme_key(
                 db,
+                source_id=source_id,
                 retrieval_id=retrieval_id,
                 source=source,
                 provider=provider,
@@ -353,19 +435,106 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
                 await db.commit()
                 return result
 
+            warnings_payload = [w.model_dump(mode="json") for w in extracted.extraction_warnings]
+            existing_codes = {w.get("code") for w in warnings_payload}
+            if (
+                cycle_res.cycle_status == CycleStatus.RECURRING_NO_EXACT_DATE
+                and "EXACT_DEADLINE_UNCONFIRMED" not in existing_codes
+            ):
+                warnings_payload.append(
+                    {
+                        "code": "EXACT_DEADLINE_UNCONFIRMED",
+                        "severity": "warning",
+                        "field": "deadline",
+                        "message": (
+                            "Recurring annual cycle detected without an exact calendar year "
+                            "or closing deadline."
+                        ),
+                    }
+                )
+            elif (
+                cycle_res.cycle_status == CycleStatus.UNSPECIFIED
+                and "CYCLE_UNSPECIFIED" not in existing_codes
+            ):
+                warnings_payload.append(
+                    {
+                        "code": "CYCLE_UNSPECIFIED",
+                        "severity": "warning",
+                        "field": "application_cycle",
+                        "message": (
+                            "No explicit intake year or closing deadline stated in snapshot."
+                        ),
+                    }
+                )
+
+            canon_url = canonicalize_url(retrieval.url) or retrieval.url
+            cross_dup = await self.repository.find_cross_portal_duplicate(
+                db,
+                source_id=retrieval.source_id,
+                canonical_url=canon_url,
+                provider=extracted.provider or scholarship.provider,
+                title=extracted.title or scholarship.title,
+            )
+            if cross_dup is not None and "CROSS_PORTAL_DUPLICATE" not in existing_codes:
+                warnings_payload.append(
+                    {
+                        "code": "CROSS_PORTAL_DUPLICATE",
+                        "severity": "warning",
+                        "field": "official_portal_url",
+                        "message": (
+                            f"Potential duplicate of scholarship '{cross_dup.title}' "
+                            f"(source '{cross_dup.source_id}'). Review before publishing."
+                        ),
+                        "details": {
+                            "matching_scholarship_id": cross_dup.id,
+                            "matching_source_id": cross_dup.source_id,
+                            "matching_url": cross_dup.official_portal_url,
+                        },
+                    }
+                )
+
             version = await self.repository.create_next_version(
                 db,
                 scholarship_id=scholarship.id,
                 retrieval_id=retrieval_id,
                 application_cycle=cycle,
+                cycle_status=cycle_res.cycle_status.value,
+                cycle_windows=(
+                    [w.model_dump(mode="json") for w in extracted.cycle_windows]
+                    if extracted.cycle_windows
+                    else None
+                ),
                 title=extracted.title,
                 description=extracted.description,
                 coverage_details=(
                     extracted.coverage.model_dump(mode="json") if extracted.coverage else None
                 ),
+                field_restrictions=(
+                    extracted.field_restrictions.model_dump(mode="json")
+                    if extracted.field_restrictions
+                    else None
+                ),
+                study_destinations=(
+                    list(extracted.study_destinations) if extracted.study_destinations else None
+                ),
+                approved_universities=(
+                    list(extracted.approved_universities)
+                    if extracted.approved_universities
+                    else None
+                ),
+                extraction_warnings=warnings_payload or None,
                 deadline=extracted.deadline,
                 raw_extracted_data=_review_payload(extracted, snapshot_text),
             )
+            if cross_dup is None:
+                version.canonical_url = await self.repository.resolve_unique_canonical_url(
+                    db,
+                    canonical_url=canon_url,
+                    application_cycle=cycle,
+                    version_number=version.version_number,
+                    scholarship_id=scholarship.id,
+                    programme_key=scholarship.programme_key,
+                )
 
             for req_item in extracted.requirements:
                 req = Requirement(
@@ -377,6 +546,9 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
                     is_mandatory=req_item.is_mandatory,
                     source_excerpt=req_item.source_excerpt,
                     is_subjective=req_item.is_subjective,
+                    study_level_scope=req_item.study_level_scope,
+                    confidence=req_item.confidence.value if req_item.confidence else None,
+                    uncertainty_note=req_item.uncertainty_note,
                 )
                 db.add(req)
                 created_requirements.append(req)
@@ -389,19 +561,69 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
                     description=doc_item.description,
                     is_mandatory=doc_item.is_mandatory,
                     format_instructions=doc_item.format_instructions,
+                    study_level_scope=doc_item.study_level_scope,
                 )
                 db.add(doc)
                 created_documents.append(doc)
 
             if extracted.ambiguous_conditions:
+                for condition in extracted.ambiguous_conditions:
+                    value = (
+                        condition.reason
+                        or condition.source_excerpt
+                        or "Ambiguous eligibility condition requires clarification"
+                    )
+                    existing = next(
+                        (
+                            row
+                            for row in created_requirements
+                            if row.type == RequirementType.SUBJECTIVE_REQUIREMENT.value
+                            and row.source_excerpt == condition.source_excerpt
+                            and row.value == value
+                        ),
+                        None,
+                    )
+                    if existing is not None:
+                        existing.is_mandatory = existing.is_subjective = True
+                        continue
+                    requirement = Requirement(
+                        id=f"req_{uuid.uuid4().hex[:12]}",
+                        scholarship_version_id=version.id,
+                        type=RequirementType.SUBJECTIVE_REQUIREMENT.value,
+                        operator=RequirementOperator.EQ.value,
+                        value=value,
+                        is_mandatory=True,
+                        is_subjective=True,
+                        source_excerpt=condition.source_excerpt,
+                        study_level_scope=condition.study_level_scope,
+                        confidence="medium",
+                        uncertainty_note=condition.reason,
+                    )
+                    db.add(requirement)
+                    created_requirements.append(requirement)
+            needs_cycle_warning = cycle_res.cycle_status != CycleStatus.EXPLICIT
+            if extracted.ambiguous_conditions or needs_cycle_warning:
+                if needs_cycle_warning and extracted.ambiguous_conditions:
+                    reason = "exact_deadline_unconfirmed"
+                    notes = (
+                        "Needs clarification: exact closing deadline or calendar year "
+                        "unconfirmed, and ambiguous/subjective conditions preserved for review."
+                    )
+                elif needs_cycle_warning:
+                    reason = "exact_deadline_unconfirmed"
+                    notes = (
+                        "Needs clarification: exact closing deadline or calendar year "
+                        "unconfirmed. Extracted criteria and evidence checks preserved for review."
+                    )
+                else:
+                    reason = "ambiguous_requirement_thresholds"
+                    notes = "Ambiguous or subjective conditions preserved for administrator review."
                 clarification = self._build_clarification_record(
                     scholarship_id=scholarship.id,
                     retrieval=retrieval,
                     extracted=extracted,
-                    reason="ambiguous_requirement_thresholds",
-                    admin_notes=(
-                        "Ambiguous or subjective conditions preserved for administrator review."
-                    ),
+                    reason=reason,
+                    admin_notes=notes,
                     version_id=version.id,
                 )
                 db.add(clarification)
@@ -440,6 +662,98 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
                     await db.refresh(record)
                 if result.clarification:
                     await db.refresh(result.clarification)
+        return result
+
+    async def reextract_retrieval(
+        self,
+        db: AsyncSession,
+        retrieval_id: str,
+        *,
+        force: bool = True,
+        llm_client: LLMClient | None = None,
+        verify: bool | None = None,
+        verifier: EvidenceVerifier | None = None,
+        audit_admin_id: str | None = None,
+    ) -> ExtractionPipelineResult:
+        """
+        Safely re-run structured extraction and evidence verification on a stored
+        Retrieval snapshot without re-crawling or bypassing human publish approval.
+        When `force=True`, bypasses RetrievalProcessingClaim deduplication and
+        creates the next draft version while superseding prior empty versionless
+        clarification records for the same retrieval.
+        """
+        retrieval = await self.repository.get_by_id(db, retrieval_id)
+        if retrieval is None:
+            raise RetrievalNotFoundError(f"Retrieval '{retrieval_id}' does not exist.")
+        if retrieval.status != RetrievalStatus.SUCCESS.value:
+            raise ValueError(
+                f"Cannot re-extract retrieval '{retrieval_id}' with status '{retrieval.status}'."
+            )
+        if not retrieval.cleaned_snapshot or not retrieval.cleaned_snapshot.strip():
+            raise ValueError(f"Retrieval '{retrieval_id}' has no cleaned snapshot to extract.")
+
+        if not force:
+            existing_ver = await db.scalar(
+                select(ScholarshipVersion.id)
+                .where(ScholarshipVersion.retrieval_id == retrieval_id)
+                .limit(1)
+            )
+            if existing_ver is not None:
+                raise ValueError(
+                    f"Retrieval '{retrieval_id}' already has extracted version '{existing_ver}'. "
+                    "Pass force=True to re-extract."
+                )
+
+        should_verify = True if verify is None else verify
+        result = await self.extract_from_retrieval(
+            db,
+            retrieval_id,
+            llm_client=llm_client,
+            verify=should_verify,
+            verifier=verifier,
+        )
+
+        if result.version is not None:
+            prior_reviews = (
+                await db.scalars(
+                    select(ExtractionReview).where(
+                        ExtractionReview.scholarship_id == result.version.scholarship_id,
+                        ExtractionReview.review_status == "needs_clarification",
+                    )
+                )
+            ).all()
+            superseded = False
+            for rev in prior_reviews:
+                data = rev.extracted_data or {}
+                if data.get("retrieval_id") == retrieval_id and not data.get(
+                    "scholarship_version_id"
+                ):
+                    rev.review_status = "dismissed"
+                    rev.reviewed_at = datetime.now(UTC)
+                    if audit_admin_id is not None:
+                        rev.reviewed_by = audit_admin_id
+                    rev.admin_notes = f"Superseded by re-extraction ({result.version.id})."
+                    superseded = True
+            if audit_admin_id is not None:
+                await audit_log_repository.record_event(
+                    db,
+                    actor_id=audit_admin_id,
+                    action="retrieval_reextracted",
+                    entity_type="retrieval",
+                    entity_id=retrieval_id,
+                    changes={
+                        "version_id": result.version.id,
+                        "application_cycle": result.version.application_cycle,
+                        "requirements_count": len(result.requirements),
+                        "documents_count": len(result.required_documents),
+                        "evidence_checks_count": len(result.evidence_checks),
+                        "force": force,
+                    },
+                    commit=False,
+                )
+            if superseded or audit_admin_id is not None:
+                await db.commit()
+
         return result
 
     def build_evidence_handoffs(

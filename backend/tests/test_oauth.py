@@ -25,10 +25,20 @@ from app.domain.shared_enums import UserRole
 def configure_oauth_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "GOOGLE_CLIENT_ID", "test-google-client-id")
     monkeypatch.setattr(settings, "GOOGLE_CLIENT_SECRET", "test-google-secret")
+    monkeypatch.setattr(
+        settings,
+        "GOOGLE_REDIRECT_URI",
+        "http://localhost:8000/api/v1/auth/oauth/google/callback",
+    )
     monkeypatch.setattr(settings, "APPLE_CLIENT_ID", "com.scholarpal.web")
     monkeypatch.setattr(settings, "APPLE_TEAM_ID", "TESTTEAM12")
     monkeypatch.setattr(settings, "APPLE_KEY_ID", "TESTKEY123")
     monkeypatch.setattr(settings, "APPLE_PRIVATE_KEY", "test-key")
+    monkeypatch.setattr(
+        settings,
+        "APPLE_REDIRECT_URI",
+        "http://localhost:8000/api/v1/auth/oauth/apple/callback",
+    )
     monkeypatch.setattr(settings, "FRONTEND_BASE_URL", "http://localhost:5173")
 
 

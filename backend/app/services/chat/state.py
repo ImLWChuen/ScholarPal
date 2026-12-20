@@ -36,6 +36,13 @@ class ChatSession:
 
 
 class ChatStateStore:
+    """
+    In-memory conversational session store (TTL + per-user/global bounds).
+
+    Single-worker assumption: session state is process-local. Multi-worker deployments
+    should back chat sessions with Redis or sticky session routing.
+    """
+
     def __init__(
         self,
         *,

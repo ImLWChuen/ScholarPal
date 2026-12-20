@@ -403,10 +403,10 @@ async def test_approved_version_reassessment_is_idempotent_and_repairable(
 
         original_evaluator = reassessment_service._evaluate_version
 
-        def fail_for_ahmad(profile, requirements):
+        def fail_for_ahmad(profile, requirements, field_restrictions=None):
             if profile.cgpa == 3.82:
                 raise RuntimeError("forced student reassessment failure")
-            return original_evaluator(profile, requirements)
+            return original_evaluator(profile, requirements, field_restrictions=field_restrictions)
 
         monkeypatch.setattr("app.services.reassessment_service._evaluate_version", fail_for_ahmad)
         complete = await reassess_after_publish(

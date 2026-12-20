@@ -18,7 +18,10 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.domain.academic_results import AcademicResults
-from app.domain.common_validators import normalize_and_validate_study_level
+from app.domain.common_validators import (
+    normalize_and_validate_study_level,
+    validate_academic_results_dict,
+)
 from app.domain.shared_enums import (
     OverallEligibility,
     RequirementOutcome,
@@ -49,6 +52,9 @@ class RequirementBase(BaseModel):
     is_mandatory: bool = True
     source_excerpt: str | None = None
     is_subjective: bool = False
+    study_level_scope: list[str] | None = None
+    confidence: str | None = None
+    uncertainty_note: str | None = None
 
 
 class RequirementCreate(RequirementBase):
@@ -62,6 +68,9 @@ class RequirementUpdate(BaseModel):
     is_mandatory: bool | None = None
     source_excerpt: str | None = None
     is_subjective: bool | None = None
+    study_level_scope: list[str] | None = None
+    confidence: str | None = None
+    uncertainty_note: str | None = None
 
 
 class RequirementRead(RequirementBase):
@@ -85,6 +94,7 @@ class RequirementEvaluation(BaseModel):
     unit: str | None = None
     source_excerpt: str | None = None
     is_subjective: bool = False
+    study_level_scope: list[str] | None = None
 
     @model_validator(mode="after")
     def validate_reason_code(self) -> RequirementEvaluation:
@@ -164,10 +174,15 @@ class SimulationOverrides(BaseModel):
             raise ValueError("Field of study must be a non-empty string or null")
         return value.strip()
 
-    @field_validator("study_level", mode="before")
+    @field_validator("study_level", "education_level", mode="before")
     @classmethod
     def normalize_level(cls, value: Any) -> str | None:
         return normalize_and_validate_study_level(value)
+
+    @field_validator("academic_results", mode="before")
+    @classmethod
+    def validate_results(cls, value: Any) -> dict[str, Any] | None:
+        return validate_academic_results_dict(value)
 
     @model_validator(mode="after")
     def validate_fields(self) -> SimulationOverrides:
@@ -283,34 +298,6 @@ class ProfileChangeConfirmResponse(BaseModel):
 class ProfileChangeCancelResponse(BaseModel):
     proposal_id: str
     status: Literal["cancelled"]
-
-
-# ---------------------------------------------------------------------------
-# Legacy Compatibility Models
-# ---------------------------------------------------------------------------
-class EligibilityRuleBase(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
-    scholarship_id: str
-    criterion_code: str
-    rule_type: str
-    rule_parameters: dict[str, Any]
-    is_mandatory: bool = True
-
-
-class EligibilityRuleCreate(EligibilityRuleBase):
-    id: str | None = None
-
-
-class EligibilityRuleUpdate(BaseModel):
-    criterion_code: str | None = None
-    rule_type: str | None = None
-    rule_parameters: dict[str, Any] | None = None
-    is_mandatory: bool | None = None
-
-
-class EligibilityRuleRead(EligibilityRuleBase):
-    id: str
 
 
 def _validate_decimal(
