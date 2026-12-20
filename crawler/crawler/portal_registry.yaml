@@ -1,0 +1,152 @@
+version: 1
+defaults:
+  country: "MY"
+  max_secondary_html: 4
+  max_secondary_pdfs: 5
+  crawl_delay: 2
+  timeout: 20
+
+portals:
+  - key: "kuok_foundation"
+    source_id: "src-kuok-foundation"
+    provider_name: "Kuok Foundation Berhad"
+    base_url: "https://kuokfoundation.com"
+    allowed_domains:
+      - "kuokfoundation.com"
+      - "www.kuokfoundation.com"
+    start_urls:
+      - "https://kuokfoundation.com/study-awards/"
+    mode: "hub_and_details"
+    link_scope_selector: "main, article, .entry-content"
+    include_path_patterns:
+      - "^/study-awards/[^/]+/?$"
+    exclude_path_patterns:
+      - "/about-us"
+      - "/contact"
+      - "/news"
+    title_suffixes:
+      - " – Kuok Foundation"
+      - " - Kuok Foundation"
+      - " | Kuok Foundation"
+    languages:
+      - "en"
+    schedule: "0 7 * * *"
+    is_active: true
+    harvest_secondary_sources: true
+
+  - key: "penang_future_foundation"
+    source_id: "src-penang-future-foundation"
+    provider_name: "Penang Future Foundation"
+    base_url: "https://penangfuturefoundation.my"
+    allowed_domains:
+      - "penangfuturefoundation.my"
+      - "www.penangfuturefoundation.my"
+    start_urls:
+      - "https://penangfuturefoundation.my/scholarship-eligibility/"
+    secondary_seed_urls:
+      - url: "https://penangfuturefoundation.my/faq/"
+        source_type: "faq_html"
+    mode: "single_page"
+    programme_id: "penang-future-foundation-scholarship"
+    title_suffixes:
+      - " – Penang Future Foundation"
+      - " - Penang Future Foundation"
+      - " | Penang Future Foundation"
+    languages:
+      - "en"
+    schedule: "0 7 * * *"
+    is_active: true
+    harvest_secondary_sources: true
+
+  - key: "ytar"
+    source_id: "src-ytar"
+    provider_name: "Yayasan Tunku Abdul Rahman"
+    base_url: "https://www.yayasantar.org.my"
+    allowed_domains:
+      - "www.yayasantar.org.my"
+      - "yayasantar.org.my"
+    start_urls:
+      - "https://www.yayasantar.org.my/ytar-tar-scholarship"
+    secondary_seed_urls:
+      - url: "https://www.yayasantar.org.my/ytar-scholarship-faq"
+        source_type: "faq_html"
+    mode: "single_page"
+    programme_id: "ytar-scholarship"
+    title_suffixes:
+      - " | YTAR"
+      - " - YTAR"
+    languages:
+      - "en"
+      - "ms"
+    schedule: "0 8 * * *"
+    is_active: true
+    harvest_secondary_sources: true
+
+  - key: "yayasan_gamuda"
+    source_id: "src-yayasan-gamuda"
+    provider_name: "Yayasan Gamuda"
+    base_url: "https://gamuda.com"
+    allowed_domains:
+      - "gamuda.com"
+      - "www.gamuda.com"
+    start_urls:
+      - "https://gamuda.com/yayasan-gamuda/scholarship/"
+    mode: "single_page"
+    programme_id: "gamuda-scholarship"
+    title_suffixes:
+      - " | Gamuda Berhad"
+      - " - Gamuda Berhad"
+    languages:
+      - "en"
+    schedule: "0 8 * * *"
+    is_active: true
+    harvest_secondary_sources: true
+
+  - key: "huazong_education_fund"
+    source_id: "src-huazong-education-fund"
+    provider_name: "Huazong Education Fund (华总教育基金)"
+    base_url: "https://www.dama-huazong.com"
+    allowed_domains:
+      - "www.dama-huazong.com"
+      - "dama-huazong.com"
+    start_urls:
+      - "https://www.dama-huazong.com/fund"
+    mode: "hub_and_details"
+    include_path_patterns:
+      - "^/educationfund/?$"
+    exclude_path_patterns:
+      - "/culturalfund"
+    title_suffixes:
+      - " | 华总 Huazong"
+      - " - 华总 Huazong"
+    languages:
+      - "zh"
+      - "en"
+    schedule: "0 9 * * *"
+    is_active: true
+    harvest_secondary_sources: true
+
+  - key: "sin_chew_edu_fund"
+    source_id: "src-sin-chew-edu-fund"
+    provider_name: "Sin Chew Daily Education Fund"
+    base_url: "https://scedufund.sinchew.com.my"
+    allowed_domains:
+      - "scedufund.sinchew.com.my"
+    start_urls:
+      - "https://scedufund.sinchew.com.my/en/index.php"
+    mode: "hub_and_details"
+    include_path_patterns:
+      - "/en/"
+    exclude_path_patterns:
+      - "/contact"
+      - "/news"
+    title_suffixes:
+      - " - Sin Chew Daily Education Fund"
+      - " | Sin Chew Daily Education Fund"
+    languages:
+      - "en"
+      - "zh"
+    schedule: "0 9 * * *"
+    is_active: false
+    harvest_secondary_sources: true
+    notes: "Gated by Cloudflare HTTP 403 anti-bot challenge; kept inactive until manual snapshot upload or non-gated endpoint is available."

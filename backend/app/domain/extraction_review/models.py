@@ -45,6 +45,7 @@ class RequiredDocument(Base):
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     is_mandatory: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     format_instructions: Mapped[str | None] = mapped_column(String, nullable=True)
+    study_level_scope: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -86,6 +87,10 @@ class EvidenceCheck(Base):
     probabilities: Mapped[dict[str, float]] = mapped_column(JSON, nullable=False)
     confidence: Mapped[float] = mapped_column(Float, nullable=False)
     evidence_excerpt: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source_doc_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    source_url: Mapped[str | None] = mapped_column(String, nullable=True)
+    source_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    source_doc_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     admin_verdict: Mapped[str | None] = mapped_column(String, nullable=True)
     admin_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(

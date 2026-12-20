@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.core.config import settings
@@ -123,6 +123,13 @@ async def test_admin_reviews_rbac_and_detail_with_jev_evidence(
 
     async with async_db() as db:
         version = (await db.execute(select(ScholarshipVersion))).scalars().one()
+        # Replace any deterministically auto-extracted rows with controlled fixture rows.
+        await db.execute(
+            delete(EvidenceCheck).where(EvidenceCheck.scholarship_version_id == version.id)
+        )
+        await db.execute(
+            delete(Requirement).where(Requirement.scholarship_version_id == version.id)
+        )
         req = Requirement(
             id="req-cgpa-1",
             scholarship_version_id=version.id,
@@ -416,7 +423,10 @@ async def test_phase7_completion_check_approve_defer_publish_and_audit_trail(
             "url": ctx["detail_url"],
             "status": "success",
             "http_status_code": 200,
-            "cleaned_snapshot": "# Khazanah Global\n\n2026 intake closing date: 31 March 2026.",
+            "cleaned_snapshot": (
+                "# Khazanah Global\n\n2026 intake closing date: 31 March 2026. "
+                "Full tuition coverage."
+            ),
             "title": "Khazanah Global Scholarship Programme",
             "programme_key": "khazanah-global-scholarship-programme",
             "application_cycle": "2026",
@@ -465,7 +475,10 @@ async def test_phase7_completion_check_approve_defer_publish_and_audit_trail(
             "url": ctx["detail_url"],
             "status": "success",
             "http_status_code": 200,
-            "cleaned_snapshot": "# Khazanah Global\n\n2026 intake closing date: 30 April 2026.",
+            "cleaned_snapshot": (
+                "# Khazanah Global\n\n2026 intake closing date: 30 April 2026. "
+                "Full tuition coverage."
+            ),
             "title": "Khazanah Global Scholarship Programme",
             "programme_key": "khazanah-global-scholarship-programme",
             "application_cycle": "2026",
@@ -575,7 +588,10 @@ async def test_reject_stale_decision_concurrency_and_atomic_rollback(
             "url": ctx["detail_url"],
             "status": "success",
             "http_status_code": 200,
-            "cleaned_snapshot": "# Khazanah Global\n\n2026 intake closing date: 31 March 2026.",
+            "cleaned_snapshot": (
+                "# Khazanah Global\n\n2026 intake closing date: 31 March 2026. "
+                "Full tuition coverage."
+            ),
             "title": "Khazanah Global Scholarship Programme",
             "programme_key": "khazanah-global-scholarship-programme",
             "application_cycle": "2026",
@@ -660,7 +676,9 @@ async def test_reject_stale_decision_concurrency_and_atomic_rollback(
             "url": ctx["detail_url"],
             "status": "success",
             "http_status_code": 200,
-            "cleaned_snapshot": "# Khazanah Global\n\n2026 intake closing date: 20 May 2026.",
+            "cleaned_snapshot": (
+                "# Khazanah Global\n\n2026 intake closing date: 20 May 2026. Full tuition coverage."
+            ),
             "title": "Khazanah Global Rollback Title",
             "programme_key": "khazanah-global-scholarship-programme",
             "application_cycle": "2026",
@@ -937,3 +955,501 @@ async def test_pr22_clarification_queue_superseded_approval_and_freshness_proven
         json={"decision": "approve"},
     )
     assert approve_v1.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_admin_reextract_retrieval_endpoint_repopulates_khazanah_snapshot(
+    async_client: AsyncClient,
+    async_db,
+):
+    """
+    POST /api/v1/admin/retrievals/{retrieval_id}/reextract enforces admin RBAC,
+    rejects force=False when a version already exists, and with force=True re-runs
+    extraction + evidence verification on an existing stored Yayasan Khazanah snapshot
+    while superseding prior empty versionless clarifications.
+    """
+    ctx = await _seed_admin_review_fixtures(async_db)
+    fixture_path = (
+        Path(__file__).resolve().parents[2]
+        / "crawler/tests/fixtures/yayasan_khazanah_global_cleaned.txt"
+    )
+    snapshot = fixture_path.read_text(encoding="utf-8").replace(
+        "## Subject Areas",
+        "## Subject Areas\n"
+        "Note: **We do not sponsor degree programmes in Medicine, Dentistry, "
+        "Veterinary Science or Architecture. However, Postgraduate studies in "
+        "these fields may be considered.**",
+    )
+
+    async with async_db() as db:
+        ret = Retrieval(
+            id="ret-khazanah-reextract",
+            source_id="src-yayasan-khazanah",
+            url=ctx["detail_url"],
+            status=RetrievalStatus.SUCCESS.value,
+            http_status_code=200,
+            content_hash="389f93d0" * 8,
+            cleaned_snapshot=snapshot,
+        )
+        sch = Scholarship(
+            id="sch-khazanah-reextract",
+            source_id="src-yayasan-khazanah",
+            title="Khazanah Global Scholarship Programme",
+            provider="Yayasan Khazanah",
+            programme_key="khazanah-global-scholarship-programme",
+            official_portal_url=ctx["detail_url"],
+            status="open",
+            freshness=FreshnessStatus.FRESH.value,
+        )
+        stale_rev = ExtractionReview(
+            id="rev-stale-empty",
+            scholarship_id=sch.id,
+            source_url=ctx["detail_url"],
+            extracted_data={
+                "retrieval_id": ret.id,
+                "clarification_reason": "application_cycle_missing",
+            },
+            review_status="needs_clarification",
+            admin_notes="Legacy empty clarification before parser upgrade.",
+        )
+        db.add_all([ret, sch, stale_rev])
+        await db.commit()
+
+    endpoint = "/api/v1/admin/retrievals/ret-khazanah-reextract/reextract"
+    student_headers = {"Authorization": f"Bearer {ctx['student_token']}"}
+    admin_headers = {"Authorization": f"Bearer {ctx['admin1_token']}"}
+
+    # RBAC checks
+    assert (await async_client.post(endpoint)).status_code == 401
+    assert (await async_client.post(endpoint, headers=student_headers)).status_code == 403
+    assert (
+        await async_client.post(
+            "/api/v1/admin/retrievals/ret-nonexistent/reextract", headers=admin_headers
+        )
+    ).status_code == 404
+
+    # First re-extraction creates draft version + criteria + docs + verified checks
+    resp = await async_client.post(endpoint, headers=admin_headers)
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["retrieval_id"] == "ret-khazanah-reextract"
+    assert body["status"] == "draft_created"
+    assert body["version_id"] is not None
+    assert body["application_cycle"].startswith("Annual: March/April")
+    assert body["cycle_status"] == "RECURRING_NO_EXACT_DATE"
+    assert body["requirements_count"] >= 6
+    assert body["required_documents_count"] >= 2
+    assert body["evidence_checks_count"] == body["requirements_count"]
+    assert body["supported_checks_count"] >= 5
+
+    # force=False rejects duplicate re-extraction with 409 Conflict
+    conflict = await async_client.post(f"{endpoint}?force=false", headers=admin_headers)
+    assert conflict.status_code == 409
+
+    # Prior stale empty clarification was automatically dismissed and audit log recorded
+    async with async_db() as db:
+        refreshed_stale = await db.get(ExtractionReview, "rev-stale-empty")
+        assert refreshed_stale is not None
+        assert refreshed_stale.review_status == "dismissed"
+        assert refreshed_stale.reviewed_by == "usr-admin-1"
+        ver = await db.get(ScholarshipVersion, body["version_id"])
+        assert ver is not None and ver.status == VersionStatus.DRAFT.value
+        audits = (
+            await db.scalars(
+                select(AuditLog).where(
+                    AuditLog.entity_type == "retrieval",
+                    AuditLog.entity_id == "ret-khazanah-reextract",
+                    AuditLog.action == "retrieval_reextracted",
+                )
+            )
+        ).all()
+        assert len(audits) == 1
+
+
+@pytest.mark.asyncio
+async def test_step2_tier_scoped_khazanah_extraction_and_publish_gate_blockers(
+    async_client: AsyncClient,
+    async_db,
+):
+    """
+    1. Khazanah Global extraction produces tier-scoped requirements (Pre-University age<=18/SPM 8As,
+       Undergraduate age<=21/CGPA 3.50, Postgraduate age<=40) and structured excluded_fields.
+    2. Publish gate allows soft warnings (RECURRING_NO_EXACT_DATE), while hard-blocking:
+       - cycle_status == CLOSED
+       - un-overridden contradicted EvidenceCheck (unblocked once admin supplies verdict+notes)
+       - empty extraction (0 requirements, 0 documents, 0 coverage).
+    """
+    ctx = await _seed_admin_review_fixtures(async_db)
+    admin_headers = {"Authorization": f"Bearer {ctx['admin1_token']}"}
+    fixture_path = (
+        Path(__file__).resolve().parents[2]
+        / "crawler/tests/fixtures/yayasan_khazanah_global_cleaned.txt"
+    )
+    snapshot = fixture_path.read_text(encoding="utf-8").replace(
+        "## Subject Areas",
+        "## Subject Areas\n"
+        "Note: **We do not sponsor degree programmes in Medicine, Dentistry, "
+        "Veterinary Science or Architecture. However, Postgraduate studies in "
+        "these fields may be considered.**",
+    )
+
+    async with async_db() as db:
+        ret = Retrieval(
+            id="ret-global-step2",
+            source_id="src-yayasan-khazanah",
+            url=ctx["detail_url"],
+            status=RetrievalStatus.SUCCESS.value,
+            http_status_code=200,
+            content_hash="abcd1234" * 8,
+            cleaned_snapshot=snapshot,
+        )
+        db.add(ret)
+        await db.commit()
+
+    # Re-extract Khazanah Global via admin endpoint
+    re_resp = await async_client.post(
+        "/api/v1/admin/retrievals/ret-global-step2/reextract",
+        headers=admin_headers,
+    )
+    assert re_resp.status_code == 200
+    version_id = re_resp.json()["version_id"]
+    assert version_id is not None
+
+    detail_resp = await async_client.get(
+        f"/api/v1/admin/reviews/{version_id}",
+        headers=admin_headers,
+    )
+    assert detail_resp.status_code == 200
+    detail = detail_resp.json()
+    assert detail["cycle_status"] == "RECURRING_NO_EXACT_DATE"
+    assert len(detail["extraction_warnings"]) >= 1
+    assert any(w["code"] == "EXACT_DEADLINE_UNCONFIRMED" for w in detail["extraction_warnings"])
+
+    fr = detail["field_restrictions"]
+    assert fr is not None
+    assert set(fr["excluded_fields"]) == {
+        "Medicine",
+        "Dentistry",
+        "Veterinary Science",
+        "Architecture",
+    }
+    assert fr["excluded_applies_to_levels"] == ["Undergraduate"]
+
+    reqs = detail["requirements"]
+    preu_ages = [
+        r["value"]
+        for r in reqs
+        if r["type"] == "age_max" and r["study_level_scope"] == ["Pre-University"]
+    ]
+    ug_ages = [
+        r["value"]
+        for r in reqs
+        if r["type"] == "age_max" and r["study_level_scope"] == ["Undergraduate"]
+    ]
+    pg_ages = [
+        r["value"]
+        for r in reqs
+        if r["type"] == "age_max" and r["study_level_scope"] == ["Postgraduate"]
+    ]
+    assert 18 in preu_ages
+    assert 21 in ug_ages
+    assert 40 in pg_ages
+    assert any(
+        r["type"] == "academic_spm"
+        and r["value"] == 8
+        and r["study_level_scope"] == ["Pre-University"]
+        for r in reqs
+    )
+    assert any(
+        r["type"] == "academic_cgpa"
+        and r["value"] == 3.5
+        and r["study_level_scope"] == ["Undergraduate"]
+        for r in reqs
+    )
+    assert any(
+        r["type"] == "work_experience_years"
+        and r["value"] == 2
+        and r["study_level_scope"] == ["Postgraduate"]
+        for r in reqs
+    )
+
+    # Soft warning (RECURRING_NO_EXACT_DATE) MUST allow admin approval
+    approve_soft = await async_client.post(
+        f"/api/v1/admin/reviews/{version_id}/decision",
+        headers=admin_headers,
+        json={"decision": "approve", "notes": "Recurring window verified."},
+    )
+    assert approve_soft.status_code == 200
+    assert approve_soft.json()["review_status"] == "approved"
+
+    # Hard blockers on publish transition
+    async with async_db() as db:
+        sch = Scholarship(
+            id="sch-gate-test",
+            source_id="src-yayasan-khazanah",
+            title="Publish Gate Programme",
+            provider="Yayasan Khazanah",
+            programme_key="publish-gate-programme",
+            official_portal_url=ctx["detail_url"],
+        )
+        v_closed = ScholarshipVersion(
+            id="ver-gate-closed",
+            scholarship_id=sch.id,
+            application_cycle="2025",
+            cycle_status="CLOSED",
+            version_number=1,
+            title="Closed Programme",
+            coverage_details={"summary": "Full"},
+            status=VersionStatus.DRAFT.value,
+        )
+        v_empty = ScholarshipVersion(
+            id="ver-gate-empty",
+            scholarship_id=sch.id,
+            application_cycle="2027",
+            cycle_status="EXPLICIT",
+            version_number=1,
+            title="Empty Extraction",
+            coverage_details=None,
+            raw_extracted_data={"requirements": [], "required_documents": []},
+            status=VersionStatus.DRAFT.value,
+        )
+        v_contra = ScholarshipVersion(
+            id="ver-gate-contra",
+            scholarship_id=sch.id,
+            application_cycle="2028",
+            cycle_status="EXPLICIT",
+            version_number=1,
+            title="Contradicted Check Programme",
+            coverage_details={"summary": "Full"},
+            status=VersionStatus.DRAFT.value,
+        )
+        req_contra = Requirement(
+            id="req-gate-contra",
+            scholarship_version_id=v_contra.id,
+            type="academic_cgpa",
+            operator="gte",
+            value=3.9,
+            source_excerpt="Minimum CGPA 3.50.",
+        )
+        ev_contra = EvidenceCheck(
+            id="ev-gate-contra",
+            scholarship_version_id=v_contra.id,
+            requirement_id=req_contra.id,
+            jev_label=EvidenceLabel.CONTRADICTED.value,
+            probabilities={"supported": 0.01, "contradicted": 0.98, "unclear": 0.01},
+            confidence=0.98,
+            evidence_excerpt="Minimum CGPA 3.50.",
+        )
+        db.add_all([sch, v_closed, v_empty, v_contra, req_contra, ev_contra])
+        await db.commit()
+
+    # 1. CLOSED cycle blocked
+    r_closed = await async_client.post(
+        "/api/v1/admin/reviews/ver-gate-closed/decision",
+        headers=admin_headers,
+        json={"decision": "approve"},
+    )
+    assert r_closed.status_code == 409
+    assert "CLOSED" in r_closed.json()["detail"]
+
+    # 2. Empty extraction blocked
+    r_empty = await async_client.post(
+        "/api/v1/admin/reviews/ver-gate-empty/decision",
+        headers=admin_headers,
+        json={"decision": "approve"},
+    )
+    assert r_empty.status_code == 409
+    assert "empty" in r_empty.json()["detail"].lower()
+
+    # 3. Un-overridden contradicted check blocked
+    r_contra = await async_client.post(
+        "/api/v1/admin/reviews/ver-gate-contra/decision",
+        headers=admin_headers,
+        json={"decision": "approve"},
+    )
+    assert r_contra.status_code == 409
+    assert "contradicted" in r_contra.json()["detail"].lower()
+
+    # Once admin records explicit override verdict + notes, approval succeeds
+    async with async_db() as db:
+        ev = await db.get(EvidenceCheck, "ev-gate-contra")
+        assert ev is not None
+        ev.admin_verdict = "supported"
+        ev.admin_notes = "Confirmed revised CGPA 3.90 on official circular."
+        await db.commit()
+
+    r_contra_ok = await async_client.post(
+        "/api/v1/admin/reviews/ver-gate-contra/decision",
+        headers=admin_headers,
+        json={"decision": "approve"},
+    )
+    assert r_contra_ok.status_code == 200
+    assert r_contra_ok.json()["review_status"] == "approved"
+
+
+@pytest.mark.asyncio
+async def test_step3_cross_source_conflict_provenance_and_publish_blocker(
+    async_client: AsyncClient,
+    async_db,
+):
+    """
+    Multi-document bundle with a genuine cross-source conflict (main_html CGPA 3.50 vs
+    faq_html CGPA 3.30 for the same Khazanah Global programme):
+    1. Retains the higher-precedence main_html value (3.50).
+    2. Emits a structured CROSS_SOURCE_CONFLICT warning containing both quotes and URLs.
+    3. Exposes source_documents and per-check/per-requirement provenance in AdminReviewDetail.
+    4. Blocks publish (409) until acknowledge_conflicts=True AND non-empty notes are provided.
+    """
+    from app.services.ingestion import compute_bundle_content_hash, compute_content_hash
+
+    ctx = await _seed_admin_review_fixtures(async_db)
+    admin_headers = {"Authorization": f"Bearer {ctx['admin1_token']}"}
+    main_url = ctx["detail_url"]
+    faq_url = "https://www.yayasankhazanah.com.my/faq"
+
+    main_text = (
+        "# Khazanah Global Scholarship Programme\n\n"
+        "2027 intake closing date: 15 July 2027.\n"
+        "Full scholarship coverage.\n\n"
+        "Undergraduate (Bachelor's Degree)\n"
+        "Obtained a minimum CGPA of 3.50 / 4.00 for Undergraduate admission."
+    )
+    faq_text = (
+        "Q: What is the CGPA requirement for Khazanah Global Scholarship Programme?\n"
+        "Undergraduate (Bachelor's Degree)\n"
+        "Khazanah Global applicants need a minimum CGPA of 3.30 / 4.00 to apply.\n\n"
+        "Q: Who is eligible?\n"
+        "Applicants must be a Malaysian citizen."
+    )
+    main_hash = compute_content_hash(main_text)
+    faq_hash = compute_content_hash(faq_text)
+    hdr_main = (
+        f'<<<SOURCE_DOC hash="{main_hash}" id="doc_main" type="main_html" url="{main_url}">>>\n'
+    )
+    hdr_faq = f'<<<SOURCE_DOC hash="{faq_hash}" id="doc_faq_1" type="faq_html" url="{faq_url}">>>\n'
+    bundled = f"{hdr_main}{main_text}\n\n{hdr_faq}{faq_text}"
+    m_start = bundled.index(main_text)
+    f_start = bundled.index(faq_text)
+    source_docs = [
+        {
+            "doc_id": "doc_main",
+            "source_type": "main_html",
+            "url": main_url,
+            "title": "Khazanah Global Scholarship Programme",
+            "http_status": 200,
+            "content_hash": main_hash,
+            "char_start": m_start,
+            "char_end": m_start + len(main_text),
+            "warnings": [],
+        },
+        {
+            "doc_id": "doc_faq_1",
+            "source_type": "faq_html",
+            "url": faq_url,
+            "title": "FAQ",
+            "http_status": 200,
+            "content_hash": faq_hash,
+            "char_start": f_start,
+            "char_end": f_start + len(faq_text),
+            "warnings": [],
+        },
+    ]
+    bundle_hash = compute_bundle_content_hash(source_docs)
+
+    ingest_resp = await async_client.post(
+        "/api/v1/ingestion/retrievals",
+        headers=ctx["service_headers"],
+        json={
+            "source_id": "src-yayasan-khazanah",
+            "url": main_url,
+            "status": "success",
+            "http_status_code": 200,
+            "content_hash": bundle_hash,
+            "cleaned_snapshot": bundled,
+            "source_documents": source_docs,
+            "title": "Khazanah Global Scholarship Programme",
+            "programme_key": "khazanah-global-scholarship-programme",
+        },
+    )
+    assert ingest_resp.status_code == 201
+    retrieval_id = ingest_resp.json()["id"]
+
+    # Re-extract explicitly via deterministic extractor (in case AUTO_EXTRACT_ON_INGEST was off)
+    re_resp = await async_client.post(
+        f"/api/v1/admin/retrievals/{retrieval_id}/reextract?force=true",
+        headers=admin_headers,
+    )
+    assert re_resp.status_code == 200
+    version_id = re_resp.json()["version_id"]
+    assert version_id is not None
+
+    detail_resp = await async_client.get(
+        f"/api/v1/admin/reviews/{version_id}",
+        headers=admin_headers,
+    )
+    assert detail_resp.status_code == 200
+    detail = detail_resp.json()
+
+    # 1. Source documents manifest exposed
+    assert len(detail["source_documents"]) == 2
+    assert {d["source_type"] for d in detail["source_documents"]} == {"main_html", "faq_html"}
+
+    # 2. Higher-precedence main_html value (3.5) retained and attributed to main_html;
+    #    FAQ nationality rule attributed to faq_html
+    cgpa_reqs = [r for r in detail["requirements"] if r["type"] == "academic_cgpa"]
+    assert len(cgpa_reqs) == 1
+    assert cgpa_reqs[0]["value"] == 3.5
+
+    verifs_by_req = {v["requirement_id"]: v for v in detail["requirement_verifications"]}
+    assert verifs_by_req[cgpa_reqs[0]["id"]]["source_type"] == "main_html"
+    assert verifs_by_req[cgpa_reqs[0]["id"]]["source_url"] == main_url
+    assert verifs_by_req[cgpa_reqs[0]["id"]]["source_doc_hash"] == main_hash
+
+    nat_reqs = [r for r in detail["requirements"] if r["type"] == "nationality"]
+    assert len(nat_reqs) == 1
+    assert verifs_by_req[nat_reqs[0]["id"]]["source_type"] == "faq_html"
+    assert verifs_by_req[nat_reqs[0]["id"]]["source_url"] == faq_url
+    assert verifs_by_req[nat_reqs[0]["id"]]["source_doc_hash"] == faq_hash
+
+    # 3. CROSS_SOURCE_CONFLICT warning emitted with both quotes & URLs
+    conflicts = [
+        w for w in (detail["extraction_warnings"] or []) if w["code"] == "CROSS_SOURCE_CONFLICT"
+    ]
+    assert len(conflicts) == 1
+    conflict = conflicts[0]
+    assert conflict["field"] == "academic_cgpa"
+    assert conflict["details"]["higher_precedence"]["value"] == 3.5
+    assert conflict["details"]["higher_precedence"]["url"] == main_url
+    assert conflict["details"]["lower_precedence"]["value"] == 3.3
+    assert conflict["details"]["lower_precedence"]["url"] == faq_url
+    assert "3.50" in conflict["details"]["higher_precedence"]["source_excerpt"]
+    assert "3.30" in conflict["details"]["lower_precedence"]["source_excerpt"]
+
+    # 4. Publish gate blocks approval without explicit conflict acknowledgment + notes
+    blocked_default = await async_client.post(
+        f"/api/v1/admin/reviews/{version_id}/decision",
+        headers=admin_headers,
+        json={"decision": "approve", "notes": "Looks good"},
+    )
+    assert blocked_default.status_code == 409
+    assert "CROSS_SOURCE_CONFLICT" in blocked_default.json()["detail"]
+
+    blocked_no_notes = await async_client.post(
+        f"/api/v1/admin/reviews/{version_id}/decision",
+        headers=admin_headers,
+        json={"decision": "approve", "acknowledge_conflicts": True},
+    )
+    assert blocked_no_notes.status_code == 409
+
+    # Explicit acknowledge_conflicts=True + admin notes succeeds
+    approved = await async_client.post(
+        f"/api/v1/admin/reviews/{version_id}/decision",
+        headers=admin_headers,
+        json={
+            "decision": "approve",
+            "acknowledge_conflicts": True,
+            "notes": "Verified with Yayasan Khazanah: main page 3.50 overrides outdated FAQ 3.30.",
+        },
+    )
+    assert approved.status_code == 200
+    assert approved.json()["review_status"] == "approved"

@@ -24,11 +24,46 @@ _PLACEHOLDER_LLM_KEY = "your-llm-api-key-here"
 _CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL | re.IGNORECASE)
 _SYSTEM_INSTRUCTION = (
     "Extract structured Malaysian scholarship metadata strictly from the provided source text. "
-    "Never invent missing values: represent absent optional fields such as deadline or "
-    "application_cycle as null. Translate only explicit conditions into deterministic "
-    "requirements using allowed types and operators (eq, gte, lte, in, contains) with a "
-    "verbatim source_excerpt. Preserve qualitative or thresholdless conditions in "
-    "ambiguous_conditions without fabricating numeric cutoffs."
+    "Never invent missing values: keep absent closing dates as deadline=null and never fabricate "
+    "calendar years or cutoffs. "
+    "Handle recurring or annual application cycles explicitly when no calendar year or exact "
+    "closing date is published: set application_cycle to a concise recurring summary "
+    '(for example, "Annual: March/April (Foundation/A-Level), June (Undergraduate)"), '
+    'set deadline to null, set cycle_status to "RECURRING_NO_EXACT_DATE", and populate '
+    "cycle_windows per study level where stated. "
+    'Use cycle_status "EXPLICIT" when an exact year or intake session (e.g., "2027" or '
+    '"2026/2027") is stated, "CLOSED" when only a closed intake is mentioned, and "UNSPECIFIED" '
+    "when no schedule is mentioned at all. "
+    "NEVER short-circuit or return empty requirements, coverage, or required_documents just "
+    "because deadline or an explicit calendar year is missing: always extract all stated study "
+    "levels (Pre-University/Foundation, Undergraduate, Postgraduate Master's/PhD), nationality, "
+    "age caps, CGPA/SPM/STPM/IB/A-Level thresholds, work experience requirements, coverage "
+    "(including bond_required, bond_years, bond_summary), study_destinations, "
+    "approved_universities, field_restrictions (eligible_fields, excluded_fields, "
+    "excluded_applies_to_levels, exception_note), required_documents, and extraction_warnings. "
+    "CRITICAL: Tag tier-specific requirements, required_documents, and ambiguous_conditions with "
+    'study_level_scope (e.g. ["Pre-University"], ["Undergraduate"], or ["Postgraduate"]) based '
+    "on the section heading they appear under, and leave study_level_scope as null for global "
+    "rules applying to all levels. "
+    "Translate only explicit conditions into deterministic requirements using allowed types and "
+    "operators (eq, gte, lte, lt, gt, in, contains) with a full verbatim sentence or bullet line "
+    "copied from the source text in source_excerpt (include the nearest study-level heading "
+    "when a similar threshold appears under multiple tiers so quotes remain uniquely locatable). "
+    "Preserve qualitative, multi-pathway, or thresholdless conditions in ambiguous_conditions "
+    "without fabricating numeric cutoffs. "
+    'When the input contains <<<SOURCE_DOC id="..." type="..." url="...">>> sections, '
+    "set source_doc_id on every extracted requirement and required_document to the exact id of "
+    "the originating section. "
+    "CRITICAL FAQ GUARDRAIL: Inside faq_html or tc_html sections, ONLY extract rules that "
+    "explicitly reference the target programme (by title or programme key) OR state a universal "
+    "provider-wide policy (such as general service bond rules, Malaysian citizenship, or general "
+    "application procedures). Ignore FAQ entries clearly belonging to sibling programmes. "
+    "PRECEDENCE & CONFLICTS: Apply source precedence pdf_attachment / tc_html > main_html > "
+    "faq_html, deduplicating identical requirements across documents. If two different source "
+    "documents state conflicting values for the same requirement (type and study_level_scope), "
+    "retain the higher-precedence value and emit an extraction_warnings entry with "
+    'code="CROSS_SOURCE_CONFLICT", severity="error", field=<requirement_type>, and both '
+    "verbatim quotes, values, and source URLs."
 )
 
 

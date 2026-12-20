@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db, require_admin, require_ingestion_service
+from app.domain.extraction_review.schemas import RetrievalReextractResponse
 from app.domain.profile_preparation.models import User
 from app.domain.scholarship_discovery.schemas import (
     RetrievalIngestRequest,
@@ -15,12 +16,14 @@ from app.domain.scholarship_discovery.schemas import (
 )
 from app.repositories.retrieval_repository import AmbiguousScholarshipMatchError
 from app.services.ingestion import (
+    RetrievalNotFoundError,
     SnapshotHashMismatchError,
     SourceNotFoundError,
     ingestion_service,
 )
 
 router = APIRouter()
+admin_retrievals_router = APIRouter()
 
 
 @router.post(
@@ -80,4 +83,57 @@ async def list_retrieval_history(
         status=status_filter,
         skip=skip,
         limit=limit,
+    )
+
+
+@admin_retrievals_router.post(
+    "/{retrieval_id}/reextract",
+    response_model=RetrievalReextractResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def reextract_retrieval_snapshot(
+    retrieval_id: str,
+    force: bool = Query(default=True),
+    current_admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """
+    Re-run structured extraction and evidence verification on a stored retrieval
+    snapshot without re-crawling (administrator only; always creates a draft version).
+    """
+    try:
+        result = await ingestion_service.reextract_retrieval(
+            db,
+            retrieval_id,
+            force=force,
+            audit_admin_id=current_admin.id,
+        )
+    except RetrievalNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+
+    supported_count = sum(1 for check in result.evidence_checks if check.jev_label == "supported")
+    return RetrievalReextractResponse(
+        retrieval_id=result.retrieval_id,
+        status=result.status,
+        version_id=result.version.id if result.version else None,
+        scholarship_id=(
+            result.version.scholarship_id
+            if result.version
+            else (result.clarification.scholarship_id if result.clarification else None)
+        ),
+        application_cycle=result.version.application_cycle if result.version else None,
+        cycle_status=result.extracted.cycle_status,
+        requirements_count=len(result.requirements),
+        required_documents_count=len(result.required_documents),
+        evidence_checks_count=len(result.evidence_checks),
+        supported_checks_count=supported_count,
+        clarification_id=result.clarification.id if result.clarification else None,
     )

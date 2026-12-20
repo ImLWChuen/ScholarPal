@@ -23,7 +23,39 @@ export interface AdminReviewRequirementDto {
   is_mandatory: boolean;
   source_excerpt: string | null;
   is_subjective: boolean;
+  study_level_scope?: string[] | null;
+  confidence?: string | null;
+  uncertainty_note?: string | null;
   created_at: string;
+}
+
+export interface SourceDocumentDto {
+  doc_id: string;
+  source_type: string;
+  url: string;
+  title?: string | null;
+  http_status?: number | null;
+  content_hash?: string | null;
+  char_start?: number | null;
+  char_end?: number | null;
+  warnings?: string[];
+}
+
+export interface CrossSourceConflictSideDto {
+  doc_id?: string | null;
+  source_type?: string | null;
+  url?: string | null;
+  content_hash?: string | null;
+  operator?: string | null;
+  value?: unknown;
+  source_excerpt?: string | null;
+}
+
+export interface CrossSourceConflictDetailsDto {
+  requirement_type?: string | null;
+  study_level_scope?: string[] | null;
+  higher_precedence?: CrossSourceConflictSideDto | null;
+  lower_precedence?: CrossSourceConflictSideDto | null;
 }
 
 export interface AdminReviewDocumentDto {
@@ -33,7 +65,50 @@ export interface AdminReviewDocumentDto {
   description: string | null;
   is_mandatory: boolean;
   format_instructions: string | null;
+  study_level_scope?: string[] | null;
+  source_doc_id?: string | null;
+  source_url?: string | null;
+  source_type?: string | null;
+  source_doc_hash?: string | null;
   created_at: string;
+}
+
+export interface ExtractionWarningDto {
+  code: string;
+  severity: "warning" | "error" | "info" | string;
+  field?: string | null;
+  message: string;
+  details?: CrossSourceConflictDetailsDto | Record<string, unknown> | null;
+}
+
+export interface FieldRestrictionsDto {
+  eligible_fields?: string[];
+  excluded_fields?: string[];
+  excluded_applies_to_levels?: string[];
+  exception_note?: string | null;
+  source_excerpt?: string | null;
+}
+
+export interface CycleWindowDto {
+  study_levels?: string[];
+  window_text: string;
+  open_date?: string | null;
+  deadline?: string | null;
+  source_excerpt?: string | null;
+}
+
+export interface RetrievalReextractResponseDto {
+  retrieval_id: string;
+  status: string;
+  version_id: string | null;
+  scholarship_id: string | null;
+  application_cycle: string | null;
+  cycle_status: string | null;
+  requirements_count: number;
+  required_documents_count: number;
+  evidence_checks_count: number;
+  supported_checks_count: number;
+  clarification_id: string | null;
 }
 
 export interface AdminReviewEvidenceCheckDto {
@@ -45,6 +120,10 @@ export interface AdminReviewEvidenceCheckDto {
   probabilities: Record<string, number>;
   confidence: number;
   evidence_excerpt: string | null;
+  source_doc_id?: string | null;
+  source_url?: string | null;
+  source_type?: string | null;
+  source_doc_hash?: string | null;
   admin_verdict: string | null;
   admin_notes: string | null;
   created_at: string;
@@ -93,7 +172,7 @@ export interface NumericPrecheckDto {
 }
 
 export type RequirementVerificationInsightDto = Pick<AdminReviewEvidenceCheckDto,
-  "evidence_excerpt" | "admin_notes"> & {
+  "evidence_excerpt" | "admin_notes" | "source_doc_id" | "source_url" | "source_type" | "source_doc_hash"> & {
   requirement_id: string;
   admin_verdict: EvidenceLabel | null;
   jev_label: EvidenceLabel | null;
@@ -132,14 +211,28 @@ export function reverifyAdminReview(versionId: string) {
     {method:"POST"});
 }
 
+export function reextractAdminRetrieval(retrievalId: string, force = true) {
+  return apiClient<RetrievalReextractResponseDto>(
+    `/api/v1/admin/retrievals/${encodeURIComponent(retrievalId)}/reextract?force=${force ? "true" : "false"}`,
+    { method: "POST" }
+  );
+}
+
 export interface AdminReviewDetailDto extends AdminReviewQueueItemDto {
   content_revision?: string | null;
   description: string | null;
+  cycle_status?: string | null;
+  cycle_windows?: CycleWindowDto[] | null;
   coverage_details: Record<string, unknown> | null;
+  field_restrictions?: FieldRestrictionsDto | null;
+  study_destinations?: string[] | null;
+  approved_universities?: string[] | null;
+  extraction_warnings?: ExtractionWarningDto[] | null;
   raw_extracted_data: Record<string, unknown> | null;
   retrieval_error: string | null;
   content_hash: string | null;
   cleaned_snapshot: string | null;
+  source_documents?: SourceDocumentDto[];
   requirements: AdminReviewRequirementDto[];
   required_documents: AdminReviewDocumentDto[];
   evidence_checks: AdminReviewEvidenceCheckDto[];
@@ -151,6 +244,7 @@ export interface AdminReviewDetailDto extends AdminReviewQueueItemDto {
 export interface AdminReviewDecisionRequestDto {
   decision: AdminReviewDecision;
   notes?: string | null;
+  acknowledge_conflicts?: boolean;
   expected_revision?: string;
   expected_status?: VersionStatus | null;
 }

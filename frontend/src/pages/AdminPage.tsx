@@ -1,21 +1,31 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
+  Activity,
   AlertCircle,
+  ArrowRight,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  ClipboardList,
   ExternalLink,
   FileText,
+  Flag,
+  Globe,
   HelpCircle,
   History,
+  LayoutDashboard,
   RefreshCw,
+  Search,
   XCircle,
 } from "lucide-react";
 import {
   AdminReviewDraftUpdateRequestDto,
+  CrossSourceConflictDetailsDto,
   RequirementVerificationInsightDto,
+  SourceDocumentDto,
   dismissAdminClarification,
+  reextractAdminRetrieval,
   updateAdminReviewDraft,
   reverifyAdminReview,
   AdminReviewDecision,
@@ -34,8 +44,10 @@ import { AdminSupportReportsSection } from "../components/AdminSupportReportsSec
 import { JevVerdictBadge, VersionStatusBadge } from "../components/StatusBadges";
 import { Badge, Button, Card } from "../components/ui";
 import { eligibilityKeys } from "../features/profile/hooks";
+import { useAdminReports } from "../features/reports/hooks";
 import { FreshnessStatus, RetrievalStatus, VersionStatus } from "../types";
 
+type AdminTab = "overview" | "reviews" | "retrievals" | "reports";
 type QueueFilter = "reviewable" | VersionStatus | "needs_clarification" | "all";
 
 const PAGE_SIZE = 20;
@@ -79,6 +91,88 @@ function formatRuleValue(value: unknown): string {
   if (Array.isArray(value)) return value.join(", ");
   if (value !== null && typeof value === "object") return JSON.stringify(value);
   return String(value);
+}
+
+function formatSourceTypeLabel(sourceType?: string | null): string {
+  switch (sourceType) {
+    case "main_html":
+      return "Main Page";
+    case "faq_html":
+      return "FAQ";
+    case "tc_html":
+      return "T&C";
+    case "pdf_attachment":
+      return "PDF";
+    case "guideline_html":
+      return "Guide";
+    default:
+      return sourceType ? sourceType.replace(/_/g, " ") : "Source";
+  }
+}
+
+function ProvenancePill({
+  sourceType,
+  sourceUrl,
+  sourceDocHash,
+}: {
+  sourceType?: string | null;
+  sourceUrl?: string | null;
+  sourceDocHash?: string | null;
+}) {
+  if (!sourceType && !sourceUrl && !sourceDocHash) return null;
+  const label = formatSourceTypeLabel(sourceType);
+  const shortHash = sourceDocHash ? sourceDocHash.slice(0, 8) : null;
+  const text = shortHash ? `${label} · ${shortHash}` : label;
+  const typeClass = sourceType ? `is-${sourceType}` : "";
+  if (sourceUrl) {
+    return (
+      <a
+        href={sourceUrl}
+        target="_blank"
+        rel="noreferrer"
+        className={`sp-prov-pill ${typeClass}`}
+        title={`${label}: ${sourceUrl}`}
+      >
+        <span>{text}</span>
+        <ExternalLink size={10} aria-hidden="true" />
+      </a>
+    );
+  }
+  return <span className={`sp-prov-pill ${typeClass}`}>{text}</span>;
+}
+
+function isConflictDetails(
+  details: unknown
+): details is CrossSourceConflictDetailsDto {
+  return (
+    Boolean(details) &&
+    typeof details === "object" &&
+    ("higher_precedence" in (details as Record<string, unknown>) ||
+      "lower_precedence" in (details as Record<string, unknown>))
+  );
+}
+
+function getSelectedSnapshotSlice(
+  snapshot: string | null,
+  sourceDocs: SourceDocumentDto[] | undefined,
+  selectedDocId: string
+): string {
+  if (!snapshot) return "No cleaned source snapshot linked.";
+  if (!sourceDocs || sourceDocs.length === 0 || selectedDocId === "all") {
+    return snapshot;
+  }
+  const target = sourceDocs.find((d) => d.doc_id === selectedDocId);
+  if (
+    target &&
+    typeof target.char_start === "number" &&
+    typeof target.char_end === "number" &&
+    target.char_end > target.char_start
+  ) {
+    // Crawler offsets are Python code-point indices; slice by code points so emoji never shift spans.
+    const codePoints = Array.from(snapshot);
+    return codePoints.slice(target.char_start, target.char_end).join("");
+  }
+  return snapshot;
 }
 
 function omitKey<T>(record: Record<string, T>, key: string): Record<string, T> {
@@ -255,13 +349,46 @@ const PaginationControls: React.FC<PaginationControlsProps> = ({
   </div>
 );
 
+const STUDY_LEVEL_GROUP_ORDER = [
+  "All Levels",
+  "Pre-University",
+  "Undergraduate",
+  "Postgraduate",
+];
+
+function getScopeLabel(scope?: string[] | null): string {
+  if (!scope || scope.length === 0) return "All Levels";
+  return scope.join(" / ");
+}
+
+function groupByStudyLevel<T extends { study_level_scope?: string[] | null }>(
+  items: T[]
+): Array<{ label: string; items: T[] }> {
+  const buckets = new Map<string, T[]>();
+  for (const item of items) {
+    const label = getScopeLabel(item.study_level_scope);
+    const list = buckets.get(label) ?? [];
+    list.push(item);
+    buckets.set(label, list);
+  }
+  const orderedLabels = [
+    ...STUDY_LEVEL_GROUP_ORDER.filter((lbl) => buckets.has(lbl)),
+    ...Array.from(buckets.keys()).filter((lbl) => !STUDY_LEVEL_GROUP_ORDER.includes(lbl)),
+  ];
+  return orderedLabels.map((label) => ({ label, items: buckets.get(label) ?? [] }));
+}
+
 export const AdminPage: React.FC = () => {
+  const [activeTab, setActiveTab] = useState<AdminTab>("overview");
   const [statusFilter, setStatusFilter] = useState<QueueFilter>("reviewable");
   const [page, setPage] = useState<number>(0);
   const [reviews, setReviews] = useState<AdminReviewQueueItemDto[]>([]);
+  const [overviewReviews, setOverviewReviews] = useState<AdminReviewQueueItemDto[]>([]);
+  const [retrievalSearch, setRetrievalSearch] = useState<string>("");
   const [retrievalSources, setRetrievalSources] = useState<RetrievalSourceSummaryDto[]>([]);
   const [selectedSourceId, setSelectedSourceId] = useState<string | null>(null);
   const queryClient = useQueryClient();
+  const { data: adminReports = [] } = useAdminReports("all", true);
   const [providerFilter, setProviderFilter] = useState<string>("");
   const [hasMoreReviews, setHasMoreReviews] = useState<boolean>(false);
   const [retrievalPage, setRetrievalPage] = useState<number>(0);
@@ -271,7 +398,10 @@ export const AdminPage: React.FC = () => {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [detailLoadingIds, setDetailLoadingIds] = useState<Record<string, boolean>>({});
   const [notesById, setNotesById] = useState<Record<string, string>>({});
+  const [ackConflictsById, setAckConflictsById] = useState<Record<string, boolean>>({});
+  const [selectedSnapshotDocById, setSelectedSnapshotDocById] = useState<Record<string, string>>({});
   const [submittingIds, setSubmittingIds] = useState<Record<string, boolean>>({});
+  const [reextractingIds, setReextractingIds] = useState<Record<string, boolean>>({});
   const [loadingReviews, setLoadingReviews] = useState<boolean>(true);
   const [loadingSources, setLoadingSources] = useState<boolean>(true);
   const [loadingRetrievals, setLoadingRetrievals] = useState<boolean>(false);
@@ -299,6 +429,30 @@ export const AdminPage: React.FC = () => {
   const retrievalReqIdRef = useRef(0);
   const cacheGenRef = useRef(0);
   const detailReqByIdRef = useRef<Record<string, number>>({});
+  const pendingExpandIdRef = useRef<string | null>(null);
+
+  const openReviewDetail = useCallback(async (itemId: string) => {
+    setExpandedId(itemId);
+    const gen = cacheGenRef.current;
+    const reqId = (detailReqByIdRef.current[itemId] ?? 0) + 1;
+    detailReqByIdRef.current[itemId] = reqId;
+    setDetailLoadingIds((prev) => ({ ...prev, [itemId]: true }));
+    try {
+      const detail = await getAdminReviewDetail(itemId);
+      if (cacheGenRef.current === gen && detailReqByIdRef.current[itemId] === reqId) {
+        setDetailsById((prev) => ({ ...prev, [itemId]: detail }));
+      }
+    } catch (err) {
+      if (cacheGenRef.current === gen && detailReqByIdRef.current[itemId] === reqId) {
+        const msg = err instanceof ApiError ? err.message : "Failed to load review details.";
+        setBanner({ kind: "danger", message: msg });
+      }
+    } finally {
+      if (detailReqByIdRef.current[itemId] === reqId) {
+        setDetailLoadingIds((prev) => omitKey(prev, itemId));
+      }
+    }
+  }, []);
 
   const loadQueue = useCallback(async (filter: QueueFilter, targetPage: number, provider?: string) => {
     const reqId = ++queueReqIdRef.current;
@@ -314,11 +468,19 @@ export const AdminPage: React.FC = () => {
       });
       if (queueReqIdRef.current !== reqId) return;
       cacheGenRef.current += 1;
+      const visible = queueItems.slice(0, PAGE_SIZE);
       setHasMoreReviews(queueItems.length > PAGE_SIZE);
-      setReviews(queueItems.slice(0, PAGE_SIZE));
+      setReviews(visible);
       setDetailsById({});
       setEditingId(null);
       setExpandedId(null);
+      const pendingId = pendingExpandIdRef.current;
+      if (pendingId && visible.some((row) => row.id === pendingId)) {
+        pendingExpandIdRef.current = null;
+        void openReviewDetail(pendingId);
+      } else if (pendingId) {
+        pendingExpandIdRef.current = null;
+      }
     } catch (err) {
       if (queueReqIdRef.current !== reqId) return;
       const msg = err instanceof ApiError ? err.message : "Failed to load admin review queue.";
@@ -329,7 +491,7 @@ export const AdminPage: React.FC = () => {
         setLoadingReviews(false);
       }
     }
-  }, []);
+  }, [openReviewDetail]);
 
   const loadRetrievals = useCallback(async (sourceId: string | null, targetPage: number) => {
     if (!sourceId) {
@@ -398,9 +560,33 @@ export const AdminPage: React.FC = () => {
     [loadRetrievals]
   );
 
+  const loadOverviewSummary = useCallback(async () => {
+    try {
+      const allItems: AdminReviewQueueItemDto[] = [];
+      const pageLimit = 100;
+      const maxPages = 10;
+      for (let pageIdx = 0; pageIdx < maxPages; pageIdx += 1) {
+        const batch = await listAdminReviews({
+          status: "all",
+          skip: pageIdx * pageLimit,
+          limit: pageLimit,
+        });
+        allItems.push(...batch);
+        if (batch.length < pageLimit) break;
+      }
+      setOverviewReviews(allItems);
+    } catch {
+      // Keep previous summary if transient error occurs
+    }
+  }, []);
+
   useEffect(() => {
     void loadQueue(statusFilter, page, providerFilter).catch(() => undefined);
   }, [statusFilter, page, providerFilter, loadQueue]);
+
+  useEffect(() => {
+    void loadOverviewSummary();
+  }, [loadOverviewSummary]);
 
   useEffect(() => {
     void loadRetrievalSources();
@@ -415,6 +601,7 @@ export const AdminPage: React.FC = () => {
     void loadQueue(statusFilterRef.current, pageRef.current, providerFilterRef.current).catch(
       () => undefined
     );
+    void loadOverviewSummary();
     void loadRetrievalSources(true);
   };
 
@@ -432,6 +619,7 @@ export const AdminPage: React.FC = () => {
         message: `Clarification dismissed (${res.review_status}, audit: ${res.audit_log_id}).`,
       });
       setNotesById((prev) => omitKey(prev, clarificationId));
+      void loadOverviewSummary();
       try {
         await loadQueue(statusFilterRef.current, pageRef.current, providerFilterRef.current);
       } catch (refreshErr) {
@@ -508,6 +696,7 @@ export const AdminPage: React.FC = () => {
       const res = await submitAdminReviewDecision(versionId, {
         decision,
         notes: notesById[versionId]?.trim() || null,
+        acknowledge_conflicts: Boolean(ackConflictsById[versionId]),
         expected_revision: detailsById[versionId]?.content_revision ?? undefined,
         expected_status: item.review_status as VersionStatus,
       });
@@ -516,6 +705,8 @@ export const AdminPage: React.FC = () => {
         message: `Version v${item.version_number ?? "?"} (${item.title}) transitioned to "${res.review_status}" (audit: ${res.audit_log_id}).`,
       });
       setNotesById((prev) => omitKey(prev, versionId));
+      setAckConflictsById((prev) => omitKey(prev, versionId));
+      void loadOverviewSummary();
       if (res.review_status === VersionStatus.APPROVED) {
         void queryClient.invalidateQueries({ queryKey: eligibilityKeys.publishedList() });
       }
@@ -588,30 +779,244 @@ export const AdminPage: React.FC = () => {
     }
   }
 
+  const handleReextract = async (retrievalId: string, itemId: string) => {
+    setReextractingIds((prev) => ({ ...prev, [itemId]: true }));
+    setBanner(null);
+    setRefreshWarning(null);
+    let res;
+    try {
+      res = await reextractAdminRetrieval(retrievalId, true);
+    } catch (err) {
+      const msg =
+        err instanceof ApiError
+          ? err.message
+          : "Could not re-extract snapshot. Please try again.";
+      setBanner({ kind: "danger", message: msg });
+      setReextractingIds((prev) => omitKey(prev, itemId));
+      return;
+    }
+
+    setBanner({
+      kind: "success",
+      message:
+        res.version_id !== null
+          ? `Re-extracted draft (${res.requirements_count} criteria, ${res.required_documents_count} documents, ${res.supported_checks_count}/${res.evidence_checks_count} verified checks).`
+          : "Re-extraction completed and routed to clarification.",
+    });
+    void loadOverviewSummary();
+
+    try {
+      const targetFilter =
+        res.version_id !== null && !isVisibleInFilter(statusFilterRef.current, VersionStatus.DRAFT)
+          ? "reviewable"
+          : statusFilterRef.current;
+      const filterChanged = targetFilter !== statusFilterRef.current || pageRef.current !== 0;
+      if (filterChanged) {
+        pendingExpandIdRef.current = res.version_id;
+        setStatusFilter(targetFilter);
+        setPage(0);
+      } else {
+        await loadQueue(targetFilter, 0, providerFilterRef.current);
+        if (res.version_id) {
+          await openReviewDetail(res.version_id);
+        }
+      }
+    } catch (refreshErr) {
+      const warnMsg =
+        refreshErr instanceof ApiError
+          ? refreshErr.message
+          : "Re-extraction succeeded, but refreshing the queue failed. Click Refresh to inspect the new draft.";
+      setRefreshWarning(warnMsg);
+    } finally {
+      setReextractingIds((prev) => omitKey(prev, itemId));
+    }
+  };
+
   const selectedSource =
     retrievalSources.find((src) => src.source_id === selectedSourceId) ?? null;
 
+  const dashboardStats = useMemo(() => {
+    const totalRetrievals = retrievalSources.reduce((acc, s) => acc + s.total_retrievals, 0);
+    const totalSuccess = retrievalSources.reduce((acc, s) => acc + s.success_count, 0);
+    const totalFailed = retrievalSources.reduce((acc, s) => acc + s.failed_count, 0);
+    const successRate =
+      totalRetrievals > 0 ? Math.round((totalSuccess / totalRetrievals) * 100) : null;
+
+    const sourceList = overviewReviews.length > 0 ? overviewReviews : reviews;
+    let approved = 0;
+    let draftPending = 0;
+    let clarification = 0;
+    let deferred = 0;
+    let rejected = 0;
+    for (const item of sourceList) {
+      if (item.review_status === VersionStatus.APPROVED) approved += 1;
+      else if (item.review_status === VersionStatus.REJECTED) rejected += 1;
+      else if (item.review_status === VersionStatus.DEFERRED) deferred += 1;
+      else if (item.review_status === "needs_clarification") clarification += 1;
+      else if (
+        item.review_status === VersionStatus.DRAFT ||
+        item.review_status === VersionStatus.PENDING
+      ) {
+        draftPending += 1;
+      }
+    }
+    const actionable = draftPending + clarification + deferred;
+    const openReports = adminReports.filter(
+      (r) => r.status === "open" || r.status === "in_review"
+    ).length;
+
+    const maxSourceCount = Math.max(
+      1,
+      ...retrievalSources.map((s) => Math.max(s.success_count, s.failed_count))
+    );
+
+    const donutSegments = [
+      { key: "approved", label: "Approved", count: approved, color: "#15803d" },
+      { key: "pending", label: "Draft / Pending", count: draftPending, color: "#fdc408" },
+      { key: "clarify", label: "Clarification", count: clarification, color: "#d97706" },
+      { key: "deferred", label: "Deferred", count: deferred, color: "#787166" },
+      { key: "rejected", label: "Rejected", count: rejected, color: "#dc2626" },
+    ];
+    const totalVersions = approved + draftPending + clarification + deferred + rejected;
+
+    return {
+      totalRetrievals,
+      totalSuccess,
+      totalFailed,
+      successRate,
+      approved,
+      draftPending,
+      clarification,
+      deferred,
+      rejected,
+      actionable,
+      openReports,
+      maxSourceCount,
+      donutSegments,
+      totalVersions,
+      recentActionable: sourceList
+        .filter((item) => isVisibleInFilter("reviewable", item.review_status))
+        .slice(0, 5),
+    };
+  }, [retrievalSources, overviewReviews, reviews, adminReports]);
+
+  const filteredRetrievals = useMemo(() => {
+    const q = retrievalSearch.trim().toLowerCase();
+    if (!q) return retrievals;
+    return retrievals.filter(
+      (ret) =>
+        ret.url.toLowerCase().includes(q) ||
+        ret.status.toLowerCase().includes(q) ||
+        (ret.error ?? "").toLowerCase().includes(q)
+    );
+  }, [retrievals, retrievalSearch]);
+
+  const jumpToReviewItem = (item: AdminReviewQueueItemDto) => {
+    const needsReload =
+      statusFilterRef.current !== "reviewable" ||
+      pageRef.current !== 0 ||
+      providerFilterRef.current.trim() !== "";
+    setActiveTab("reviews");
+    if (needsReload) {
+      pendingExpandIdRef.current = item.id;
+      setProviderFilter("");
+      handleFilterChange("reviewable");
+    } else {
+      void openReviewDetail(item.id);
+    }
+  };
+
+  const todayLabel = useMemo(
+    () =>
+      new Date().toLocaleDateString("en-MY", {
+        weekday: "short",
+        day: "numeric",
+        month: "short",
+        year: "numeric",
+      }),
+    []
+  );
+
+  // Donut geometry
+  const donutRadius = 56;
+  const donutCircumference = 2 * Math.PI * donutRadius;
+  let donutRunningOffset = 0;
+
   return (
-    <div className="page-admin">
-      <div className="page-header-row">
+    <div className="page-admin sp-admin-shell">
+      {/* Top Executive Header */}
+      <div className="sp-admin-header">
         <div>
-          <h2>Administrator Review Console</h2>
-          <p className="page-subtitle">
-            Inspect live source retrievals, LLM-extracted draft criteria, and Jev evidence before
-            publishing versions for student discovery.
+          <h2 className="sp-admin-title">Admin Console</h2>
+          <p className="sp-admin-date">
+            {todayLabel} · {retrievalSources.length} portals monitored ·{" "}
+            {dashboardStats.actionable} awaiting review
           </p>
         </div>
-        <div className="admin-header-actions">
-          <Button
-            variant="secondary"
-            size="sm"
+
+        <div className="sp-admin-header-right">
+          <div className="sp-admin-tabs" role="tablist" aria-label="Admin console sections">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "overview"}
+              className={`sp-admin-tab ${activeTab === "overview" ? "is-active" : ""}`}
+              onClick={() => setActiveTab("overview")}
+            >
+              <LayoutDashboard size={14} aria-hidden="true" />
+              <span>Overview</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "reviews"}
+              className={`sp-admin-tab ${activeTab === "reviews" ? "is-active" : ""}`}
+              onClick={() => setActiveTab("reviews")}
+            >
+              <ClipboardList size={14} aria-hidden="true" />
+              <span>Review Queue</span>
+              {dashboardStats.actionable > 0 && (
+                <span className="sp-admin-tab-pill">{dashboardStats.actionable}</span>
+              )}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "retrievals"}
+              className={`sp-admin-tab ${activeTab === "retrievals" ? "is-active" : ""}`}
+              onClick={() => setActiveTab("retrievals")}
+            >
+              <Globe size={14} aria-hidden="true" />
+              <span>Portals</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "reports"}
+              className={`sp-admin-tab ${activeTab === "reports" ? "is-active" : ""}`}
+              onClick={() => setActiveTab("reports")}
+            >
+              <Flag size={14} aria-hidden="true" />
+              <span>Reports</span>
+              {dashboardStats.openReports > 0 && (
+                <span className="sp-admin-tab-pill">{dashboardStats.openReports}</span>
+              )}
+            </button>
+          </div>
+
+          <button
+            type="button"
+            className="sp-admin-refresh-btn"
             onClick={handleRefreshAll}
             disabled={loadingReviews || loadingSources || loadingRetrievals}
           >
-            <RefreshCw size={14} style={{ marginRight: 6 }} />
-            Refresh
-          </Button>
-          <Badge variant="neutral">Admin Role: Authorized</Badge>
+            <RefreshCw
+              size={14}
+              className={loadingReviews || loadingSources ? "sp-spin" : ""}
+              aria-hidden="true"
+            />
+            <span>Refresh</span>
+          </button>
         </div>
       </div>
 
@@ -631,11 +1036,406 @@ export const AdminPage: React.FC = () => {
         </div>
       )}
 
-      {/* Section 1: Recent Ingestion Retrieval History */}
-      <Card
-        title="Portal Retrieval History"
-        subtitle="Select a scholarship portal below to inspect its dedicated crawl history"
-      >
+      {activeTab === "overview" && (
+        <>
+          {/* Row 1: 5 Soft-Tinted KPI Tiles + Quick Action Card */}
+          <div className="sp-admin-kpi-grid">
+            <button
+              type="button"
+              className="sp-admin-kpi-tile is-amber"
+              onClick={() => setActiveTab("retrievals")}
+            >
+              <span className="sp-admin-kpi-icon is-amber">
+                <Globe size={18} aria-hidden="true" />
+              </span>
+              <strong className="sp-admin-kpi-num">{retrievalSources.length}</strong>
+              <span className="sp-admin-kpi-label">Monitored Portals</span>
+              <span className="sp-admin-kpi-sub">{dashboardStats.totalRetrievals} total crawls</span>
+            </button>
+
+            <button
+              type="button"
+              className="sp-admin-kpi-tile is-gold"
+              onClick={() => {
+                handleFilterChange("reviewable");
+                setActiveTab("reviews");
+              }}
+            >
+              <span className="sp-admin-kpi-icon is-gold">
+                <ClipboardList size={18} aria-hidden="true" />
+              </span>
+              <strong className="sp-admin-kpi-num">{dashboardStats.actionable}</strong>
+              <span className="sp-admin-kpi-label">Actionable Queue</span>
+              <span className="sp-admin-kpi-sub">
+                {dashboardStats.clarification} clarifications
+              </span>
+            </button>
+
+            <button
+              type="button"
+              className="sp-admin-kpi-tile is-green"
+              onClick={() => {
+                handleFilterChange(VersionStatus.APPROVED);
+                setActiveTab("reviews");
+              }}
+            >
+              <span className="sp-admin-kpi-icon is-green">
+                <CheckCircle2 size={18} aria-hidden="true" />
+              </span>
+              <strong className="sp-admin-kpi-num">{dashboardStats.approved}</strong>
+              <span className="sp-admin-kpi-label">Approved Versions</span>
+              <span className="sp-admin-kpi-sub">Published to students</span>
+            </button>
+
+            <button
+              type="button"
+              className="sp-admin-kpi-tile is-neutral"
+              onClick={() => setActiveTab("retrievals")}
+            >
+              <span className="sp-admin-kpi-icon is-neutral">
+                <Activity size={18} aria-hidden="true" />
+              </span>
+              <strong className="sp-admin-kpi-num">
+                {dashboardStats.successRate !== null ? `${dashboardStats.successRate}%` : "-"}
+              </strong>
+              <span className="sp-admin-kpi-label">Crawl Health</span>
+              <span className="sp-admin-kpi-sub">
+                {dashboardStats.totalSuccess} ok · {dashboardStats.totalFailed} failed
+              </span>
+            </button>
+
+            <button
+              type="button"
+              className="sp-admin-kpi-tile is-rose"
+              onClick={() => setActiveTab("reports")}
+            >
+              <span className="sp-admin-kpi-icon is-rose">
+                <Flag size={18} aria-hidden="true" />
+              </span>
+              <strong className="sp-admin-kpi-num">{dashboardStats.openReports}</strong>
+              <span className="sp-admin-kpi-label">Open Reports</span>
+              <span className="sp-admin-kpi-sub">{adminReports.length} submitted total</span>
+            </button>
+
+            <div className="sp-admin-cta-tile">
+              <div className="sp-admin-cta-copy">
+                <h3>Review Pending Drafts</h3>
+                <p>Verify extracted rules against official snapshots before publishing.</p>
+              </div>
+              <button
+                type="button"
+                className="sp-admin-cta-btn"
+                onClick={() => {
+                  handleFilterChange("reviewable");
+                  setActiveTab("reviews");
+                }}
+              >
+                <span>Open Queue</span>
+                <ArrowRight size={14} aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+
+          {/* Row 2: Analytics — Grouped Bar Chart + Segmented Donut Chart */}
+          <div className="sp-admin-charts-grid">
+            <section className="sp-admin-panel" aria-label="Portal crawl activity">
+              <div className="sp-admin-panel-head">
+                <div>
+                  <h3 className="sp-admin-panel-title">Portal Crawl Activity</h3>
+                  <p className="sp-admin-panel-sub">Succeeded vs. failed retrievals per sponsor</p>
+                </div>
+                <button
+                  type="button"
+                  className="sp-admin-link-btn"
+                  onClick={() => setActiveTab("retrievals")}
+                >
+                  Inspect Portals
+                </button>
+              </div>
+
+              {retrievalSources.length === 0 ? (
+                <p className="text-sm text-muted">No scholarship portals configured yet.</p>
+              ) : (
+                <>
+                  <div className="sp-admin-barchart">
+                    {retrievalSources.map((src) => {
+                      const okPct = Math.round(
+                        (src.success_count / dashboardStats.maxSourceCount) * 100
+                      );
+                      const failPct = Math.round(
+                        (src.failed_count / dashboardStats.maxSourceCount) * 100
+                      );
+                      const shortName =
+                        src.source_name.length > 14
+                          ? `${src.source_name.slice(0, 13)}…`
+                          : src.source_name;
+                      return (
+                        <button
+                          key={src.source_id}
+                          type="button"
+                          className={`sp-admin-bar-col ${selectedSourceId === src.source_id ? "is-selected" : ""}`}
+                          onClick={() => {
+                            handleSelectSource(src.source_id);
+                            setActiveTab("retrievals");
+                          }}
+                          title={`${src.source_name}: ${src.success_count} succeeded, ${src.failed_count} failed`}
+                        >
+                          <div className="sp-admin-bar-pair">
+                            <div className="sp-admin-bar-track">
+                              <span
+                                className="sp-admin-bar-fill is-ok"
+                                style={{ height: `${Math.max(okPct, src.success_count > 0 ? 8 : 0)}%` }}
+                              />
+                            </div>
+                            <div className="sp-admin-bar-track">
+                              <span
+                                className="sp-admin-bar-fill is-fail"
+                                style={{ height: `${Math.max(failPct, src.failed_count > 0 ? 8 : 0)}%` }}
+                              />
+                            </div>
+                          </div>
+                          <span className="sp-admin-bar-val">{src.total_retrievals}</span>
+                          <span className="sp-admin-bar-name">{shortName}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="sp-admin-chart-legend">
+                    <span>
+                      <i className="sp-legend-dot is-ok" /> Succeeded ({dashboardStats.totalSuccess})
+                    </span>
+                    <span>
+                      <i className="sp-legend-dot is-fail" /> Failed ({dashboardStats.totalFailed})
+                    </span>
+                  </div>
+                </>
+              )}
+            </section>
+
+            <section className="sp-admin-panel" aria-label="Review queue breakdown">
+              <div className="sp-admin-panel-head">
+                <div>
+                  <h3 className="sp-admin-panel-title">Review Breakdown</h3>
+                  <p className="sp-admin-panel-sub">Distribution across candidate versions</p>
+                </div>
+                <span className="sp-admin-pill-muted">Live</span>
+              </div>
+
+              <div className="sp-admin-donut-wrap">
+                <div className="sp-admin-donut-svg-box">
+                  <svg viewBox="0 0 144 144" className="sp-admin-donut-svg" aria-hidden="true">
+                    <circle
+                      cx="72"
+                      cy="72"
+                      r={donutRadius}
+                      fill="none"
+                      stroke="rgba(12, 11, 8, 0.08)"
+                      strokeWidth="14"
+                    />
+                    {dashboardStats.totalVersions > 0 &&
+                      dashboardStats.donutSegments.map((seg) => {
+                        if (seg.count === 0) return null;
+                        const fraction = seg.count / dashboardStats.totalVersions;
+                        const segLen = Math.max(fraction * donutCircumference - 3, 2);
+                        const dashOffset = -donutRunningOffset;
+                        donutRunningOffset += fraction * donutCircumference;
+                        return (
+                          <circle
+                            key={seg.key}
+                            cx="72"
+                            cy="72"
+                            r={donutRadius}
+                            fill="none"
+                            stroke={seg.color}
+                            strokeWidth="14"
+                            strokeLinecap="round"
+                            strokeDasharray={`${segLen} ${donutCircumference}`}
+                            strokeDashoffset={dashOffset}
+                            transform="rotate(-90 72 72)"
+                          />
+                        );
+                      })}
+                  </svg>
+                  <div className="sp-admin-donut-center">
+                    <strong>{dashboardStats.totalVersions}</strong>
+                    <span>Total Items</span>
+                  </div>
+                </div>
+
+                <ul className="sp-admin-donut-legend">
+                  {dashboardStats.donutSegments.map((seg) => {
+                    const pct =
+                      dashboardStats.totalVersions > 0
+                        ? Math.round((seg.count / dashboardStats.totalVersions) * 100)
+                        : 0;
+                    return (
+                      <li key={seg.key}>
+                        <span className="sp-donut-swatch" style={{ backgroundColor: seg.color }} />
+                        <span className="sp-donut-pct">{pct}%</span>
+                        <span className="sp-donut-name">{seg.label}</span>
+                        <span className="sp-donut-count">{seg.count}</span>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+
+              <div className="sp-admin-panel-foot">
+                <span className="text-sm text-muted">
+                  Rule 3: All versions require human sign-off
+                </span>
+                <button
+                  type="button"
+                  className="sp-admin-cta-btn is-sm"
+                  onClick={() => setActiveTab("reviews")}
+                >
+                  <span>Manage Queue</span>
+                  <ArrowRight size={13} aria-hidden="true" />
+                </button>
+              </div>
+            </section>
+          </div>
+
+          {/* Row 3: Pending Review List (Left) + Recent Portal Retrievals Table (Right) */}
+          <div className="sp-admin-bottom-grid">
+            <section className="sp-admin-panel" aria-label="Recent actionable review items">
+              <div className="sp-admin-panel-head">
+                <h3 className="sp-admin-panel-title">Pending Reviews</h3>
+                <button
+                  type="button"
+                  className="sp-admin-link-btn"
+                  onClick={() => {
+                    handleFilterChange("reviewable");
+                    setActiveTab("reviews");
+                  }}
+                >
+                  View All
+                </button>
+              </div>
+
+              {loadingReviews && dashboardStats.recentActionable.length === 0 ? (
+                <p className="text-sm text-muted">Loading queue...</p>
+              ) : dashboardStats.recentActionable.length === 0 ? (
+                <p className="text-sm text-muted">All caught up! No pending reviews right now.</p>
+              ) : (
+                <div className="sp-admin-mini-list">
+                  {dashboardStats.recentActionable.map((item) => {
+                    const initials = item.provider
+                      .split(/\s+/)
+                      .slice(0, 2)
+                      .map((w) => w[0])
+                      .join("")
+                      .toUpperCase();
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        className="sp-admin-mini-row"
+                        onClick={() => jumpToReviewItem(item)}
+                      >
+                        <span className="sp-admin-mini-avatar" aria-hidden="true">
+                          {initials || "SP"}
+                        </span>
+                        <span className="sp-admin-mini-copy">
+                          <strong className="line-clamp-1">{item.title}</strong>
+                          <small>{item.provider}</small>
+                        </span>
+                        <VersionStatusBadge status={item.review_status} />
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+
+            <section className="sp-admin-panel" aria-label="Recent portal retrievals">
+              <div className="sp-admin-panel-head">
+                <div>
+                  <h3 className="sp-admin-panel-title">
+                    Recent Retrievals{selectedSource ? ` · ${selectedSource.source_name}` : ""}
+                  </h3>
+                </div>
+                <div className="sp-admin-table-tools">
+                  <div className="sp-admin-search-mini">
+                    <Search size={14} aria-hidden="true" />
+                    <input
+                      type="text"
+                      placeholder="Search URL or status…"
+                      value={retrievalSearch}
+                      onChange={(e) => setRetrievalSearch(e.target.value)}
+                      aria-label="Filter recent retrievals"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    className="sp-admin-link-btn"
+                    onClick={() => setActiveTab("retrievals")}
+                  >
+                    All Portals
+                  </button>
+                </div>
+              </div>
+
+              {loadingRetrievals ? (
+                <p className="text-sm text-muted">Loading retrieval history...</p>
+              ) : filteredRetrievals.length === 0 ? (
+                <p className="text-sm text-muted">
+                  No retrievals match for {selectedSource?.source_name ?? "this portal"}.
+                </p>
+              ) : (
+                <div className="sp-admin-table-wrap">
+                  <table className="sp-admin-table">
+                    <thead>
+                      <tr>
+                        <th>Target URL</th>
+                        <th>HTTP</th>
+                        <th>Retrieved</th>
+                        <th>Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredRetrievals.slice(0, 6).map((ret) => (
+                        <tr key={ret.id}>
+                          <td>
+                            <a
+                              href={ret.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="sp-admin-url-cell"
+                              title={ret.url}
+                            >
+                              {ret.url.replace(/^https?:\/\/(www\.)?/, "")}
+                              <ExternalLink size={11} aria-hidden="true" />
+                            </a>
+                          </td>
+                          <td className="font-mono">{ret.http_status_code ?? "-"}</td>
+                          <td>{formatDateTime(ret.retrieved_at)}</td>
+                          <td>
+                            {ret.status === RetrievalStatus.SUCCESS ? (
+                              <Badge variant="success">Success</Badge>
+                            ) : ret.status === RetrievalStatus.FAILED ? (
+                              <Badge variant="danger">Failed</Badge>
+                            ) : (
+                              <Badge variant="warning">{ret.status}</Badge>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          </div>
+        </>
+      )}
+
+      {/* Tab 2: Full Portal Retrieval History */}
+      {activeTab === "retrievals" && (
+        <Card
+          title="Portal Retrieval History"
+          subtitle="Select a scholarship portal below to inspect its dedicated crawl history"
+        >
         {retrievalSources.length > 0 && (
           <div className="review-filter-bar" role="group" aria-label="Scholarship source filter">
             {retrievalSources.map((src) => (
@@ -772,8 +1572,10 @@ export const AdminPage: React.FC = () => {
           </>
         )}
       </Card>
+      )}
 
-      {/* Section 2: Version Review Queue */}
+      {/* Tab 3: Full Scholarship Version Review Queue */}
+      {activeTab === "reviews" && (
       <Card
         title="Scholarship Version Review Queue"
         subtitle="Compare extracted draft fields against captured snapshots and record auditable sign-offs"
@@ -838,6 +1640,15 @@ export const AdminPage: React.FC = () => {
                 rev.review_status === VersionStatus.APPROVED ||
                 rev.review_status === VersionStatus.REJECTED;
               const isSubmitting = Boolean(submittingIds[rev.version_id ?? itemId]);
+              const isReextracting = Boolean(reextractingIds[itemId]);
+              const conflictWarnings = (detail?.extraction_warnings ?? []).filter(
+                (w) => w.code === "CROSS_SOURCE_CONFLICT"
+              );
+              const standardWarnings = (detail?.extraction_warnings ?? []).filter(
+                (w) => w.code !== "CROSS_SOURCE_CONFLICT"
+              );
+              const hasCrossSourceConflict = conflictWarnings.length > 0;
+              const selectedSnapDoc = selectedSnapshotDocById[itemId] ?? "all";
 
               return (
                 <div key={itemId} className="review-card">
@@ -882,24 +1693,42 @@ export const AdminPage: React.FC = () => {
                       <div className="jev-confidence-score">
                         Linked checks: <strong>{rev.evidence_check_count}</strong>
                       </div>
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        onClick={() => void handleToggleDetail(itemId)}
-                      >
-                        {isExpanded ? (
-                          <>
-                            Hide Details <ChevronUp size={14} style={{ marginLeft: 4 }} />
-                          </>
-                        ) : (
-                          <>
-                            {isClarificationOnly
-                              ? "Inspect Clarification & Snapshot"
-                              : "Inspect Draft & Snapshot"}{" "}
-                            <ChevronDown size={14} style={{ marginLeft: 4 }} />
-                          </>
+                      <div className="sp-review-header-btns">
+                        {rev.retrieval_id && !isTerminal && (
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            disabled={isReextracting || isSubmitting}
+                            onClick={() => void handleReextract(rev.retrieval_id!, itemId)}
+                          >
+                            <RefreshCw
+                              size={13}
+                              className={isReextracting ? "sp-spin" : ""}
+                              style={{ marginRight: 5 }}
+                              aria-hidden="true"
+                            />
+                            {isReextracting ? "Re-extracting..." : "Re-extract"}
+                          </Button>
                         )}
-                      </Button>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => void handleToggleDetail(itemId)}
+                        >
+                          {isExpanded ? (
+                            <>
+                              Hide Details <ChevronUp size={14} style={{ marginLeft: 4 }} />
+                            </>
+                          ) : (
+                            <>
+                              {isClarificationOnly
+                                ? "Inspect Clarification & Snapshot"
+                                : "Inspect Draft & Snapshot"}{" "}
+                              <ChevronDown size={14} style={{ marginLeft: 4 }} />
+                            </>
+                          )}
+                        </Button>
+                      </div>
                     </div>
                   </div>
 
@@ -915,6 +1744,96 @@ export const AdminPage: React.FC = () => {
                             <p className="review-detail-description">{detail.description}</p>
                           )}
 
+                          {conflictWarnings.length > 0 && (
+                            <div className="sp-conflict-stack" role="alert" aria-label="Cross-source conflicts">
+                              {conflictWarnings.map((w, idx) => {
+                                const parsed = isConflictDetails(w.details) ? w.details : null;
+                                const higher = parsed?.higher_precedence ?? null;
+                                const lower = parsed?.lower_precedence ?? null;
+                                return (
+                                  <div key={`conflict-${idx}`} className="sp-conflict-card">
+                                    <div className="sp-conflict-head">
+                                      <AlertCircle size={15} aria-hidden="true" />
+                                      <strong>
+                                        Cross-Source Conflict
+                                        {w.field ? `: ${w.field}` : ""}
+                                        {parsed?.study_level_scope && parsed.study_level_scope.length > 0
+                                          ? ` (${parsed.study_level_scope.join(", ")})`
+                                          : ""}
+                                      </strong>
+                                      <span className="sp-conflict-blocker-tag">
+                                        Publish Blocker
+                                      </span>
+                                    </div>
+                                    {higher && lower ? (
+                                      <div className="sp-conflict-compare-grid">
+                                        <div className="sp-conflict-side is-retained">
+                                          <div className="sp-conflict-side-head">
+                                            <span className="sp-conflict-rank">
+                                              Retained (Higher Precedence)
+                                            </span>
+                                            <ProvenancePill
+                                              sourceType={higher.source_type}
+                                              sourceUrl={higher.url}
+                                              sourceDocHash={higher.content_hash}
+                                            />
+                                          </div>
+                                          <code className="sp-conflict-val">
+                                            {higher.operator} {formatRuleValue(higher.value)}
+                                          </code>
+                                          {higher.source_excerpt && (
+                                            <blockquote className="crit-excerpt">
+                                              "{higher.source_excerpt}"
+                                            </blockquote>
+                                          )}
+                                        </div>
+                                        <div className="sp-conflict-side is-competing">
+                                          <div className="sp-conflict-side-head">
+                                            <span className="sp-conflict-rank">
+                                              Competing Source
+                                            </span>
+                                            <ProvenancePill
+                                              sourceType={lower.source_type}
+                                              sourceUrl={lower.url}
+                                              sourceDocHash={lower.content_hash}
+                                            />
+                                          </div>
+                                          <code className="sp-conflict-val">
+                                            {lower.operator} {formatRuleValue(lower.value)}
+                                          </code>
+                                          {lower.source_excerpt && (
+                                            <blockquote className="crit-excerpt">
+                                              "{lower.source_excerpt}"
+                                            </blockquote>
+                                          )}
+                                        </div>
+                                      </div>
+                                    ) : (
+                                      <p className="sp-conflict-fallback">{w.message}</p>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+
+                          {standardWarnings.length > 0 && (
+                            <div className="sp-review-warnings" role="status" aria-label="Extraction warnings">
+                              {standardWarnings.map((w, idx) => (
+                                <span
+                                  key={`${w.code}-${idx}`}
+                                  className={`sp-warning-pill is-${w.severity || "warning"}`}
+                                  title={w.code}
+                                >
+                                  <AlertCircle size={13} aria-hidden="true" />
+                                  <span>
+                                    <strong>{w.code.replace(/_/g, " ")}:</strong> {w.message}
+                                  </span>
+                                </span>
+                              ))}
+                            </div>
+                          )}
+
                           {detail.clarification_notes.length > 0 && (
                             <div className="alert-banner warning-banner">
                               <HelpCircle size={18} />
@@ -925,13 +1844,97 @@ export const AdminPage: React.FC = () => {
                             </div>
                           )}
 
+                          {(detail.field_restrictions ||
+                            (detail.study_destinations && detail.study_destinations.length > 0) ||
+                            Boolean(detail.coverage_details?.bond_summary)) && (
+                            <div className="sp-field-restrictions-box">
+                              {detail.field_restrictions?.excluded_fields &&
+                                detail.field_restrictions.excluded_fields.length > 0 && (
+                                  <div className="sp-fr-row">
+                                    <span className="sp-fr-label">
+                                      Excluded Fields
+                                      {detail.field_restrictions.excluded_applies_to_levels &&
+                                      detail.field_restrictions.excluded_applies_to_levels.length > 0
+                                        ? ` (${detail.field_restrictions.excluded_applies_to_levels.join(", ")})`
+                                        : ""}
+                                      :
+                                    </span>
+                                    <div className="sp-fr-chips">
+                                      {detail.field_restrictions.excluded_fields.map((field) => (
+                                        <span key={field} className="sp-excl-chip">
+                                          {field}
+                                        </span>
+                                      ))}
+                                    </div>
+                                    {detail.field_restrictions.exception_note && (
+                                      <span className="sp-fr-note">
+                                        {detail.field_restrictions.exception_note}
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+
+                              {detail.field_restrictions?.eligible_fields &&
+                                detail.field_restrictions.eligible_fields.length > 0 && (
+                                  <div className="sp-fr-row">
+                                    <span className="sp-fr-label">
+                                      Eligible Fields ({detail.field_restrictions.eligible_fields.length}):
+                                    </span>
+                                    <div className="sp-fr-chips">
+                                      {detail.field_restrictions.eligible_fields
+                                        .slice(0, 12)
+                                        .map((field) => (
+                                          <span key={field} className="sp-elig-chip">
+                                            {field}
+                                          </span>
+                                        ))}
+                                      {detail.field_restrictions.eligible_fields.length > 12 && (
+                                        <span className="sp-fr-note">
+                                          +{detail.field_restrictions.eligible_fields.length - 12} more
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                )}
+
+                              {detail.study_destinations && detail.study_destinations.length > 0 && (
+                                <div className="sp-fr-row">
+                                  <span className="sp-fr-label">Study Destinations:</span>
+                                  <span className="sp-fr-text">
+                                    {detail.study_destinations.join(", ")}
+                                  </span>
+                                </div>
+                              )}
+
+                              {typeof detail.coverage_details?.bond_summary === "string" &&
+                                detail.coverage_details.bond_summary.trim() !== "" && (
+                                  <div className="sp-fr-row">
+                                    <span className="sp-fr-label">Service Bond:</span>
+                                    <span className="sp-fr-text">
+                                      {detail.coverage_details.bond_summary}
+                                    </span>
+                                  </div>
+                                )}
+                            </div>
+                          )}
+
                           {detail.version_id && !isTerminal && (editingId===itemId
                             ? <DraftEditor key={itemId} detail={detail} busy={isSubmitting}
                                 cancel={()=>setEditingId(null)}
                                 save={(payload,verify)=>void changeDraft(itemId,verify,payload)}/>
                             : <div className="review-edit-actions">
-                                <Button size="sm" disabled={isSubmitting} onClick={()=>setEditingId(itemId)}>Edit Draft</Button>
-                                <Button size="sm" disabled={isSubmitting} onClick={()=>void changeDraft(itemId,true)}>Re-verify Evidence</Button>
+                                <Button size="sm" disabled={isSubmitting || isReextracting} onClick={()=>setEditingId(itemId)}>Edit Draft</Button>
+                                <Button size="sm" disabled={isSubmitting || isReextracting} onClick={()=>void changeDraft(itemId,true)}>Re-verify Evidence</Button>
+                                {detail.retrieval_id && (
+                                  <Button
+                                    size="sm"
+                                    variant="secondary"
+                                    disabled={isSubmitting || isReextracting}
+                                    onClick={() => void handleReextract(detail.retrieval_id!, itemId)}
+                                  >
+                                    {isReextracting ? "Re-extracting..." : "Re-extract Snapshot"}
+                                  </Button>
+                                )}
                               </div>)}
 
                           <div className="review-detail-grid">
@@ -944,25 +1947,54 @@ export const AdminPage: React.FC = () => {
                                   No structured requirements attached.
                                 </p>
                               ) : (
-                                <div className="extracted-criteria-list">
-                                  {detail.requirements.map((req) => (
-                                    <div key={req.id} className="extracted-crit-item">
-                                      <div className="crit-item-head">
-                                        <strong>
-                                          {req.type}{" "}
-                                          {req.is_mandatory ? "(Mandatory)" : "(Optional)"}
-                                          {req.is_subjective ? " • Subjective" : ""}
-                                        </strong>
-                                        <code>
-                                          {req.operator} {formatRuleValue(req.value)}
-                                        </code>
+                                <div className="sp-tier-groups">
+                                  {groupByStudyLevel(detail.requirements).map((group) => (
+                                    <div key={group.label} className="sp-tier-group">
+                                      <div className="sp-tier-group-head">
+                                        <span className="sp-tier-badge">{group.label}</span>
+                                        <span className="sp-tier-count">
+                                          {group.items.length} rule{group.items.length === 1 ? "" : "s"}
+                                        </span>
                                       </div>
-                                      <VerificationEvidence insight={detail.requirement_verifications?.find(v=>v.requirement_id===req.id)}/>
-                                      {req.source_excerpt && (
-                                        <blockquote className="crit-excerpt">
-                                          "{req.source_excerpt}"
-                                        </blockquote>
-                                      )}
+                                      <div className="extracted-criteria-list">
+                                        {group.items.map((req) => {
+                                          const insight = detail.requirement_verifications?.find(
+                                            (v) => v.requirement_id === req.id
+                                          );
+                                          return (
+                                            <div key={req.id} className="extracted-crit-item">
+                                              <div className="crit-item-head">
+                                                <div className="sp-crit-head-left">
+                                                  <strong>
+                                                    {req.type}{" "}
+                                                    {req.is_mandatory ? "(Mandatory)" : "(Optional)"}
+                                                    {req.is_subjective ? " · Subjective" : ""}
+                                                  </strong>
+                                                  <ProvenancePill
+                                                    sourceType={insight?.source_type}
+                                                    sourceUrl={insight?.source_url}
+                                                    sourceDocHash={insight?.source_doc_hash}
+                                                  />
+                                                </div>
+                                                <code>
+                                                  {req.operator} {formatRuleValue(req.value)}
+                                                </code>
+                                              </div>
+                                              {req.uncertainty_note && (
+                                                <p className="sp-crit-uncertainty">
+                                                  {req.uncertainty_note}
+                                                </p>
+                                              )}
+                                              <VerificationEvidence insight={insight} />
+                                              {req.source_excerpt && (
+                                                <blockquote className="crit-excerpt">
+                                                  "{req.source_excerpt}"
+                                                </blockquote>
+                                              )}
+                                            </div>
+                                          );
+                                        })}
+                                      </div>
                                     </div>
                                   ))}
                                 </div>
@@ -978,12 +2010,22 @@ export const AdminPage: React.FC = () => {
                               ) : (
                                 <ul className="review-doc-list">
                                   {detail.required_documents.map((doc) => (
-                                    <li key={doc.id}>
-                                      <strong>{doc.name}</strong>{" "}
-                                      {doc.is_mandatory ? "(Mandatory)" : "(Optional)"}
-                                      {doc.format_instructions
-                                        ? `: ${doc.format_instructions}`
-                                        : ""}
+                                    <li key={doc.id} className="sp-review-doc-row">
+                                      <div>
+                                        <span className="sp-tier-badge is-inline">
+                                          {getScopeLabel(doc.study_level_scope)}
+                                        </span>{" "}
+                                        <strong>{doc.name}</strong>{" "}
+                                        {doc.is_mandatory ? "(Mandatory)" : "(Optional)"}
+                                        {doc.format_instructions
+                                          ? `: ${doc.format_instructions}`
+                                          : ""}
+                                      </div>
+                                      <ProvenancePill
+                                        sourceType={doc.source_type}
+                                        sourceUrl={doc.source_url}
+                                        sourceDocHash={doc.source_doc_hash}
+                                      />
                                     </li>
                                   ))}
                                 </ul>
@@ -997,11 +2039,78 @@ export const AdminPage: React.FC = () => {
                               </span>
                               {detail.content_hash && (
                                 <div className="text-sm font-mono" style={{ marginBottom: "0.4rem" }}>
-                                  Hash: {detail.content_hash}
+                                  Bundle Hash: {detail.content_hash}
+                                </div>
+                              )}
+                              {detail.source_documents && detail.source_documents.length > 0 && (
+                                <div
+                                  className="sp-source-docs-bar"
+                                  role="group"
+                                  aria-label="Crawled source documents"
+                                >
+                                  {detail.source_documents.length > 1 && (
+                                    <button
+                                      type="button"
+                                      className={`sp-source-doc-chip ${selectedSnapDoc === "all" ? "is-active" : ""}`}
+                                      onClick={() =>
+                                        setSelectedSnapshotDocById((prev) => ({
+                                          ...prev,
+                                          [itemId]: "all",
+                                        }))
+                                      }
+                                    >
+                                      All Docs ({detail.source_documents.length})
+                                    </button>
+                                  )}
+                                  {detail.source_documents.map((sdoc) => {
+                                    const active =
+                                      selectedSnapDoc === sdoc.doc_id ||
+                                      (detail.source_documents!.length === 1 &&
+                                        selectedSnapDoc === "all");
+                                    return (
+                                      <div
+                                        key={sdoc.doc_id}
+                                        className={`sp-source-doc-chip-wrap ${active ? "is-active" : ""}`}
+                                      >
+                                        <button
+                                          type="button"
+                                          className={`sp-source-doc-chip ${active ? "is-active" : ""}`}
+                                          onClick={() =>
+                                            setSelectedSnapshotDocById((prev) => ({
+                                              ...prev,
+                                              [itemId]: sdoc.doc_id,
+                                            }))
+                                          }
+                                          title={sdoc.title || sdoc.url}
+                                        >
+                                          <span>{formatSourceTypeLabel(sdoc.source_type)}</span>
+                                          {sdoc.content_hash && (
+                                            <code>{sdoc.content_hash.slice(0, 8)}</code>
+                                          )}
+                                        </button>
+                                        {sdoc.url && (
+                                          <a
+                                            href={sdoc.url}
+                                            target="_blank"
+                                            rel="noreferrer"
+                                            className="sp-source-doc-ext"
+                                            aria-label={`Open ${formatSourceTypeLabel(sdoc.source_type)} source URL`}
+                                            title={sdoc.url}
+                                          >
+                                            <ExternalLink size={11} aria-hidden="true" />
+                                          </a>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
                                 </div>
                               )}
                               <pre className="snapshot-preview-box">
-                                {detail.cleaned_snapshot || "No cleaned source snapshot linked."}
+                                {getSelectedSnapshotSlice(
+                                  detail.cleaned_snapshot,
+                                  detail.source_documents,
+                                  selectedSnapDoc
+                                )}
                               </pre>
 
                               {detail.evidence_checks.length > 0 && (
@@ -1013,7 +2122,14 @@ export const AdminPage: React.FC = () => {
                                     {detail.evidence_checks.map((ev) => (
                                       <div key={ev.id} className="extracted-crit-item">
                                         <div className="crit-item-head">
-                                          <JevVerdictBadge verdict={ev.jev_label} />
+                                          <div className="sp-crit-head-left">
+                                            <JevVerdictBadge verdict={ev.jev_label} />
+                                            <ProvenancePill
+                                              sourceType={ev.source_type}
+                                              sourceUrl={ev.source_url}
+                                              sourceDocHash={ev.source_doc_hash}
+                                            />
+                                          </div>
                                           <span className="text-sm">
                                             Confidence: {(ev.confidence * 100).toFixed(0)}%
                                           </span>
@@ -1111,6 +2227,25 @@ export const AdminPage: React.FC = () => {
                           }
                           disabled={isTerminal || isSubmitting}
                         />
+                        {hasCrossSourceConflict && !isTerminal && (
+                          <label className="sp-conflict-ack-label">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(ackConflictsById[rev.version_id ?? itemId])}
+                              onChange={(e) => {
+                                const key = rev.version_id ?? itemId;
+                                setAckConflictsById((prev) => ({
+                                  ...prev,
+                                  [key]: e.target.checked,
+                                }));
+                              }}
+                              disabled={isSubmitting}
+                            />
+                            <span>
+                              Acknowledge cross-source conflict(s) and publish higher-precedence values (notes required)
+                            </span>
+                          </label>
+                        )}
                       </div>
                       <div className="action-buttons-group">
                         <Button
@@ -1161,8 +2296,10 @@ export const AdminPage: React.FC = () => {
           />
         )}
       </Card>
+      )}
 
-      <AdminSupportReportsSection />
+      {/* Tab 4: Student Support Reports */}
+      {activeTab === "reports" && <AdminSupportReportsSection />}
     </div>
   );
 };

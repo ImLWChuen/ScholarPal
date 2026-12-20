@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.domain.shared_enums import (
     FreshnessStatus,
@@ -55,6 +55,20 @@ class SourceRead(SourceBase):
 # ---------------------------------------------------------------------------
 # Retrieval & Claim Schemas
 # ---------------------------------------------------------------------------
+class SourceDocumentEntry(BaseModel):
+    model_config = ConfigDict(from_attributes=True, extra="allow")
+
+    doc_id: str = Field(..., min_length=1, max_length=64)
+    source_type: str = Field(..., min_length=1, max_length=32)
+    url: str = ""
+    title: str | None = None
+    http_status: int | None = None
+    content_hash: str | None = Field(default=None, max_length=64)
+    char_start: int | None = Field(default=None, ge=0)
+    char_end: int | None = Field(default=None, ge=0)
+    warnings: list[str] = Field(default_factory=list)
+
+
 class RetrievalBase(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -65,6 +79,16 @@ class RetrievalBase(BaseModel):
     error: str | None = None
     content_hash: str | None = Field(default=None, max_length=64)
     cleaned_snapshot: str | None = None
+    source_documents: list[dict[str, Any]] | None = None
+
+    @field_validator("source_documents", mode="before")
+    @classmethod
+    def validate_source_documents(cls, val: Any) -> list[dict[str, Any]] | None:
+        if val is None:
+            return None
+        if not isinstance(val, list):
+            raise ValueError("source_documents must be a list of document manifest entries.")
+        return [SourceDocumentEntry.model_validate(entry).model_dump(mode="json") for entry in val]
 
 
 class RetrievalCreate(RetrievalBase):

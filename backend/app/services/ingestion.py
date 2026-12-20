@@ -18,6 +18,7 @@ from app.clients.evidence_verifier import EvidenceVerifier
 from app.clients.llm.client import LLMClient, LLMExtractionError
 from app.core.config import settings
 from app.domain.extraction_review.models import ExtractionReview
+from app.domain.extraction_review.schemas import CycleStatus
 from app.domain.scholarship_discovery.models import (
     Retrieval,
     ScholarshipVersion,
@@ -34,6 +35,8 @@ from app.repositories.retrieval_repository import (
 from app.services.base import BaseService
 
 _MULTI_BLANK_RE = re.compile(r"\n{3,}")
+_SOURCE_DOC_MARKER_RE = re.compile(r"^<<<SOURCE_DOC\s+([^>]+)>>>\s*$", re.MULTILINE)
+_SOURCE_DOC_ATTR_RE = re.compile(r'([a-zA-Z_]+)="([^"]*)"')
 _CLAUSE_SPLIT_RE = re.compile(r"[\n.!?;,]+|\b(?:while|whereas|however|but)\b", re.IGNORECASE)
 _CLOSED_CYCLE_RE = re.compile(
     r"\b(?:closed|ended|previous|past|expired|tutup|ditutup|tamat)\b",
@@ -45,15 +48,39 @@ _OPEN_CYCLE_RE = re.compile(
 )
 _EXPLICIT_INTAKE_PATTERNS = (
     re.compile(
-        r"\b(20\d{2}(?:\s*/\s*20\d{2})?)\s+(?:intake|session|cycle|ambilan|sesi)\b",
+        r"\b(20\d{2}(?:\s*/\s*20\d{2})?)\s+(?:intake|session|cycle|entry|entrance|ambilan|sesi)\b",
         re.IGNORECASE,
     ),
     re.compile(
-        r"\b(?:intake|application\s+cycle|session|ambilan|sesi)\s*[:\-]?\s*(20\d{2}(?:\s*/\s*20\d{2})?)\b",
+        r"\b(?:intake|application\s+cycle|session|entry|entrance|ambilan|sesi)\s*[:\-]?\s*"
+        r"(20\d{2}(?:\s*/\s*20\d{2})?)\b",
         re.IGNORECASE,
     ),
+    re.compile(r"(20\d{2})年(?:度|申请|申請|奖学金|獎學金|助学金|助學金|贷学金|貸學金)"),
 )
+_MONTH_TOKEN = (
+    r"(?:January|February|March|April|May|June|July|August|September|October|November|December"
+    r"|Januari|Februari|Mac|Mei|Jun|Julai|Ogos|Oktober|Disember)"
+)
+_MONTH_SPAN = rf"{_MONTH_TOKEN}(?:\s*(?:/|-|to|and|&)\s*{_MONTH_TOKEN})*"
+_RECURRING_MARKER = r"(?:yearly|annually|every\s+year|each\s+year|annual|tahunan)"
+_RECURRING_ENTRY_RE = re.compile(
+    rf"(?:\bin\s+)?(?P<months>{_MONTH_SPAN})\s*,?\s*{_RECURRING_MARKER}"
+    rf"|{_RECURRING_MARKER}\s*(?:in\s+|every\s+)?(?P<months_after>{_MONTH_SPAN})",
+    re.IGNORECASE,
+)
+_SCOPE_PAREN_RE = re.compile(r"^\(\s*(?:for\s+)?([^()]{2,80}?)\s*\)$", re.IGNORECASE)
+_HAS_EXPLICIT_YEAR_RE = re.compile(r"\b20\d{2}\b")
 _PLACEHOLDER_CYCLES = {"", "tbd", "unknown", "n/a", "na", "none", "unspecified", "null"}
+
+
+@dataclass(frozen=True)
+class CycleResolution:
+    """Resolved application cycle label, explicitness status, and conflict indicator."""
+
+    application_cycle: str | None
+    cycle_status: CycleStatus
+    has_explicit_conflict: bool = False
 
 
 class SourceNotFoundError(LookupError):
@@ -117,6 +144,104 @@ def compute_content_hash(
     return hashlib.sha256(canonical_payload.encode("utf-8")).hexdigest()
 
 
+def compute_bundle_content_hash(
+    source_documents: Sequence[dict[str, Any]] | None,
+) -> str | None:
+    """
+    Compute deterministic bundle hash matching crawler/crawler/pipelines.py.
+    Single main_html documents return their direct content_hash for legacy parity;
+    multi-document bundles hash the ordered (doc_id, content_hash) manifest.
+    """
+    if not source_documents:
+        return None
+    valid = [
+        doc
+        for doc in source_documents
+        if isinstance(doc, dict) and doc.get("doc_id") and doc.get("content_hash")
+    ]
+    if not valid:
+        return None
+    if len(valid) == 1 and valid[0].get("source_type") == "main_html":
+        return str(valid[0]["content_hash"]).strip().lower()
+    manifest = "\n".join(
+        f"{doc['doc_id']}:{str(doc['content_hash']).strip().lower()}" for doc in valid
+    )
+    return hashlib.sha256(manifest.encode("utf-8")).hexdigest()
+
+
+def parse_source_document_markers(snapshot: str | None) -> list[dict[str, Any]]:
+    """
+    Parse explicit ``<<<SOURCE_DOC ...>>>`` section boundaries from a bundled snapshot
+    into structured manifest entries with exact ``char_start`` and ``char_end`` spans.
+    """
+    if not snapshot:
+        return []
+    matches = list(_SOURCE_DOC_MARKER_RE.finditer(snapshot))
+    if not matches:
+        return []
+    docs: list[dict[str, Any]] = []
+    for idx, match in enumerate(matches):
+        attrs = dict(_SOURCE_DOC_ATTR_RE.findall(match.group(1)))
+        body_start = match.end()
+        if body_start < len(snapshot) and snapshot[body_start] == "\n":
+            body_start += 1
+        next_start = matches[idx + 1].start() if idx + 1 < len(matches) else len(snapshot)
+        body_end = next_start
+        while body_end > body_start and snapshot[body_end - 1] in "\n\r":
+            body_end -= 1
+        body_text = snapshot[body_start:body_end]
+        doc_hash = (attrs.get("hash") or "").strip().lower() or compute_content_hash(body_text)
+        docs.append(
+            {
+                "doc_id": attrs.get("id") or f"doc_{idx + 1}",
+                "source_type": attrs.get("type") or ("main_html" if idx == 0 else "faq_html"),
+                "url": attrs.get("url") or "",
+                "title": attrs.get("title") or None,
+                "http_status": None,
+                "content_hash": doc_hash,
+                "char_start": body_start,
+                "char_end": body_end,
+                "warnings": [],
+            }
+        )
+    return docs
+
+
+def resolve_retrieval_source_documents(retrieval: Retrieval | None) -> list[dict[str, Any]]:
+    """
+    Return the ordered source_documents manifest for a Retrieval, falling back cleanly
+    to parsed ``<<<SOURCE_DOC>>>`` markers or a single ``doc_main`` entry for legacy rows
+    where ``source_documents`` is NULL.
+    """
+    if retrieval is None:
+        return []
+    if retrieval.source_documents:
+        return [dict(doc) for doc in retrieval.source_documents if isinstance(doc, dict)]
+    snapshot = retrieval.cleaned_snapshot or ""
+    parsed = parse_source_document_markers(snapshot)
+    if parsed:
+        for entry in parsed:
+            if not entry.get("url"):
+                entry["url"] = retrieval.url
+        return parsed
+    return [
+        {
+            "doc_id": "doc_main",
+            "source_type": "main_html",
+            "url": retrieval.url,
+            "title": None,
+            "http_status": retrieval.http_status_code,
+            "content_hash": (
+                retrieval.content_hash
+                or (compute_content_hash(snapshot) if snapshot.strip() else None)
+            ),
+            "char_start": 0,
+            "char_end": len(snapshot),
+            "warnings": [],
+        }
+    ]
+
+
 def _normalize_cycle_label(cycle: str | None) -> str | None:
     if cycle is None:
         return None
@@ -164,6 +289,158 @@ def _analyze_source_cycles(text: str) -> tuple[str | None, bool]:
     return None, has_cycle_mentions
 
 
+def _format_month_span(raw: str) -> str:
+    cleaned = " ".join(raw.split()).strip()
+    cleaned = re.sub(r"\s*/\s*", "/", cleaned)
+    cleaned = re.sub(r"\s*-\s*", "-", cleaned)
+    return re.sub(
+        _MONTH_TOKEN,
+        lambda m: m.group(0).capitalize(),
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+
+
+def _format_cycle_scope(raw_scope: str) -> str:
+    cleaned = " ".join(raw_scope.split()).strip()
+    cleaned = re.sub(r"\s+studies$", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\s+programmes?$", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\s*/\s*", "/", cleaned)
+    return cleaned.strip()
+
+
+def extract_recurring_application_cycle(text: str) -> str | None:
+    """
+    Detect recurring/annual application cycle schedules when no explicit calendar year is stated
+    (e.g. 'In March / April, yearly (for Foundation / A-Level studies) In June, yearly').
+    Returns None when no month-anchored recurring pattern is present.
+    """
+    if not text or not text.strip():
+        return None
+
+    lines = [line.strip() for line in text.replace("\r\n", "\n").splitlines() if line.strip()]
+    entries: list[str] = []
+    seen_entries: set[str] = set()
+
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        matches = list(_RECURRING_ENTRY_RE.finditer(line))
+        if not matches:
+            i += 1
+            continue
+
+        for idx, match in enumerate(matches):
+            raw_months = match.group("months") or match.group("months_after")
+            if not raw_months:
+                continue
+            months_label = _format_month_span(raw_months)
+            scope: str | None = None
+
+            # Check inline parenthetical scope immediately after match on the same line
+            trailing = line[match.end() :].strip()
+            inline_scope = re.match(r"^\(\s*(?:for\s+)?([^()]{2,80}?)\s*\)", trailing, re.I)
+            if inline_scope:
+                scope = _format_cycle_scope(inline_scope.group(1))
+            elif idx == len(matches) - 1 and i + 1 < len(lines):
+                # Check next non-empty line for parenthetical scope like "(for Foundation studies)"
+                next_scope = _SCOPE_PAREN_RE.match(lines[i + 1])
+                if next_scope:
+                    scope = _format_cycle_scope(next_scope.group(1))
+                    i += 1
+
+            entry = f"{months_label} ({scope})" if scope else months_label
+            if entry.lower() not in seen_entries:
+                seen_entries.add(entry.lower())
+                entries.append(entry)
+        i += 1
+
+    if not entries:
+        return None
+    summary = "Annual: " + ", ".join(entries)
+    return summary[:160].rstrip(", ")
+
+
+def _looks_recurring_cycle(cycle: str) -> bool:
+    if _HAS_EXPLICIT_YEAR_RE.search(cycle):
+        return False
+    lowered = cycle.lower()
+    return bool(
+        re.search(_RECURRING_MARKER, lowered, re.IGNORECASE)
+        or re.search(_MONTH_TOKEN, cycle, re.IGNORECASE)
+    )
+
+
+def resolve_cycle_info(
+    source_text: str,
+    model_cycle: str | None = None,
+    model_cycle_status: CycleStatus | str | None = None,
+) -> CycleResolution:
+    """
+    Resolve an intake cycle together with its explicitness status.
+    Prevents untrusted LLM output from overriding explicit closed-only or conflicting
+    year declarations, while supporting recurring annual schedules without exact dates.
+    """
+    source_cycle, has_cycle_mentions = _analyze_source_cycles(source_text)
+    normalized_model = _normalize_cycle_label(model_cycle)
+
+    parsed_model_status: CycleStatus | None = None
+    if isinstance(model_cycle_status, CycleStatus):
+        parsed_model_status = model_cycle_status
+    elif isinstance(model_cycle_status, str) and model_cycle_status.strip():
+        try:
+            parsed_model_status = CycleStatus(model_cycle_status.strip().upper())
+        except ValueError:
+            parsed_model_status = None
+
+    if source_cycle is not None:
+        return CycleResolution(source_cycle, CycleStatus.EXPLICIT, False)
+    if has_cycle_mentions:
+        has_closed_marker = bool(_CLOSED_CYCLE_RE.search(source_text))
+        has_open_marker = bool(_OPEN_CYCLE_RE.search(source_text))
+        if has_closed_marker and not has_open_marker:
+            return CycleResolution(None, CycleStatus.CLOSED, True)
+        return CycleResolution(None, CycleStatus.UNSPECIFIED, True)
+
+    if parsed_model_status == CycleStatus.CLOSED:
+        return CycleResolution(normalized_model, CycleStatus.CLOSED, False)
+
+    if bool(_CLOSED_CYCLE_RE.search(source_text)) and not bool(_OPEN_CYCLE_RE.search(source_text)):
+        if re.search(
+            r"\b(?:applications?\s+(?:are\s+)?closed|intake\s+closed|"
+            r"permohonan\s+(?:telah\s+)?ditutup|tutup\s+permohonan)\b",
+            source_text,
+            re.IGNORECASE,
+        ):
+            return CycleResolution(normalized_model, CycleStatus.CLOSED, False)
+
+    recurring_source = extract_recurring_application_cycle(source_text)
+    if recurring_source is not None:
+        if normalized_model and (
+            parsed_model_status == CycleStatus.RECURRING_NO_EXACT_DATE
+            or _looks_recurring_cycle(normalized_model)
+        ):
+            return CycleResolution(
+                normalized_model[:160],
+                CycleStatus.RECURRING_NO_EXACT_DATE,
+                False,
+            )
+        return CycleResolution(recurring_source, CycleStatus.RECURRING_NO_EXACT_DATE, False)
+
+    if normalized_model is not None:
+        if parsed_model_status == CycleStatus.RECURRING_NO_EXACT_DATE or _looks_recurring_cycle(
+            normalized_model
+        ):
+            return CycleResolution(
+                normalized_model[:160],
+                CycleStatus.RECURRING_NO_EXACT_DATE,
+                False,
+            )
+        return CycleResolution(normalized_model, CycleStatus.EXPLICIT, False)
+
+    return CycleResolution(None, CycleStatus.UNSPECIFIED, False)
+
+
 def resolve_application_cycle(
     source_text: str,
     model_cycle: str | None = None,
@@ -172,14 +449,7 @@ def resolve_application_cycle(
     Resolve an intake cycle while preventing untrusted LLM output from overriding
     explicit source signals (closed-only cycles, ambiguous cycles, or another open cycle).
     """
-    source_cycle, has_cycle_mentions = _analyze_source_cycles(source_text)
-    normalized_model = _normalize_cycle_label(model_cycle)
-
-    if source_cycle is not None:
-        return source_cycle
-    if has_cycle_mentions:
-        return None
-    return normalized_model
+    return resolve_cycle_info(source_text, model_cycle=model_cycle).application_cycle
 
 
 def extract_application_cycle(
@@ -187,15 +457,15 @@ def extract_application_cycle(
     explicit_cycle: str | None = None,
 ) -> str | None:
     """
-    Resolve an explicit intake/application cycle (e.g. '2027' or '2026/2027').
+    Resolve an explicit or recurring intake/application cycle (e.g. '2027', '2026/2027',
+    or 'Annual: March/April (Foundation/A-Level), June (Undergraduate)').
     Prioritizes open/current cycle declarations over closed/past mentions and
-    returns None when competing non-closed cycles remain ambiguous.
+    returns None when competing non-closed cycles remain ambiguous or no schedule is stated.
     """
     if explicit_cycle is not None:
         return _normalize_cycle_label(explicit_cycle)
 
-    source_cycle, _ = _analyze_source_cycles(text)
-    return source_cycle
+    return resolve_cycle_info(text).application_cycle
 
 
 def _derive_programme_key_from_url(url: str) -> str | None:
@@ -233,6 +503,7 @@ class IngestionService(BaseService[RetrievalRepository]):
         error_message = payload.error
         cleaned_snapshot = payload.cleaned_snapshot
         content_hash = payload.content_hash
+        source_documents = payload.source_documents
 
         if cleaned_snapshot is not None:
             if not cleaned_snapshot.strip():
@@ -242,8 +513,30 @@ class IngestionService(BaseService[RetrievalRepository]):
                     status_value = RetrievalStatus.FAILED.value
                     error_message = error_message or "Parsing failed: empty cleaned snapshot"
             else:
-                canonical_hash = compute_content_hash(cleaned_snapshot)
-                if content_hash is not None and content_hash.strip().lower() != canonical_hash:
+                snapshot_hash = compute_content_hash(cleaned_snapshot)
+                if source_documents:
+                    for doc in source_documents:
+                        if not isinstance(doc, dict):
+                            continue
+                        doc_hash = doc.get("content_hash")
+                        c_start = doc.get("char_start")
+                        c_end = doc.get("char_end")
+                        if doc_hash and c_start is not None and c_end is not None:
+                            if c_start < 0 or c_end < c_start or c_end > len(cleaned_snapshot):
+                                raise SnapshotHashMismatchError(
+                                    f"Document '{doc.get('doc_id')}' char span is out of bounds "
+                                    "for cleaned_snapshot."
+                                )
+                            actual_doc_hash = compute_content_hash(cleaned_snapshot[c_start:c_end])
+                            if str(doc_hash).strip().lower() != actual_doc_hash:
+                                raise SnapshotHashMismatchError(
+                                    f"Document '{doc.get('doc_id')}' content_hash does not match "
+                                    "its cleaned_snapshot slice."
+                                )
+                bundle_hash = compute_bundle_content_hash(source_documents)
+                canonical_hash = bundle_hash or snapshot_hash
+                accepted_hashes = {canonical_hash, snapshot_hash}
+                if content_hash is not None and content_hash.strip().lower() not in accepted_hashes:
                     raise SnapshotHashMismatchError(
                         "Supplied content_hash does not match canonical cleaned_snapshot digest."
                     )
@@ -270,6 +563,7 @@ class IngestionService(BaseService[RetrievalRepository]):
             error=error_message,
             content_hash=content_hash,
             cleaned_snapshot=cleaned_snapshot,
+            source_documents=source_documents,
             retrieved_at=retrieved_at,
         )
         try:
@@ -314,8 +608,11 @@ class IngestionService(BaseService[RetrievalRepository]):
 
         retrieval_id = retrieval.id
         active_llm = llm_client or extraction_review_service.llm_client
-        if settings.AUTO_EXTRACT_ON_INGEST and (llm_client is not None or active_llm.is_configured):
-            content_hash = compute_content_hash(retrieval.cleaned_snapshot)
+        use_llm = llm_client is not None or active_llm.is_configured
+        if settings.AUTO_EXTRACT_ON_INGEST:
+            content_hash = compute_bundle_content_hash(
+                retrieval.source_documents
+            ) or compute_content_hash(retrieval.cleaned_snapshot)
             claim, acquired = await self.repository.try_acquire_claim(
                 db, source_id=retrieval.source_id, url=retrieval.url, content_hash=content_hash
             )
@@ -349,7 +646,7 @@ class IngestionService(BaseService[RetrievalRepository]):
                     await extraction_review_service.extract_from_retrieval(
                         db,
                         retrieval_id,
-                        llm_client=active_llm,
+                        llm_client=active_llm if use_llm else None,
                         verify=settings.AUTO_VERIFY_ON_EXTRACT,
                         verifier=verifier,
                         before_commit=finish_claim,
@@ -367,6 +664,10 @@ class IngestionService(BaseService[RetrievalRepository]):
                     )
                 else:
                     await db.refresh(retrieval)
+                    for ver in result.created_versions:
+                        await db.refresh(ver)
+                    for rev in result.clarifications:
+                        await db.refresh(rev)
                     return retrieval, result
 
         result = await self.process_retrieval(
@@ -520,6 +821,30 @@ class IngestionService(BaseService[RetrievalRepository]):
         await db.refresh(clarification)
         return [clarification]
 
+    async def reextract_retrieval(
+        self,
+        db: AsyncSession,
+        retrieval_id: str,
+        *,
+        force: bool = True,
+        llm_client: LLMClient | None = None,
+        verify: bool | None = None,
+        verifier: EvidenceVerifier | None = None,
+        audit_admin_id: str | None = None,
+    ):
+        """Re-run extraction and evidence verification on an existing stored snapshot."""
+        from app.services.extraction_review import extraction_review_service
+
+        return await extraction_review_service.reextract_retrieval(
+            db,
+            retrieval_id,
+            force=force,
+            llm_client=llm_client,
+            verify=verify,
+            verifier=verifier,
+            audit_admin_id=audit_admin_id,
+        )
+
     async def process_retrieval(
         self,
         db: AsyncSession,
@@ -548,7 +873,12 @@ class IngestionService(BaseService[RetrievalRepository]):
         if not retrieval.cleaned_snapshot or not retrieval.cleaned_snapshot.strip():
             raise ValueError(f"Retrieval '{retrieval_id}' has no cleaned snapshot to process.")
 
-        content_hash = compute_content_hash(
+        bundle_hash = (
+            compute_bundle_content_hash(retrieval.source_documents)
+            if not attachment_texts
+            else None
+        )
+        content_hash = bundle_hash or compute_content_hash(
             retrieval.cleaned_snapshot, attachment_texts=attachment_texts
         )
         if retrieval.content_hash != content_hash:
@@ -632,10 +962,24 @@ class IngestionService(BaseService[RetrievalRepository]):
                 else:
                     cycle_source_text = ""
 
-                cycle = extract_application_cycle(
-                    cycle_source_text,
-                    explicit_cycle=cand.application_cycle,
-                )
+                if cand.application_cycle is not None:
+                    normalized_explicit = _normalize_cycle_label(cand.application_cycle)
+                    cycle_res = CycleResolution(
+                        application_cycle=normalized_explicit,
+                        cycle_status=(
+                            CycleStatus.RECURRING_NO_EXACT_DATE
+                            if normalized_explicit and _looks_recurring_cycle(normalized_explicit)
+                            else (
+                                CycleStatus.EXPLICIT
+                                if normalized_explicit
+                                else CycleStatus.UNSPECIFIED
+                            )
+                        ),
+                    )
+                else:
+                    cycle_res = resolve_cycle_info(cycle_source_text)
+
+                cycle = cycle_res.application_cycle
                 if cycle is None:
                     notes = "Source did not clearly identify an application cycle."
                     extra_data: dict[str, Any] = {
@@ -677,6 +1021,12 @@ class IngestionService(BaseService[RetrievalRepository]):
                     scholarship_id=scholarship.id,
                     retrieval_id=retrieval.id,
                     application_cycle=cycle,
+                    cycle_status=(
+                        cycle_res.cycle_status.value
+                        if cycle_res.cycle_status
+                        in (CycleStatus.RECURRING_NO_EXACT_DATE, CycleStatus.CLOSED)
+                        else None
+                    ),
                     title=cand.title,
                     description=cand.description,
                     coverage_details=cand.coverage_details,
@@ -684,6 +1034,38 @@ class IngestionService(BaseService[RetrievalRepository]):
                     raw_extracted_data=cand.raw_extracted_data,
                 )
                 created_versions.append(version)
+
+                if cycle_res.cycle_status == CycleStatus.RECURRING_NO_EXACT_DATE:
+                    recurring_clarification = ExtractionReview(
+                        id=f"rev_{uuid.uuid4().hex[:12]}",
+                        scholarship_id=scholarship.id,
+                        source_url=retrieval.url,
+                        extracted_data={
+                            "retrieval_id": retrieval.id,
+                            "source_id": retrieval.source_id,
+                            "scholarship_version_id": version.id,
+                            "programme_key": cand.programme_key,
+                            "title": cand.title,
+                            "provider": cand.provider,
+                            "application_cycle": cycle,
+                            "cycle_status": cycle_res.cycle_status.value,
+                            "deadline": cand.deadline.isoformat() if cand.deadline else None,
+                            "cleaned_snapshot": (
+                                cand.section_text
+                                if cand.section_text is not None
+                                else retrieval.cleaned_snapshot
+                            ),
+                            "clarification_reason": "exact_deadline_unconfirmed",
+                            "raw_extracted_data": cand.raw_extracted_data,
+                        },
+                        review_status="needs_clarification",
+                        admin_notes=(
+                            "Needs clarification: exact closing deadline and calendar year "
+                            "unconfirmed for recurring annual cycle."
+                        ),
+                    )
+                    db.add(recurring_clarification)
+                    clarifications.append(recurring_clarification)
 
             if attachment_warnings and created_versions:
                 target_version = created_versions[0] if len(created_versions) == 1 else None

@@ -168,10 +168,15 @@ class JpaSpider(BaseScholarshipSpider):
         )
         title = self._clean_programme_title(raw_title)
         programme_id = extract_programme_id_from_url(response.url, strip_html_ext=True)
-        pdf_urls = self._extract_pdf_urls(response)
-        yield from self.emit_with_pdf_attachments(
+        secondary_html, discovered_pdfs = self.discover_secondary_sources_from_response(
+            response,
+            excluded_urls=self._seen_programme_urls | self._seen_hub_urls,
+        )
+        pdf_urls = list(dict.fromkeys([*self._extract_pdf_urls(response), *discovered_pdfs]))
+        yield from self.emit_with_secondary_sources(
             response,
             title=title,
             programme_id=programme_id,
             pdf_urls=pdf_urls,
+            secondary_html_sources=secondary_html,
         )

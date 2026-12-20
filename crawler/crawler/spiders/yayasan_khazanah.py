@@ -41,6 +41,10 @@ class YayasanKhazanahSpider(BaseScholarshipSpider):
     ]
     start_urls: ClassVar[list[str]] = ["https://www.yayasankhazanah.com.my/scholarship-programmes"]
 
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._known_programme_urls: set[str] = set()
+
     def _extract_programme_urls(self, response) -> list[str]:
         """Collect unique programme detail URLs from CSS links and XTOPIA JSON."""
         listing_path = urlparse(response.url).path.rstrip("/")
@@ -78,7 +82,9 @@ class YayasanKhazanahSpider(BaseScholarshipSpider):
 
     def parse(self, response):
         """Discover programme detail URLs on the listing page and follow them."""
-        for detail_url in self._extract_programme_urls(response):
+        detail_urls = self._extract_programme_urls(response)
+        self._known_programme_urls.update(detail_urls)
+        for detail_url in detail_urls:
             yield response.follow(
                 detail_url,
                 callback=self.parse_programme,
@@ -86,7 +92,7 @@ class YayasanKhazanahSpider(BaseScholarshipSpider):
             )
 
     def parse_programme(self, response):
-        """Parse a Yayasan Khazanah programme detail page into RawScholarshipItem."""
+        """Parse a Yayasan Khazanah programme detail page and harvest linked FAQ/T&C/PDFs."""
         raw_title = self.extract_title_from_response(
             response,
             selectors=(
@@ -97,8 +103,16 @@ class YayasanKhazanahSpider(BaseScholarshipSpider):
         )
         title = self._clean_programme_title(raw_title)
         programme_id = self._extract_programme_id(response.url)
-        yield self.build_raw_item(
+        secondary_html, pdf_urls = self.discover_secondary_sources_from_response(
             response,
+            excluded_urls=self._known_programme_urls,
+        )
+        yield from self.emit_with_secondary_sources(
+            response,
+            source_url=response.url,
             title=title,
             programme_id=programme_id,
+            raw_html=response.text,
+            secondary_html_sources=secondary_html,
+            pdf_urls=pdf_urls,
         )

@@ -336,24 +336,6 @@ export const ScholarshipsPage: React.FC = () => {
       <div className="page-header-row sp-dir-header">
         <div className="sp-dir-title-group">
           <h2>Scholarship Directory</h2>
-          <div className="sp-region-picker">
-            <MapPin size={15} className="sp-region-icon" aria-hidden="true" />
-            <label htmlFor="scholarships-region" className="sr-only">
-              Region
-            </label>
-            <select
-              id="scholarships-region"
-              className="sp-region-select"
-              value={regionFilter}
-              onChange={(e) => setRegionFilter(e.target.value)}
-            >
-              {DIRECTORY_REGIONS.map((region) => (
-                <option key={region.value} value={region.value} disabled={!region.available}>
-                  {region.label}
-                </option>
-              ))}
-            </select>
-          </div>
         </div>
 
         {/* Floating / Header Compare Tray (students only) */}
@@ -412,6 +394,25 @@ export const ScholarshipsPage: React.FC = () => {
           </div>
 
           <div className="sp-dir-toolbar-right">
+            <div className="sp-region-picker">
+              <MapPin size={15} className="sp-region-icon" aria-hidden="true" />
+              <label htmlFor="scholarships-region" className="sr-only">
+                Region
+              </label>
+              <select
+                id="scholarships-region"
+                className="sp-region-select"
+                value={regionFilter}
+                onChange={(e) => setRegionFilter(e.target.value)}
+              >
+                {DIRECTORY_REGIONS.map((region) => (
+                  <option key={region.value} value={region.value} disabled={!region.available}>
+                    {region.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
             <button
               ref={filterToggleBtnRef}
               type="button"

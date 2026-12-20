@@ -609,3 +609,165 @@ async def test_evaluate_endpoint_uses_jwt_identity_and_rejects_extra_fields(
     assert body["evaluated_count"] == 1
     assert body["truncated"] is False
     assert body["items"][0]["after"]["is_simulation"] is True
+
+
+def test_tier_scoped_requirements_and_excluded_fields_eligibility() -> None:
+    """
+    Tier-scoped requirements must only apply to students in the matching study_level:
+    - UG student (age 20, CGPA 3.78, Computer Science) passes without failing Foundation
+      age<=18 or Master's work_experience>=2.
+    - UG Medicine student is flagged as DOES_NOT_MEET via excluded_fields with exception_note.
+    - Postgraduate Medicine student is NOT falsely rejected by UG-only excluded_fields.
+    """
+    from app.domain.eligibility_impact.engine import evaluate_requirements
+    from app.domain.eligibility_impact.registry import ProfileView, RequirementView
+
+    requirements = [
+        RequirementView(
+            id="r-nat", type="nationality", operator="eq", value="Malaysian", study_level_scope=None
+        ),
+        RequirementView(
+            id="r-lvl",
+            type="study_level",
+            operator="in",
+            value=["Pre-University", "Undergraduate", "Postgraduate"],
+            study_level_scope=None,
+        ),
+        RequirementView(
+            id="r-preu-age",
+            type="age_max",
+            operator="lte",
+            value=18,
+            study_level_scope=["Pre-University"],
+        ),
+        RequirementView(
+            id="r-ug-age",
+            type="age_max",
+            operator="lte",
+            value=21,
+            study_level_scope=["Undergraduate"],
+        ),
+        RequirementView(
+            id="r-ug-cgpa",
+            type="academic_cgpa",
+            operator="gte",
+            value=3.5,
+            study_level_scope=["Undergraduate"],
+        ),
+        RequirementView(
+            id="r-pg-age",
+            type="age_max",
+            operator="lte",
+            value=40,
+            study_level_scope=["Postgraduate"],
+        ),
+        RequirementView(
+            id="r-pg-work",
+            type="work_experience_years",
+            operator="gte",
+            value=2,
+            study_level_scope=["Postgraduate"],
+        ),
+    ]
+    field_restrictions = {
+        "excluded_fields": ["Medicine", "Dentistry", "Veterinary Science", "Architecture"],
+        "excluded_applies_to_levels": ["Undergraduate"],
+        "exception_note": "However, Postgraduate studies in these fields may be considered.",
+        "source_excerpt": (
+            "We do not sponsor degree programmes in Medicine, Dentistry, "
+            "Veterinary Science or Architecture."
+        ),
+    }
+
+    # 1. UG Computer Science student (age 20, CGPA 3.78) -> MEETS_REQUIREMENTS
+    ug_cs = ProfileView(
+        nationality="Malaysian",
+        study_level="Undergraduate",
+        age=20,
+        cgpa=3.78,
+        intended_field="Computer Science",
+    )
+    overall_cs, evals_cs, _, _ = evaluate_requirements(
+        ug_cs, requirements, field_restrictions=field_restrictions
+    )
+    assert overall_cs == OverallEligibility.MEETS_REQUIREMENTS
+    evaluated_ids = {ev.requirement_id for ev in evals_cs}
+    assert {"r-nat", "r-lvl", "r-ug-age", "r-ug-cgpa"} == evaluated_ids
+    assert "r-preu-age" not in evaluated_ids
+    assert "r-pg-work" not in evaluated_ids
+
+    # 2. UG Medicine student (age 20, CGPA 3.85) -> DOES_NOT_MEET via excluded_fields
+    ug_med = ProfileView(
+        nationality="Malaysian",
+        study_level="Undergraduate",
+        age=20,
+        cgpa=3.85,
+        intended_field="Bachelor of Medicine",
+    )
+    overall_med, evals_med, _, _ = evaluate_requirements(
+        ug_med, requirements, field_restrictions=field_restrictions
+    )
+    assert overall_med == OverallEligibility.DOES_NOT_MEET
+    excl_eval = next(e for e in evals_med if e.requirement_id == "field_restriction_excluded")
+    assert excl_eval.state == RequirementOutcome.UNMET
+    assert "Medicine" in excl_eval.reason
+    assert "Postgraduate studies" in excl_eval.reason
+
+    # 3. Postgraduate Medicine student (age 28, work_experience=3) -> MEETS_REQUIREMENTS
+    pg_med = ProfileView(
+        nationality="Malaysian",
+        study_level="Postgraduate",
+        age=28,
+        cgpa=3.80,
+        work_experience_years=3,
+        intended_field="Medicine",
+    )
+    overall_pg, evals_pg, _, _ = evaluate_requirements(
+        pg_med, requirements, field_restrictions=field_restrictions
+    )
+    assert overall_pg == OverallEligibility.MEETS_REQUIREMENTS
+    assert not any(e.requirement_id == "field_restriction_excluded" for e in evals_pg)
+
+    # 4. Missing study_level with scoped requirements -> UNRESOLVED (never silently dropped)
+    missing_level = ProfileView(
+        nationality="Malaysian",
+        study_level=None,
+        age=20,
+        cgpa=3.78,
+        intended_field="Computer Science",
+    )
+    overall_ml, evals_ml, _, _ = evaluate_requirements(
+        missing_level, requirements, field_restrictions=field_restrictions
+    )
+    assert overall_ml == OverallEligibility.NEEDS_CLARIFICATION
+    assert any(
+        e.requirement_id == "r-ug-age" and e.state == RequirementOutcome.UNRESOLVED
+        for e in evals_ml
+    )
+
+    # 5. Missing field_of_study with excluded_fields -> UNRESOLVED (never silently passed)
+    missing_field = ProfileView(
+        nationality="Malaysian",
+        study_level="Undergraduate",
+        age=20,
+        cgpa=3.80,
+        intended_field=None,
+    )
+    overall_mf, evals_mf, _, _ = evaluate_requirements(
+        missing_field, requirements, field_restrictions=field_restrictions
+    )
+    assert overall_mf == OverallEligibility.NEEDS_CLARIFICATION
+    assert any(
+        e.requirement_id == "field_restriction_excluded"
+        and e.state == RequirementOutcome.UNRESOLVED
+        for e in evals_mf
+    )
+
+    # 6. ProfileView supports camelCase dateOfBirth in supplementary_data
+    sp = StudentProfile(
+        id="prof-dob-camel",
+        user_id="usr-dob-camel",
+        supplementary_data={"dateOfBirth": "2005-01-15"},
+    )
+    pv = ProfileView.from_profile(sp)
+    assert isinstance(pv.age, int) and pv.age >= 20
