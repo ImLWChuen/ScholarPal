@@ -443,10 +443,15 @@ async def test_phase6_completion_check_valid_missing_deadline_and_invalid_respon
 
 @pytest.mark.asyncio
 async def test_missing_cycle_routes_to_clarification_and_db_failure_rolls_back_atomically(async_db):
-    ret_no_cycle = await _seed_source_and_retrieval(
+    ret_recurring = await _seed_source_and_retrieval(
+        async_db,
+        retrieval_suffix="recurring-cycle",
+        snapshot="# Khazanah Global\n\nApplications open yearly in March. Minimum CGPA 3.50.",
+    )
+    ret_empty_no_cycle = await _seed_source_and_retrieval(
         async_db,
         retrieval_suffix="no-cycle",
-        snapshot="# Khazanah Global\n\nApplications open yearly in March. Minimum CGPA 3.50.",
+        snapshot="# Khazanah Announcement\n\nDetails to be announced soon.",
     )
     ret_db_fail = await _seed_source_and_retrieval(
         async_db,
@@ -464,14 +469,27 @@ async def test_missing_cycle_routes_to_clarification_and_db_failure_rolls_back_a
 
     static_llm = _StaticLLM(
         {
-            ret_no_cycle.cleaned_snapshot: {
+            ret_recurring.cleaned_snapshot: {
                 "title": "Khazanah Global Scholarship",
                 "provider": "Yayasan Khazanah",
-                "programme_key": "khazanah-global-no-cycle",
+                "programme_key": "khazanah-global-recurring",
                 "application_cycle": None,
                 "requirements": [
-                    {"type": "academic_cgpa", "operator": "gte", "value": 3.5},
+                    {
+                        "type": "academic_cgpa",
+                        "operator": "gte",
+                        "value": 3.5,
+                        "source_excerpt": "Minimum CGPA 3.50",
+                    },
                 ],
+                "required_documents": [],
+            },
+            ret_empty_no_cycle.cleaned_snapshot: {
+                "title": "Khazanah Announcement",
+                "provider": "Yayasan Khazanah",
+                "programme_key": "khazanah-announcement-no-cycle",
+                "application_cycle": None,
+                "requirements": [],
                 "required_documents": [],
             },
             ret_db_fail.cleaned_snapshot: {
@@ -488,9 +506,30 @@ async def test_missing_cycle_routes_to_clarification_and_db_failure_rolls_back_a
     )
 
     async with async_db() as db:
-        # Missing application_cycle routes to clarification without creating a partial version
+        # 1. Recurring annual cycle without exact date preserves draft criteria & evidence checks
+        #    and attaches a linked warning clarification (exact_deadline_unconfirmed).
+        recurring_res = await extraction_review_service.extract_from_retrieval(
+            db, ret_recurring.id, llm_client=static_llm
+        )
+        assert recurring_res.status == "draft_created"
+        assert recurring_res.version is not None
+        assert recurring_res.version.application_cycle == "Annual: March"
+        assert recurring_res.version.deadline is None
+        assert len(recurring_res.requirements) == 1
+        assert len(recurring_res.evidence_checks) == 1
+        assert recurring_res.clarification is not None
+        assert (
+            recurring_res.clarification.extracted_data["clarification_reason"]
+            == "exact_deadline_unconfirmed"
+        )
+        assert (
+            recurring_res.clarification.extracted_data["scholarship_version_id"]
+            == recurring_res.version.id
+        )
+
+        # 2. Empty page with no cycle and no criteria still routes to versionless clarification
         clarify_res = await extraction_review_service.extract_from_retrieval(
-            db, ret_no_cycle.id, llm_client=static_llm
+            db, ret_empty_no_cycle.id, llm_client=static_llm
         )
         assert clarify_res.status == "needs_clarification"
         assert clarify_res.version is None
@@ -516,6 +555,7 @@ async def test_missing_cycle_routes_to_clarification_and_db_failure_rolls_back_a
         )
         assert "baseline" in visible
         assert clarify_res.clarification.scholarship_id not in visible
+        assert recurring_res.version.scholarship_id not in visible
         # Simulate DB failure during child persistence -> full rollback leaves zero partial rows
         scholarships_before = len((await db.execute(select(Scholarship))).scalars().all())
         versions_before = len((await db.execute(select(ScholarshipVersion))).scalars().all())
@@ -1269,3 +1309,156 @@ async def test_pr36_provider_scoping_canonical_ownership_and_cycle_phrases(async
         unkeyed_after = await db.get(Scholarship, "sch-bnm-unkeyed")
         assert unkeyed_after is not None
         assert unkeyed_after.programme_key is None
+
+
+@pytest.mark.asyncio
+async def test_recurring_khazanah_snapshot_extracts_criteria_docs_and_evidence_checks(async_db):
+    """
+    Recurring annual schedules (e.g. 'In March / April, yearly') must never short-circuit
+    criteria/document extraction or evidence verification; they create a draft version with
+    deadline=None, a non-blocking warning clarification, and verified numeric evidence checks.
+    """
+    fixture_path = (
+        Path(__file__).resolve().parents[2]
+        / "crawler/tests/fixtures/yayasan_khazanah_global_cleaned.txt"
+    )
+    snapshot_text = fixture_path.read_text(encoding="utf-8")
+
+    ret = await _seed_source_and_retrieval(
+        async_db,
+        retrieval_suffix="global-recurring-e2e",
+        snapshot=snapshot_text,
+    )
+
+    unconfigured_service = ExtractionReviewService(llm_client=LLMClient(api_key=""))
+    async with async_db() as db:
+        result = await unconfigured_service.extract_from_retrieval(db, ret.id)
+
+        assert result.status == "draft_created"
+        assert result.version is not None
+        assert result.version.status == VersionStatus.DRAFT.value
+        assert result.version.deadline is None
+        assert result.version.application_cycle is not None
+        assert result.version.application_cycle.startswith("Annual: March/April")
+        assert result.extracted.cycle_status is not None
+        assert result.extracted.cycle_status.value == "RECURRING_NO_EXACT_DATE"
+
+        req_types = {req.type for req in result.requirements}
+        expected_types = {"nationality", "study_level", "academic_spm", "academic_cgpa", "age_max"}
+        assert expected_types <= req_types
+        assert len(result.required_documents) >= 2
+        assert len(result.evidence_checks) == len(result.requirements)
+        assert any(check.jev_label == "supported" for check in result.evidence_checks)
+
+        assert result.clarification is not None
+        assert result.clarification.review_status == "needs_clarification"
+        assert (
+            result.clarification.extracted_data["clarification_reason"]
+            == "exact_deadline_unconfirmed"
+        )
+        assert (
+            result.clarification.extracted_data["scholarship_version_id"] == result.version.id
+        )
+
+
+def test_step3_faq_bleed_prevention_and_universal_bond_extraction():
+    """
+    A shared portal FAQ mentioning sibling programme rules (e.g. Khazanah Watan local-only
+    CGPA 3.30 and age <= 25) must NOT bleed into Khazanah Global extraction, while universal
+    provider-wide policies (e.g. 5-year service bond and Malaysian citizenship) ARE extracted
+    with doc_faq_1 attribution.
+    """
+    from app.services.deterministic_extractor import extract_structured_deterministically
+    from app.services.ingestion import compute_content_hash
+
+    main_url = (
+        "https://www.yayasankhazanah.com.my/scholarship-programmes/"
+        "khazanah-global-scholarship-programme"
+    )
+    faq_url = "https://www.yayasankhazanah.com.my/faq"
+
+    main_text = (
+        "# Khazanah Global Scholarship Programme\n\n"
+        "Application Cycle\nIn June, yearly (for Undergraduate studies)\n\n"
+        "Scholarship Coverage\nFull\n\n"
+        "Undergraduate (Bachelor's Degree)\n"
+        "Obtained a minimum CGPA of 3.50 / 4.00 for Undergraduate admission.\n"
+        "Not exceeding 21 years of age as at enrolment date."
+    )
+    faq_text = (
+        "Q1: What are the requirements for Khazanah Watan Scholarship?\n"
+        "Khazanah Watan applicants must have a minimum CGPA of 3.30 / 4.00 and "
+        "not exceeding 25 years of age for local Malaysian universities.\n\n"
+        "Q2: Is there a service bond for scholars?\n"
+        "All Yayasan Khazanah scholars must serve a service bond of 5 years upon graduation.\n\n"
+        "Q3: Who can apply?\n"
+        "Applicants must be a Malaysian citizen."
+    )
+    main_hash = compute_content_hash(main_text)
+    faq_hash = compute_content_hash(faq_text)
+    bundled = (
+        f'<<<SOURCE_DOC hash="{main_hash}" id="doc_main" type="main_html" url="{main_url}">>>\n'
+        f"{main_text}\n\n"
+        f'<<<SOURCE_DOC hash="{faq_hash}" id="doc_faq_1" type="faq_html" url="{faq_url}">>>\n'
+        f"{faq_text}"
+    )
+
+    extracted = extract_structured_deterministically(
+        bundled,
+        default_provider="Yayasan Khazanah",
+        programme_key="khazanah-global-scholarship-programme",
+    )
+
+    # Khazanah Watan's CGPA 3.30 and age 25 MUST NOT bleed in (and no false conflict)
+    cgpas = [r for r in extracted.requirements if r.type.value == "academic_cgpa"]
+    ages = [r for r in extracted.requirements if r.type.value == "age_max"]
+    assert [r.value for r in cgpas] == [3.5]
+    assert [r.value for r in ages] == [21]
+    assert not any(w.code == "CROSS_SOURCE_CONFLICT" for w in extracted.extraction_warnings)
+
+    # Universal FAQ policies ARE extracted with doc_faq_1 attribution
+    nat_reqs = [r for r in extracted.requirements if r.type.value == "nationality"]
+    assert len(nat_reqs) == 1
+    assert nat_reqs[0].value == "Malaysian"
+    assert nat_reqs[0].source_doc_id == "doc_faq_1"
+
+    assert extracted.coverage is not None
+    assert extracted.coverage.bond_required is True
+    assert extracted.coverage.bond_years == 5
+    assert extracted.coverage.bond_summary and "5 years" in extracted.coverage.bond_summary
+
+
+def test_uec_and_chinese_deterministic_extraction_support():
+    """
+    Chinese-language Malaysian scholarship pages (e.g. Huazong Education Fund / Sin Chew)
+    extract baseline nationality, age cap, UEC pathway, study level, cycle, and deadline
+    deterministically even when no external LLM is configured.
+    """
+    from app.services.deterministic_extractor import extract_structured_deterministically
+
+    zh_snapshot = (
+        "# 华总教育基金 2026年度助学金\n\n"
+        "申请条件：\n"
+        "1. 申请人必须为马来西亚公民。\n"
+        "2. 申请者年龄不超过25岁。\n"
+        "3. 持有独中统考（UEC）或STPM成绩，并获大学本科录取。\n"
+        "4. 请提交统考成绩及官方成绩单。\n"
+        "申请截止日期：2026年5月31日。\n"
+    )
+    extracted = extract_structured_deterministically(zh_snapshot)
+    assert extracted.provider == "Huazong Education Fund (华总教育基金)"
+    assert extracted.application_cycle == "2026"
+    assert extracted.deadline is not None
+    assert extracted.deadline.year == 2026
+    assert extracted.deadline.month == 5
+    assert extracted.deadline.day == 31
+
+    by_type = {r.type.value: r for r in extracted.requirements}
+    assert "nationality" in by_type and by_type["nationality"].value == "Malaysian"
+    assert "age_max" in by_type and by_type["age_max"].value == 25
+    assert by_type["age_max"].operator.value == "lte"
+    assert "study_level" in by_type
+    assert "Pre-University" in by_type["study_level"].value
+    assert "Undergraduate" in by_type["study_level"].value
+    assert any("UEC" in cond.reason for cond in extracted.ambiguous_conditions)
+    assert any("UEC" in doc.name for doc in extracted.required_documents)

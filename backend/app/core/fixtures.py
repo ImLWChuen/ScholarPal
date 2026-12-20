@@ -100,7 +100,7 @@ FIXTURE_SOURCES: list[dict[str, Any]] = [
         "config": {
             "is_demo": DEMO_FLAG,
             "spider_name": "yayasan_sarawak",
-            "listing_url": "https://yayasansarawak.org.my/en/scholarships/",
+            "listing_url": "https://yayasansarawak.org.my/en/biasiswa/",
             "crawl_delay": 3,
             "timeout": 20,
         },

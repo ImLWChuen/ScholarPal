@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Any, Literal
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -52,6 +52,7 @@ class ScholarshipContext:
     deadline: datetime | None
     version_id: str | None
     requirements: tuple[RequirementView, ...]
+    field_restrictions: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -117,6 +118,7 @@ async def load_scholarship_contexts(
             deadline=resolve_effective_deadline(scholarship, version),
             version_id=version.id if version else None,
             requirements=tuple(requirements_by_version.get(version.id, [])) if version else (),
+            field_restrictions=version.field_restrictions if version else None,
         )
     return contexts
 
@@ -131,7 +133,9 @@ def evaluate_context(
     """Purely evaluate an already-loaded scholarship context against a profile view."""
 
     overall, evaluations, overall_reason, overall_reason_code = evaluate_requirements(
-        profile, context.requirements
+        profile,
+        context.requirements,
+        field_restrictions=context.field_restrictions,
     )
     if context.version_id is None:
         overall = OverallEligibility.NEEDS_CLARIFICATION

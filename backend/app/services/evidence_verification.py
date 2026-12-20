@@ -25,8 +25,72 @@ from app.repositories.audit_repository import audit_log_repository
 from app.repositories.base import supports_row_locks, with_row_lock
 from app.repositories.retrieval_repository import retrieval_repository
 from app.repositories.review_repository import ReviewNotFoundError, review_repository
+from app.services.ingestion import resolve_retrieval_source_documents
 from app.services.numeric_verifier import verify_numeric_claim
 from app.services.source_excerpt import locate_excerpt
+
+
+def resolve_provenance_for_span(
+    char_start: int | None,
+    char_end: int | None,
+    source_documents: Sequence[dict] | None,
+    *,
+    fallback_url: str | None = None,
+    fallback_hash: str | None = None,
+) -> dict[str, str | None]:
+    """
+    Map a located ``char_start..char_end`` character span inside a cleaned snapshot
+    back to its exact originating document (``doc_main``, ``doc_faq_1``, ``doc_pdf_1``).
+    Falls back cleanly for legacy retrievals without multi-doc manifests.
+    """
+    docs = [doc for doc in (source_documents or []) if isinstance(doc, dict)]
+    if docs and char_start is not None:
+        for doc in docs:
+            start = doc.get("char_start")
+            end = doc.get("char_end")
+            if start is None or end is None:
+                continue
+            start_i = int(start)
+            end_i = int(end)
+            if start_i <= char_start < end_i or (
+                start_i <= char_start <= end_i and char_start == char_end
+            ):
+                return {
+                    "source_doc_id": doc.get("doc_id"),
+                    "source_url": doc.get("url") or fallback_url,
+                    "source_type": doc.get("source_type"),
+                    "source_doc_hash": doc.get("content_hash") or fallback_hash,
+                }
+        # Secondary overlap check when an excerpt starts slightly before a section boundary
+        if char_end is not None:
+            for doc in docs:
+                start = doc.get("char_start")
+                end = doc.get("char_end")
+                if start is None or end is None:
+                    continue
+                if max(int(start), char_start) < min(int(end), char_end):
+                    return {
+                        "source_doc_id": doc.get("doc_id"),
+                        "source_url": doc.get("url") or fallback_url,
+                        "source_type": doc.get("source_type"),
+                        "source_doc_hash": doc.get("content_hash") or fallback_hash,
+                    }
+
+    if len(docs) == 1:
+        only = docs[0]
+        return {
+            "source_doc_id": only.get("doc_id"),
+            "source_url": only.get("url") or fallback_url,
+            "source_type": only.get("source_type"),
+            "source_doc_hash": only.get("content_hash") or fallback_hash,
+        }
+
+    return {
+        "source_doc_id": None,
+        "source_url": fallback_url,
+        "source_type": "main_html" if (fallback_url and not docs) else None,
+        "source_doc_hash": fallback_hash,
+    }
 
 
 def _claim_fingerprint(req: Requirement) -> str:
@@ -84,7 +148,11 @@ class EvidenceVerificationService:
             raise ValueError("Claim IDs must be unique")
         for claim_id, handoff in zip(ids, handoffs, strict=True):
             req = handoff.requirement
-            loc = locate_excerpt(snapshot, req.source_excerpt)
+            loc = locate_excerpt(
+                snapshot,
+                req.source_excerpt,
+                section_hint=handoff.programme_scope,
+            )
             claim = VerificationClaim(
                 claim_id=claim_id,
                 req_type=req.type.value,
@@ -192,6 +260,9 @@ class EvidenceVerificationService:
         ]
         initial = {r.id: _claim_fingerprint(r) for r in requirements}
         retrieval_id = retrieval.id if retrieval else None
+        source_documents = resolve_retrieval_source_documents(retrieval)
+        fallback_url = retrieval.url if retrieval else None
+        fallback_hash = retrieval.content_hash if retrieval else None
         if db.in_transaction() and not (db.new or db.dirty or db.deleted):
             if started_here:
                 # End our read-only transaction without expiring the caller's extraction result.
@@ -230,12 +301,24 @@ class EvidenceVerificationService:
             skipped_count = len(outcomes) - len(valid)
             outcomes = valid
             for outcome in outcomes:
+                loc = outcome.excerpt_location or {}
+                provenance = resolve_provenance_for_span(
+                    loc.get("start"),
+                    loc.get("end"),
+                    source_documents,
+                    fallback_url=fallback_url,
+                    fallback_hash=fallback_hash,
+                )
                 values = {
                     "retrieval_id": retrieval_id,
                     "jev_label": outcome.label.value,
                     "probabilities": outcome.probabilities,
                     "confidence": outcome.confidence,
                     "evidence_excerpt": outcome.evidence_excerpt,
+                    "source_doc_id": provenance["source_doc_id"],
+                    "source_url": provenance["source_url"],
+                    "source_type": provenance["source_type"],
+                    "source_doc_hash": provenance["source_doc_hash"],
                 }
                 stmt = insert(EvidenceCheck).values(
                     id=f"evc_{uuid4().hex[:12]}",

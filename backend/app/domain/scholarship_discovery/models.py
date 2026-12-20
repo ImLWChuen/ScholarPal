@@ -81,6 +81,7 @@ class Retrieval(Base):
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     cleaned_snapshot: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source_documents: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, nullable=True)
     retrieved_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
     )
@@ -183,10 +184,16 @@ class ScholarshipVersion(Base):
         String, ForeignKey("retrievals.id", ondelete="SET NULL"), index=True, nullable=True
     )
     application_cycle: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    cycle_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    cycle_windows: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, nullable=True)
     version_number: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     title: Mapped[str] = mapped_column(String, nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     coverage_details: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    field_restrictions: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    study_destinations: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
+    approved_universities: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
+    extraction_warnings: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, nullable=True)
     deadline: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     status: Mapped[str] = mapped_column(
         String, default=VersionStatus.DRAFT.value, nullable=False, index=True
@@ -245,6 +252,12 @@ def enforce_approved_version_immutability(
         ScholarshipVersion.application_cycle,
         ScholarshipVersion.version_number,
         ScholarshipVersion.raw_extracted_data,
+        ScholarshipVersion.cycle_status,
+        ScholarshipVersion.cycle_windows,
+        ScholarshipVersion.field_restrictions,
+        ScholarshipVersion.study_destinations,
+        ScholarshipVersion.approved_universities,
+        ScholarshipVersion.extraction_warnings,
     ).where(ScholarshipVersion.id == target.id)
     prev = connection.execute(stmt).first()
     if prev and prev[0] == VersionStatus.APPROVED.value:
@@ -256,6 +269,12 @@ def enforce_approved_version_immutability(
             or target.application_cycle != prev[5]
             or target.version_number != prev[6]
             or target.raw_extracted_data != prev[7]
+            or target.cycle_status != prev[8]
+            or target.cycle_windows != prev[9]
+            or target.field_restrictions != prev[10]
+            or target.study_destinations != prev[11]
+            or target.approved_universities != prev[12]
+            or target.extraction_warnings != prev[13]
         )
         if content_changed:
             raise ValueError(

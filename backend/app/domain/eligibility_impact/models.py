@@ -86,6 +86,11 @@ class Requirement(Base):
     source_excerpt: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Subjective flag: e.g. leadership potential, extracurricular essay
     is_subjective: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # Optional study-level scope (e.g. ["Pre-University"], ["Undergraduate"], ["Postgraduate"]);
+    # NULL or empty means the requirement applies globally across all study levels.
+    study_level_scope: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
+    confidence: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    uncertainty_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

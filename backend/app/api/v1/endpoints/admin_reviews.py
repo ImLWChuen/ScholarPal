@@ -131,6 +131,7 @@ async def decide_admin_review(
             admin_id=current_admin.id,
             decision=payload.decision,
             notes=payload.notes,
+            acknowledge_conflicts=payload.acknowledge_conflicts,
             expected_status=payload.expected_status,
             expected_revision=payload.expected_revision,
             ip_address=client_ip,

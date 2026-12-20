@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -39,6 +40,10 @@ ATTRIBUTE_REGISTRY: dict[str, AttributeSpec] = {
     ),
     "state_of_origin": AttributeSpec(
         ("state_of_origin",), "State of origin", "controlled:state_of_origin"
+    ),
+    "age_max": AttributeSpec(("age",), "Age", "decimal", "years"),
+    "work_experience_years": AttributeSpec(
+        ("work_experience_years",), "Work experience", "decimal", "years"
     ),
 }
 
@@ -119,10 +124,29 @@ class ProfileView(BaseModel):
     citizenship: str | None = None
     state_of_origin: str | None = None
     academic_results: dict[str, Any] | None = None
+    age: int | None = None
+    work_experience_years: float | None = None
 
     @classmethod
     def from_profile(cls, profile: Any) -> ProfileView:
-        return cls.model_validate({name: getattr(profile, name, None) for name in cls.model_fields})
+        data: dict[str, Any] = {name: getattr(profile, name, None) for name in cls.model_fields}
+        supp = getattr(profile, "supplementary_data", None)
+        if isinstance(supp, dict):
+            if data["age"] is None and isinstance(supp.get("date_of_birth"), str):
+                try:
+                    dob = date.fromisoformat(supp["date_of_birth"].strip()[:10])
+                    today = date.today()
+                    before_bday = (today.month, today.day) < (dob.month, dob.day)
+                    years = today.year - dob.year - int(before_bday)
+                    if 0 <= years <= 120:
+                        data["age"] = years
+                except ValueError:
+                    pass
+            if data["work_experience_years"] is None and isinstance(
+                supp.get("work_experience_years"), (int, float)
+            ):
+                data["work_experience_years"] = float(supp["work_experience_years"])
+        return cls.model_validate(data)
 
 
 class RequirementView(BaseModel):
@@ -137,6 +161,7 @@ class RequirementView(BaseModel):
     is_mandatory: bool = True
     source_excerpt: str | None = None
     is_subjective: bool = False
+    study_level_scope: list[str] | None = None
 
 
 def get_profile_value(profile: ProfileView, requirement_type: str) -> Any:

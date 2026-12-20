@@ -52,6 +52,9 @@ class RequirementBase(BaseModel):
     is_mandatory: bool = True
     source_excerpt: str | None = None
     is_subjective: bool = False
+    study_level_scope: list[str] | None = None
+    confidence: str | None = None
+    uncertainty_note: str | None = None
 
 
 class RequirementCreate(RequirementBase):
@@ -65,6 +68,9 @@ class RequirementUpdate(BaseModel):
     is_mandatory: bool | None = None
     source_excerpt: str | None = None
     is_subjective: bool | None = None
+    study_level_scope: list[str] | None = None
+    confidence: str | None = None
+    uncertainty_note: str | None = None
 
 
 class RequirementRead(RequirementBase):
@@ -88,6 +94,7 @@ class RequirementEvaluation(BaseModel):
     unit: str | None = None
     source_excerpt: str | None = None
     is_subjective: bool = False
+    study_level_scope: list[str] | None = None
 
     @model_validator(mode="after")
     def validate_reason_code(self) -> RequirementEvaluation:

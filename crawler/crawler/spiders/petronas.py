@@ -197,12 +197,14 @@ class PetronasSpider(BaseScholarshipSpider):
             )
             return
 
+        secondary_html, _ = self.discover_secondary_sources_from_response(response)
         for section in sections:
-            yield from self.emit_with_pdf_attachments(
+            yield from self.emit_with_secondary_sources(
                 response,
                 source_url=response.url,
                 title=section.title,
                 programme_id=section.programme_id,
                 raw_html=self._compose_programme_html(section),
                 pdf_urls=section.attachment_urls,
+                secondary_html_sources=secondary_html,
             )

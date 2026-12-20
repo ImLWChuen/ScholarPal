@@ -55,6 +55,20 @@ class SourceRead(SourceBase):
 # ---------------------------------------------------------------------------
 # Retrieval & Claim Schemas
 # ---------------------------------------------------------------------------
+class SourceDocumentEntry(BaseModel):
+    model_config = ConfigDict(from_attributes=True, extra="allow")
+
+    doc_id: str
+    source_type: str
+    url: str
+    title: str | None = None
+    http_status: int | None = None
+    content_hash: str | None = None
+    char_start: int | None = None
+    char_end: int | None = None
+    warnings: list[str] = Field(default_factory=list)
+
+
 class RetrievalBase(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -65,6 +79,7 @@ class RetrievalBase(BaseModel):
     error: str | None = None
     content_hash: str | None = Field(default=None, max_length=64)
     cleaned_snapshot: str | None = None
+    source_documents: list[dict[str, Any]] | None = None
 
 
 class RetrievalCreate(RetrievalBase):

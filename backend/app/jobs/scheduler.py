@@ -280,6 +280,9 @@ async def launch_scrapy_spider(source: Source) -> CrawlLaunchResult:
     listing_url = config.get("listing_url")
     if listing_url:
         cmd.extend(["-a", f"listing_url={listing_url}"])
+    portal_key = config.get("portal_key")
+    if portal_key:
+        cmd.extend(["-a", f"portal_key={portal_key}"])
 
     env = os.environ.copy()
     if settings.BACKEND_INGESTION_URL:

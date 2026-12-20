@@ -174,7 +174,13 @@ def test_jpa_detail_collects_main_pdfs_ignores_nav_pdfs_and_tracks_changes():
     # JSON export safety: no raw bytes remain on item
     json.dumps(dict(cleaned_v1))
     assert "Garis Panduan PPN 2027: Lampiran MyKad dan Slip SPM." in cleaned_v1["extracted_text"]
-    assert JPA_PDF_URL not in cleaned_v1["extracted_text"]
+    assert len(cleaned_v1["source_documents"]) == 2
+    pdf_doc = cleaned_v1["source_documents"][1]
+    assert pdf_doc["source_type"] == "pdf_attachment"
+    assert pdf_doc["url"] == JPA_PDF_URL
+    pdf_body = cleaned_v1["extracted_text"][pdf_doc["char_start"] : pdf_doc["char_end"]]
+    assert JPA_PDF_URL not in pdf_body
+    assert "Garis Panduan PPN 2027: Lampiran MyKad dan Slip SPM." in pdf_body
     assert cleaned_v1["attachment_urls"] == [JPA_PDF_URL]
     assert "BMIpedia.pdf" not in cleaned_v1["extracted_text"]
     assert "attachment_warnings" not in cleaned_v1

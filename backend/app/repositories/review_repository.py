@@ -30,6 +30,7 @@ from app.domain.extraction_review.schemas import (
     AdminReviewDetail,
     AdminReviewDraftUpdateRequest,
     AdminReviewQueueItem,
+    CycleStatus,
     EvidenceCheckRead,
     ExcerptLocationRead,
     NumericPrecheckRead,
@@ -135,7 +136,8 @@ def _parse_optional_iso_dt(raw: Any) -> datetime | None:
         return None
 
 
-def _verification_insight(req, check, snapshot):
+def _verification_insight(req, check, snapshot, source_documents=None, retrieval=None):
+    from app.services.evidence_verification import resolve_provenance_for_span
     from app.services.numeric_verifier import verify_numeric_claim
     from app.services.source_excerpt import locate_excerpt
 
@@ -155,6 +157,14 @@ def _verification_insight(req, check, snapshot):
             admin_label = normalize_evidence_label(check.admin_verdict)
         except ValueError:
             pass
+
+    provenance = resolve_provenance_for_span(
+        loc.get("start") if loc else None,
+        loc.get("end") if loc else None,
+        source_documents,
+        fallback_url=retrieval.url if retrieval else None,
+        fallback_hash=retrieval.content_hash if retrieval else None,
+    )
     return RequirementVerificationInsight(
         requirement_id=req.id,
         jev_label=normalize_evidence_label(check.jev_label) if check else None,
@@ -163,6 +173,20 @@ def _verification_insight(req, check, snapshot):
         admin_verdict=admin_label,
         admin_notes=check.admin_notes if check else None,
         evidence_excerpt=check.evidence_excerpt if check else None,
+        source_doc_id=(
+            check.source_doc_id if check and check.source_doc_id else provenance["source_doc_id"]
+        ),
+        source_url=(
+            check.source_url if check and check.source_url else provenance["source_url"]
+        ),
+        source_type=(
+            check.source_type if check and check.source_type else provenance["source_type"]
+        ),
+        source_doc_hash=(
+            check.source_doc_hash
+            if check and check.source_doc_hash
+            else provenance["source_doc_hash"]
+        ),
         excerpt_location=ExcerptLocationRead.model_validate(loc)
         if loc
         else ExcerptLocationRead(
@@ -403,6 +427,8 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
         ret_id = data.get("retrieval_id")
         retrieval = await retrieval_repository.get_by_id(db, str(ret_id)) if ret_id else None
         queue_item = _build_clarification_queue_item(rev, scholarship, retrieval)
+        from app.services.ingestion import resolve_retrieval_source_documents
+
         raw_extracted = data.get("raw_extracted_data") or data
         extracted_dict = raw_extracted if isinstance(raw_extracted, dict) else {}
         return AdminReviewDetail(
@@ -415,6 +441,7 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
             cleaned_snapshot=(
                 retrieval.cleaned_snapshot if retrieval else data.get("cleaned_snapshot")
             ),
+            source_documents=resolve_retrieval_source_documents(retrieval),
             requirements=[],
             required_documents=[],
             evidence_checks=[],
@@ -495,27 +522,63 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
             entity_id=version_id,
         )
 
+        from app.services.ingestion import resolve_retrieval_source_documents
+
+        source_documents = resolve_retrieval_source_documents(retrieval)
         checks_by_req = {check.requirement_id: check for check in evidence_checks}
         queue_item = _build_queue_item(version, scholarship, retrieval, evidence_checks)
+        docs_by_id = {str(d.get("doc_id")): d for d in source_documents if d.get("doc_id")}
+        raw_docs_by_name: dict[str, dict[str, Any]] = {}
+        if isinstance(version.raw_extracted_data, dict):
+            for raw_doc in version.raw_extracted_data.get("required_documents") or []:
+                if isinstance(raw_doc, dict) and raw_doc.get("name"):
+                    raw_docs_by_name[str(raw_doc["name"])] = raw_doc
+
+        enriched_docs: list[RequiredDocumentRead] = []
+        default_doc = source_documents[0] if len(source_documents) == 1 else None
+        for doc in docs:
+            doc_read = RequiredDocumentRead.model_validate(doc)
+            raw_doc = raw_docs_by_name.get(doc.name) or {}
+            src_meta = docs_by_id.get(str(raw_doc.get("source_doc_id") or "")) or default_doc
+            if src_meta:
+                doc_read = doc_read.model_copy(
+                    update={
+                        "source_doc_id": src_meta.get("doc_id"),
+                        "source_url": src_meta.get("url"),
+                        "source_type": src_meta.get("source_type"),
+                        "source_doc_hash": src_meta.get("content_hash"),
+                    }
+                )
+            enriched_docs.append(doc_read)
+
         return AdminReviewDetail(
             **queue_item.model_dump(),
             content_revision=_compute_content_revision(version, reqs, docs),
             description=version.description,
+            cycle_status=version.cycle_status,
+            cycle_windows=version.cycle_windows,
             coverage_details=version.coverage_details,
+            field_restrictions=version.field_restrictions,
+            study_destinations=version.study_destinations,
+            approved_universities=version.approved_universities,
+            extraction_warnings=version.extraction_warnings,
             raw_extracted_data=version.raw_extracted_data,
             retrieval_error=retrieval.error if retrieval else None,
             content_hash=retrieval.content_hash if retrieval else None,
             cleaned_snapshot=retrieval.cleaned_snapshot if retrieval else None,
+            source_documents=source_documents,
             requirement_verifications=[
                 _verification_insight(
                     req,
                     checks_by_req.get(req.id),
                     retrieval.cleaned_snapshot if retrieval else None,
+                    source_documents=source_documents,
+                    retrieval=retrieval,
                 )
                 for req in reqs
             ],
             requirements=[RequirementRead.model_validate(req) for req in reqs],
-            required_documents=[RequiredDocumentRead.model_validate(doc) for doc in docs],
+            required_documents=enriched_docs,
             evidence_checks=[
                 EvidenceCheckRead.model_validate(
                     {
@@ -583,7 +646,7 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
         }
         stale = set()
         for item in items:
-            values = item.model_dump(mode="json", exclude={"id"})
+            values = item.model_dump(mode="json", exclude={"id", "source_doc_id"})
             row = existing.pop(item.id, None)
             if row is None:
                 prefix = "req" if model is Requirement else "doc"
@@ -605,6 +668,7 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
                     "is_mandatory",
                     "is_subjective",
                     "source_excerpt",
+                    "study_level_scope",
                 )
             ):
                 stale.add(row.id)
@@ -716,6 +780,7 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
         admin_id: str,
         decision: AdminReviewDecision,
         notes: str | None = None,
+        acknowledge_conflicts: bool = False,
         expected_status: VersionStatus | None = None,
         expected_revision: str | None = None,
         ip_address: str | None = None,
@@ -780,6 +845,77 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
                 )
 
             if target_status == VersionStatus.APPROVED:
+                # Publish Gate Hard Blocker 1: Explicitly closed-only cycle
+                if version.cycle_status == CycleStatus.CLOSED.value:
+                    raise StaleReviewDecisionError(
+                        "Cannot publish: scholarship application cycle is marked CLOSED."
+                    )
+
+                # Publish Gate Hard Blocker 2: Un-overridden contradicted evidence checks
+                ver_checks = (
+                    await db.scalars(
+                        select(EvidenceCheck).where(
+                            EvidenceCheck.scholarship_version_id == version_id
+                        )
+                    )
+                ).all()
+                unoverridden_contradictions = [
+                    ev
+                    for ev in ver_checks
+                    if normalize_evidence_label(ev.jev_label) == EvidenceLabel.CONTRADICTED
+                    and not (
+                        ev.admin_verdict
+                        and ev.admin_notes
+                        and ev.admin_notes.strip()
+                    )
+                ]
+                if unoverridden_contradictions:
+                    raise StaleReviewDecisionError(
+                        f"Cannot publish: {len(unoverridden_contradictions)} contradicted "
+                        "evidence check(s) require explicit admin override (verdict and notes) "
+                        "or draft correction before approval."
+                    )
+
+                # Publish Gate Hard Blocker 3: Empty extraction (0 requirements, 0 docs, 0 coverage)
+                if version.raw_extracted_data is not None or version.cycle_status is not None:
+                    has_req = (
+                        await db.scalar(
+                            select(Requirement.id)
+                            .where(Requirement.scholarship_version_id == version_id)
+                            .limit(1)
+                        )
+                        is not None
+                    )
+                    has_doc = (
+                        await db.scalar(
+                            select(RequiredDocument.id)
+                            .where(RequiredDocument.scholarship_version_id == version_id)
+                            .limit(1)
+                        )
+                        is not None
+                    )
+                    if not has_req and not has_doc and not version.coverage_details:
+                        raise StaleReviewDecisionError(
+                            "Cannot publish an empty extraction with zero requirements, "
+                            "required documents, and coverage details."
+                        )
+
+                # Publish Gate Hard Blocker 4: Unresolved cross-source conflicts
+                cross_source_conflicts = [
+                    w
+                    for w in (version.extraction_warnings or [])
+                    if isinstance(w, dict) and w.get("code") == "CROSS_SOURCE_CONFLICT"
+                ]
+                if cross_source_conflicts and not (
+                    acknowledge_conflicts and notes and notes.strip()
+                ):
+                    raise StaleReviewDecisionError(
+                        f"Cannot publish: {len(cross_source_conflicts)} unresolved "
+                        "CROSS_SOURCE_CONFLICT warning(s) require explicit conflict "
+                        "acknowledgment (acknowledge_conflicts=true) and review notes "
+                        "before approval."
+                    )
+
                 newer_approved_stmt = (
                     select(ScholarshipVersion.id)
                     .where(
@@ -875,6 +1011,7 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
                     "previous_status": previous_status,
                     "new_status": target_status.value,
                     "notes": notes,
+                    "acknowledge_conflicts": acknowledge_conflicts,
                 },
                 ip_address=ip_address,
                 timestamp=decided_at,

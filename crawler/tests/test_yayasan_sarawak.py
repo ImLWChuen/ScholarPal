@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from crawler.spiders.yayasan_sarawak import YayasanSarawakSpider
-from scrapy.http import HtmlResponse
+from scrapy.http import HtmlResponse, Request, Response
 
 LISTING_HTML = """
 <html>
@@ -54,8 +54,18 @@ def test_yayasan_sarawak_parses_programme_detail_and_cleans_title() -> None:
         url="https://yayasansarawak.org.my/en/scholarships/tunku-abdul-rahman-sarawak-scholarship/",
         body=DETAIL_HTML.encode("utf-8"),
     )
-    items = list(spider.parse_programme(response))
-    assert len(items) >= 1
+    outputs = list(spider.parse_programme(response))
+    assert len(outputs) == 1
+    pdf_req = outputs[0]
+    assert isinstance(pdf_req, Request)
+    assert pdf_req.url == "https://yayasansarawak.org.my/docs/tar-scholarship-guide.pdf"
+    items = list(
+        spider._parse_secondary_source(
+            Response(url=pdf_req.url, status=200, body=b"%PDF-1.4", request=pdf_req),
+            **pdf_req.cb_kwargs,
+        )
+    )
+    assert len(items) == 1
     first = items[0]
     assert first["extracted_title"] == "Tunku Abdul Rahman Sarawak Scholarship"
     assert first["provider_name"] == "Yayasan Sarawak"

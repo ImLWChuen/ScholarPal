@@ -122,7 +122,16 @@ def test_compute_content_hash_and_extract_application_cycle():
 
     assert extract_application_cycle("Applications open for 2027 intake.") == "2027"
     assert extract_application_cycle("Session: 2026 / 2027 intake") == "2026/2027"
-    assert extract_application_cycle("In March / April, yearly") is None
+    assert extract_application_cycle("Apply for the 2027 entry.") == "2027"
+    assert extract_application_cycle("In March / April, yearly") == "Annual: March/April"
+    assert (
+        extract_application_cycle(
+            "Application Cycle\nIn March / April, yearly\n"
+            "(for Foundation / A-Level studies)\nIn June, yearly\n(for Undergraduate studies)"
+        )
+        == "Annual: March/April (Foundation/A-Level), June (Undergraduate)"
+    )
+    assert extract_application_cycle("dates announced yearly") is None
     assert extract_application_cycle("yearly", explicit_cycle="TBD") is None
     assert extract_application_cycle("yearly", explicit_cycle="2027") == "2027"
 
@@ -356,14 +365,15 @@ async def test_shared_url_keeps_separate_programmes_and_missing_cycle_needs_clar
             "bnm-kijang-undergraduate",
         }
 
-    # Verify missing cycle without any year text routes to ExtractionReview (no invented year)
+    # Verify recurring annual cycle creates a draft version with a non-blocking warning
+    # instead of hard-failing, while never inventing a calendar year or closing date.
     await _seed_khazanah_source(async_db)
     khazanah_url = (
         "https://www.yayasankhazanah.com.my/scholarship-programmes/"
         "khazanah-global-scholarship-programme"
     )
     async with async_db() as db:
-        ret_unclear = await ingestion_service.record_retrieval(
+        ret_recurring = await ingestion_service.record_retrieval(
             db,
             RetrievalIngestRequest(
                 source_id="src-yayasan-khazanah",
@@ -373,17 +383,42 @@ async def test_shared_url_keeps_separate_programmes_and_missing_cycle_needs_clar
                 cleaned_snapshot="## Khazanah Global\nApplication Cycle: In March / April, yearly.",
             ),
         )
+        res_recurring = await ingestion_service.process_retrieval(db, ret_recurring.id)
+        assert len(res_recurring.created_versions) == 1
+        assert res_recurring.created_versions[0].application_cycle == "Annual: March/April"
+        assert res_recurring.created_versions[0].deadline is None
+        assert len(res_recurring.clarifications) == 1
+        assert res_recurring.clarifications[0].review_status == "needs_clarification"
+        assert (
+            res_recurring.clarifications[0].extracted_data["clarification_reason"]
+            == "exact_deadline_unconfirmed"
+        )
+        assert (
+            res_recurring.clarifications[0].extracted_data["scholarship_version_id"]
+            == res_recurring.created_versions[0].id
+        )
+
+        # Verify truly unspecified cycle (no year or recurring month) still routes to clarification
+        ret_unclear = await ingestion_service.record_retrieval(
+            db,
+            RetrievalIngestRequest(
+                source_id="src-yayasan-khazanah",
+                url="https://www.yayasankhazanah.com.my/scholarship-programmes/other-award",
+                status=RetrievalStatus.SUCCESS,
+                http_status_code=200,
+                cleaned_snapshot="## Other Award\nDates will be announced on the portal.",
+            ),
+        )
         res_unclear = await ingestion_service.process_retrieval(db, ret_unclear.id)
         assert res_unclear.created_versions == []
         assert len(res_unclear.clarifications) == 1
-        assert res_unclear.clarifications[0].review_status == "needs_clarification"
         assert (
             res_unclear.clarifications[0].extracted_data["clarification_reason"]
             == "application_cycle_missing"
         )
 
         reviews = (await db.execute(select(ExtractionReview))).scalars().all()
-        assert len(reviews) == 2
+        assert len(reviews) == 3
 
 
 @pytest.mark.asyncio

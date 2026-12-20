@@ -9,6 +9,7 @@ from app.api.v1.endpoints.chat import router as chat_router
 from app.api.v1.endpoints.comparisons import router as comparisons_router
 from app.api.v1.endpoints.eligibility import router as eligibility_router
 from app.api.v1.endpoints.health import router as health_router
+from app.api.v1.endpoints.ingestion import admin_retrievals_router
 from app.api.v1.endpoints.ingestion import router as ingestion_router
 from app.api.v1.endpoints.interviews import router as interviews_router
 from app.api.v1.endpoints.notifications import router as notifications_router
@@ -43,3 +44,6 @@ api_router.include_router(reminders_router, prefix="/reminders", tags=["Reminder
 api_router.include_router(reports_router, prefix="/reports", tags=["Support Reports"])
 api_router.include_router(ingestion_router, prefix="/ingestion", tags=["Ingestion"])
 api_router.include_router(admin_reviews_router, prefix="/admin/reviews", tags=["Admin Reviews"])
+api_router.include_router(
+    admin_retrievals_router, prefix="/admin/retrievals", tags=["Admin Retrievals"]
+)

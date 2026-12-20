@@ -88,11 +88,16 @@ async def test_decision_batch():
     verifier = create_evidence_verifier(
         "gemini_decision", decision_client=SimpleNamespace(decisions=SimpleNamespace(create=create))
     )
-    snapshot = "Applicants must be Malaysian. Demonstrated leadership."
+    snapshot = "Open to Engineering and allied fields. Demonstrated leadership."
     outcomes = await service.verify_handoffs(
         snapshot=snapshot,
         handoffs=[
-            handoff("nationality", "eq", "Malaysian", "Applicants must be Malaysian."),
+            handoff(
+                "field_of_study",
+                "contains",
+                "Engineering",
+                "Open to Engineering and allied fields.",
+            ),
             handoff("leadership_assessment", "eq", "leadership", "Demonstrated leadership."),
         ],
         verifier=verifier,
@@ -269,3 +274,384 @@ async def test_version_review(async_db, monkeypatch):
         monkeypatch.setattr(service, "verify_handoffs", edit_during_verification)
         checked = await service.verify_version(db, "v", verifier=verifier)
         assert [row.requirement_id for row in checked] == ["b"]
+
+
+def test_layer2_deterministic_cgpa_scale_spm_nationality_and_study_level():
+    from app.services.numeric_verifier import verify_numeric_claim
+
+    # 1. CGPA scale suffixes ('/ 4.00' and 'out of 4.00') ignore the 4.00 denominator
+    cgpa_slash = verify_numeric_claim(
+        req_type="academic_cgpa",
+        operator="gte",
+        value=3.5,
+        source_excerpt="Obtained a minimum of 3.50 / 4.00 in semester exam.",
+    )
+    assert cgpa_slash.verdict is not None and cgpa_slash.verdict.value == "supported"
+
+    cgpa_out_of = verify_numeric_claim(
+        req_type="academic_cgpa",
+        operator="gte",
+        value=3.5,
+        source_excerpt="Minimum CGPA of 3.50 out of 4.00 required.",
+    )
+    assert cgpa_out_of.verdict is not None and cgpa_out_of.verdict.value == "supported"
+
+    cgpa_mismatch = verify_numeric_claim(
+        req_type="academic_cgpa",
+        operator="gte",
+        value=3.8,
+        source_excerpt="Minimum CGPA of 3.50 / 4.00 required.",
+    )
+    assert cgpa_mismatch.verdict is not None and cgpa_mismatch.verdict.value == "contradicted"
+
+    # 2. SPM A-count thresholds (8As, 9A+, mismatch contradiction)
+    spm_ok = verify_numeric_claim(
+        req_type="academic_spm",
+        operator="gte",
+        value=8,
+        source_excerpt="Obtained a minimum of 8As (combination of A and A+) in the recent SPM.",
+    )
+    assert spm_ok.verdict is not None and spm_ok.verdict.value == "supported"
+
+    spm_aplus = verify_numeric_claim(
+        req_type="academic_spm",
+        operator="gte",
+        value=9,
+        source_excerpt="Minimum 9A+ in SPM examination.",
+    )
+    assert spm_aplus.verdict is not None and spm_aplus.verdict.value == "supported"
+
+    spm_bad = verify_numeric_claim(
+        req_type="academic_spm",
+        operator="gte",
+        value=10,
+        source_excerpt="Obtained a minimum of 8As in SPM.",
+    )
+    assert spm_bad.verdict is not None and spm_bad.verdict.value == "contradicted"
+
+    # 3. Nationality (EN + BM supported; non-Malaysian / exclusion guarded)
+    nat_en = verify_numeric_claim(
+        req_type="nationality",
+        operator="eq",
+        value="Malaysian",
+        source_excerpt="Applicants must be a Malaysian citizen.",
+    )
+    assert nat_en.verdict is not None and nat_en.verdict.value == "supported"
+
+    nat_bm = verify_numeric_claim(
+        req_type="nationality",
+        operator="eq",
+        value="Malaysian",
+        source_excerpt="Terbuka kepada Warganegara Malaysia sahaja.",
+    )
+    assert nat_bm.verdict is not None and nat_bm.verdict.value == "supported"
+
+    nat_non = verify_numeric_claim(
+        req_type="nationality",
+        operator="eq",
+        value="Malaysian",
+        source_excerpt="Open to non-Malaysian and international students.",
+    )
+    assert nat_non.verdict is None
+
+    # 4. Study levels (Foundation/A-Level, Undergraduate/Bachelor, Master/PhD + contradiction)
+    lvl_multi = verify_numeric_claim(
+        req_type="study_level",
+        operator="in",
+        value=["Pre-University", "Undergraduate", "Postgraduate"],
+        source_excerpt="Offered for A-Level, direct undergraduate studies, and Master's/PhD.",
+    )
+    assert lvl_multi.verdict is not None and lvl_multi.verdict.value == "supported"
+
+    lvl_contra = verify_numeric_claim(
+        req_type="study_level",
+        operator="eq",
+        value="Pre-University",
+        source_excerpt="This fellowship supports Doctorate (PhD) candidates only.",
+    )
+    assert lvl_contra.verdict is not None and lvl_contra.verdict.value == "contradicted"
+
+
+def test_locate_excerpt_disambiguates_duplicate_quotes_with_section_hint():
+    from app.services.source_excerpt import locate_excerpt
+
+    snapshot = (
+        "Foundation Studies\n"
+        "Obtained a minimum CGPA of 3.50 for entry.\n\n"
+        "Undergraduate (Bachelor's Degree)\n"
+        "Obtained a minimum CGPA of 3.50 for entry.\n\n"
+        "Master's Degree\n"
+        "Obtained a minimum CGPA of 3.50 for entry.\n"
+    )
+    quote = "Obtained a minimum CGPA of 3.50 for entry."
+
+    # Without a hint, duplicate quotes remain ambiguous
+    no_hint = locate_excerpt(snapshot, quote)
+    assert no_hint["status"] == "ambiguous_match"
+
+    # With a section_hint matching Master's Degree, locates the 3rd occurrence cleanly
+    with_hint = locate_excerpt(snapshot, quote, section_hint="Master's Degree")
+    assert with_hint["status"] == "located"
+    assert "disambiguated_by_section_hint" in with_hint["warnings"]
+    assert with_hint["start"] > snapshot.index("Master's Degree")
+    assert snapshot[with_hint["start"] : with_hint["end"]] == quote
+
+    # Unmatched hint stays safely ambiguous
+    bad_hint = locate_excerpt(snapshot, quote, section_hint="Nonexistent Section")
+    assert bad_hint["status"] == "ambiguous_match"
+
+
+@pytest.mark.asyncio
+async def test_multi_doc_bundle_resolves_evidence_check_provenance_and_legacy_null_fallback(
+    async_db,
+):
+    from app.domain.eligibility_impact.models import Requirement
+    from app.domain.scholarship_discovery.models import (
+        Retrieval,
+        Scholarship,
+        ScholarshipVersion,
+        Source,
+    )
+    from app.services.evidence_verification import evidence_verification_service
+    from app.services.ingestion import compute_content_hash
+
+    main_url = "https://www.yayasankhazanah.com.my/scholarship-programmes/khazanah-global"
+    faq_url = "https://www.yayasankhazanah.com.my/faq"
+    pdf_url = "https://www.yayasankhazanah.com.my/docs/global-brochure.pdf"
+
+    main_text = "Khazanah Global Scholarship\nMinimum CGPA of 3.50 / 4.00 for Undergraduate."
+    faq_text = "Frequently Asked Questions\nApplicants must be a Malaysian citizen."
+    pdf_text = "Official Brochure PDF\nNot exceeding 21 years of age at enrolment."
+
+    main_hash = compute_content_hash(main_text)
+    faq_hash = compute_content_hash(faq_text)
+    pdf_hash = compute_content_hash(pdf_text)
+
+    hdr_main = (
+        f'<<<SOURCE_DOC hash="{main_hash}" id="doc_main" type="main_html" url="{main_url}">>>\n'
+    )
+    hdr_faq = (
+        f'<<<SOURCE_DOC hash="{faq_hash}" id="doc_faq_1" type="faq_html" url="{faq_url}">>>\n'
+    )
+    hdr_pdf = (
+        f'<<<SOURCE_DOC hash="{pdf_hash}" id="doc_pdf_1" type="pdf_attachment" url="{pdf_url}">>>\n'
+    )
+
+    bundled = f"{hdr_main}{main_text}\n\n{hdr_faq}{faq_text}\n\n{hdr_pdf}{pdf_text}"
+    m_start = bundled.index(main_text)
+    f_start = bundled.index(faq_text)
+    p_start = bundled.index(pdf_text)
+    manifest = [
+        {
+            "doc_id": "doc_main",
+            "source_type": "main_html",
+            "url": main_url,
+            "content_hash": main_hash,
+            "char_start": m_start,
+            "char_end": m_start + len(main_text),
+        },
+        {
+            "doc_id": "doc_faq_1",
+            "source_type": "faq_html",
+            "url": faq_url,
+            "content_hash": faq_hash,
+            "char_start": f_start,
+            "char_end": f_start + len(faq_text),
+        },
+        {
+            "doc_id": "doc_pdf_1",
+            "source_type": "pdf_attachment",
+            "url": pdf_url,
+            "content_hash": pdf_hash,
+            "char_start": p_start,
+            "char_end": p_start + len(pdf_text),
+        },
+    ]
+
+    async with async_db() as db:
+        db.add(
+            Source(
+                id="src-prov",
+                name="Yayasan Khazanah",
+                base_url="https://www.yayasankhazanah.com.my",
+            )
+        )
+        db.add(
+            Scholarship(
+                id="sch-prov",
+                source_id="src-prov",
+                title="Khazanah Global",
+                provider="Yayasan Khazanah",
+                programme_key="khazanah-global",
+                official_portal_url=main_url,
+            )
+        )
+        db.add(
+            Retrieval(
+                id="ret-prov-multi",
+                source_id="src-prov",
+                url=main_url,
+                status="success",
+                http_status_code=200,
+                content_hash=compute_content_hash(bundled),
+                cleaned_snapshot=bundled,
+                source_documents=manifest,
+            )
+        )
+        db.add(
+            ScholarshipVersion(
+                id="ver-prov-multi",
+                scholarship_id="sch-prov",
+                retrieval_id="ret-prov-multi",
+                application_cycle="2027",
+                version_number=1,
+                title="Khazanah Global",
+                status="draft",
+            )
+        )
+        db.add_all(
+            [
+                Requirement(
+                    id="req-prov-main",
+                    scholarship_version_id="ver-prov-multi",
+                    type="academic_cgpa",
+                    operator="gte",
+                    value=3.5,
+                    source_excerpt="Minimum CGPA of 3.50 / 4.00 for Undergraduate.",
+                ),
+                Requirement(
+                    id="req-prov-faq",
+                    scholarship_version_id="ver-prov-multi",
+                    type="nationality",
+                    operator="eq",
+                    value="Malaysian",
+                    source_excerpt="Applicants must be a Malaysian citizen.",
+                ),
+                Requirement(
+                    id="req-prov-pdf",
+                    scholarship_version_id="ver-prov-multi",
+                    type="age_max",
+                    operator="lte",
+                    value=21,
+                    source_excerpt="Not exceeding 21 years of age at enrolment.",
+                ),
+            ]
+        )
+        # Legacy retrieval with source_documents = None
+        legacy_snap = "Minimum CGPA of 3.50 / 4.00 required."
+        legacy_hash = compute_content_hash(legacy_snap)
+        db.add(
+            Retrieval(
+                id="ret-prov-legacy",
+                source_id="src-prov",
+                url=main_url,
+                status="success",
+                http_status_code=200,
+                content_hash=legacy_hash,
+                cleaned_snapshot=legacy_snap,
+                source_documents=None,
+            )
+        )
+        db.add(
+            ScholarshipVersion(
+                id="ver-prov-legacy",
+                scholarship_id="sch-prov",
+                retrieval_id="ret-prov-legacy",
+                application_cycle="2026",
+                version_number=1,
+                title="Khazanah Global Legacy",
+                status="draft",
+            )
+        )
+        db.add(
+            Requirement(
+                id="req-prov-legacy",
+                scholarship_version_id="ver-prov-legacy",
+                type="academic_cgpa",
+                operator="gte",
+                value=3.5,
+                source_excerpt="Minimum CGPA of 3.50 / 4.00 required.",
+            )
+        )
+        await db.commit()
+
+    async with async_db() as db:
+        checks = await evidence_verification_service.verify_version(db, "ver-prov-multi")
+        by_req = {c.requirement_id: c for c in checks}
+        assert by_req["req-prov-main"].source_doc_id == "doc_main"
+        assert by_req["req-prov-main"].source_type == "main_html"
+        assert by_req["req-prov-main"].source_url == main_url
+        assert by_req["req-prov-main"].source_doc_hash == main_hash
+
+        assert by_req["req-prov-faq"].source_doc_id == "doc_faq_1"
+        assert by_req["req-prov-faq"].source_type == "faq_html"
+        assert by_req["req-prov-faq"].source_url == faq_url
+        assert by_req["req-prov-faq"].source_doc_hash == faq_hash
+
+        assert by_req["req-prov-pdf"].source_doc_id == "doc_pdf_1"
+        assert by_req["req-prov-pdf"].source_type == "pdf_attachment"
+        assert by_req["req-prov-pdf"].source_url == pdf_url
+        assert by_req["req-prov-pdf"].source_doc_hash == pdf_hash
+
+        legacy_checks = await evidence_verification_service.verify_version(db, "ver-prov-legacy")
+        assert len(legacy_checks) == 1
+        assert legacy_checks[0].source_doc_id == "doc_main"
+        assert legacy_checks[0].source_type == "main_html"
+        assert legacy_checks[0].source_url == main_url
+        assert legacy_checks[0].source_doc_hash == legacy_hash
+
+
+def test_uec_and_chinese_deterministic_verifier_support():
+    from app.services.numeric_verifier import verify_numeric_claim
+
+    # Chinese nationality supported; negated Chinese nationality deferred
+    zh_nat = verify_numeric_claim(
+        req_type="nationality",
+        operator="eq",
+        value="Malaysian",
+        source_excerpt="申请人必须为马来西亚公民（大马公民）。",
+    )
+    assert zh_nat.verdict is not None and zh_nat.verdict.value == "supported"
+
+    zh_non = verify_numeric_claim(
+        req_type="nationality",
+        operator="eq",
+        value="Malaysian",
+        source_excerpt="非马来西亚公民不具申请资格。",
+    )
+    assert zh_non.verdict is None
+
+    # Chinese age caps (both prefix 不超过 and suffix 岁以下)
+    zh_age_lte = verify_numeric_claim(
+        req_type="age_max",
+        operator="lte",
+        value=25,
+        source_excerpt="申请者年龄不超过25岁。",
+    )
+    assert zh_age_lte.verdict is not None and zh_age_lte.verdict.value == "supported"
+
+    zh_age_lt = verify_numeric_claim(
+        req_type="age_max",
+        operator="lt",
+        value=23,
+        source_excerpt="年龄23岁以下者优先。",
+    )
+    assert zh_age_lt.verdict is not None and zh_age_lt.verdict.value == "supported"
+
+    # UEC / 统考 recognized as Pre-University qualification
+    uec_lvl = verify_numeric_claim(
+        req_type="study_level",
+        operator="eq",
+        value="Pre-University",
+        source_excerpt="Open to SPM, STPM, and UEC (统考) graduates.",
+    )
+    assert uec_lvl.verdict is not None and uec_lvl.verdict.value == "supported"
+
+    # Chinese deadline verification
+    zh_dl = verify_numeric_claim(
+        req_type="deadline",
+        operator="eq",
+        value="2026-05-31",
+        source_excerpt="申请截止日期：2026年5月31日。",
+    )
+    assert zh_dl.verdict is not None and zh_dl.verdict.value == "supported"
