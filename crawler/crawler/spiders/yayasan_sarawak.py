@@ -22,6 +22,7 @@ from crawler.spiders.base_spider import (
     canonicalize_http_url,
     clean_portal_title,
     collapse_node_text,
+    discover_secondary_source_links,
     extract_pdf_urls_from_node,
     extract_programme_id_from_url,
     slugify_programme_id,
@@ -186,6 +187,15 @@ class YayasanSarawakSpider(BaseScholarshipSpider):
                     if isinstance(sib, Tag):
                         if sib.name in {"h1", "h2", "h3", "h4"}:
                             break
+                        nested_programme_heading = any(
+                            _INLINE_PROGRAMME_RE.search(collapse_node_text(nh))
+                            and not _INLINE_SKIP_RE.match(
+                                self._clean_programme_title(collapse_node_text(nh))
+                            )
+                            for nh in sib.find_all(["h1", "h2", "h3", "h4"])
+                        )
+                        if nested_programme_heading:
+                            break
                         body_parts.append(str(sib))
                         pdf_urls.extend(extract_pdf_urls_from_node(sib, response.url))
 
@@ -230,7 +240,6 @@ class YayasanSarawakSpider(BaseScholarshipSpider):
                 )
             return
 
-        secondary_html, page_pdfs = self.discover_secondary_sources_from_response(response)
         inline_sections = self._extract_inline_programmes(response)
         if inline_sections:
             for section in inline_sections:
@@ -238,16 +247,23 @@ class YayasanSarawakSpider(BaseScholarshipSpider):
                     f"<html><body><main><h1>{html.escape(section.title)}</h1>"
                     f"{section.body_html}</main></body></html>"
                 )
+                sec_html_links, sec_pdfs = discover_secondary_source_links(
+                    wrapped,
+                    response.url,
+                    is_allowed_host=self.is_allowed_host,
+                )
                 yield from self.emit_with_secondary_sources(
                     response,
                     source_url=response.url,
                     title=section.title,
                     programme_id=section.programme_id,
                     raw_html=wrapped,
-                    pdf_urls=section.pdf_urls,
-                    secondary_html_sources=secondary_html,
+                    pdf_urls=list(dict.fromkeys([*section.pdf_urls, *sec_pdfs])),
+                    secondary_html_sources=sec_html_links,
                 )
             return
+
+        secondary_html, page_pdfs = self.discover_secondary_sources_from_response(response)
 
         # Clean single-page fallback preserving page PDFs & secondary links
         raw_title = self.extract_title_from_response(

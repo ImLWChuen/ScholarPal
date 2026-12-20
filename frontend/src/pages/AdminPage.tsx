@@ -168,7 +168,9 @@ function getSelectedSnapshotSlice(
     typeof target.char_end === "number" &&
     target.char_end > target.char_start
   ) {
-    return snapshot.slice(target.char_start, target.char_end);
+    // Crawler offsets are Python code-point indices; slice by code points so emoji never shift spans.
+    const codePoints = Array.from(snapshot);
+    return codePoints.slice(target.char_start, target.char_end).join("");
   }
   return snapshot;
 }
@@ -427,6 +429,30 @@ export const AdminPage: React.FC = () => {
   const retrievalReqIdRef = useRef(0);
   const cacheGenRef = useRef(0);
   const detailReqByIdRef = useRef<Record<string, number>>({});
+  const pendingExpandIdRef = useRef<string | null>(null);
+
+  const openReviewDetail = useCallback(async (itemId: string) => {
+    setExpandedId(itemId);
+    const gen = cacheGenRef.current;
+    const reqId = (detailReqByIdRef.current[itemId] ?? 0) + 1;
+    detailReqByIdRef.current[itemId] = reqId;
+    setDetailLoadingIds((prev) => ({ ...prev, [itemId]: true }));
+    try {
+      const detail = await getAdminReviewDetail(itemId);
+      if (cacheGenRef.current === gen && detailReqByIdRef.current[itemId] === reqId) {
+        setDetailsById((prev) => ({ ...prev, [itemId]: detail }));
+      }
+    } catch (err) {
+      if (cacheGenRef.current === gen && detailReqByIdRef.current[itemId] === reqId) {
+        const msg = err instanceof ApiError ? err.message : "Failed to load review details.";
+        setBanner({ kind: "danger", message: msg });
+      }
+    } finally {
+      if (detailReqByIdRef.current[itemId] === reqId) {
+        setDetailLoadingIds((prev) => omitKey(prev, itemId));
+      }
+    }
+  }, []);
 
   const loadQueue = useCallback(async (filter: QueueFilter, targetPage: number, provider?: string) => {
     const reqId = ++queueReqIdRef.current;
@@ -442,11 +468,19 @@ export const AdminPage: React.FC = () => {
       });
       if (queueReqIdRef.current !== reqId) return;
       cacheGenRef.current += 1;
+      const visible = queueItems.slice(0, PAGE_SIZE);
       setHasMoreReviews(queueItems.length > PAGE_SIZE);
-      setReviews(queueItems.slice(0, PAGE_SIZE));
+      setReviews(visible);
       setDetailsById({});
       setEditingId(null);
       setExpandedId(null);
+      const pendingId = pendingExpandIdRef.current;
+      if (pendingId && visible.some((row) => row.id === pendingId)) {
+        pendingExpandIdRef.current = null;
+        void openReviewDetail(pendingId);
+      } else if (pendingId) {
+        pendingExpandIdRef.current = null;
+      }
     } catch (err) {
       if (queueReqIdRef.current !== reqId) return;
       const msg = err instanceof ApiError ? err.message : "Failed to load admin review queue.";
@@ -457,7 +491,7 @@ export const AdminPage: React.FC = () => {
         setLoadingReviews(false);
       }
     }
-  }, []);
+  }, [openReviewDetail]);
 
   const loadRetrievals = useCallback(async (sourceId: string | null, targetPage: number) => {
     if (!sourceId) {
@@ -528,8 +562,19 @@ export const AdminPage: React.FC = () => {
 
   const loadOverviewSummary = useCallback(async () => {
     try {
-      const items = await listAdminReviews({ status: "all", skip: 0, limit: 100 });
-      setOverviewReviews(items);
+      const allItems: AdminReviewQueueItemDto[] = [];
+      const pageLimit = 100;
+      const maxPages = 10;
+      for (let pageIdx = 0; pageIdx < maxPages; pageIdx += 1) {
+        const batch = await listAdminReviews({
+          status: "all",
+          skip: pageIdx * pageLimit,
+          limit: pageLimit,
+        });
+        allItems.push(...batch);
+        if (batch.length < pageLimit) break;
+      }
+      setOverviewReviews(allItems);
     } catch {
       // Keep previous summary if transient error occurs
     }
@@ -738,31 +783,50 @@ export const AdminPage: React.FC = () => {
     setReextractingIds((prev) => ({ ...prev, [itemId]: true }));
     setBanner(null);
     setRefreshWarning(null);
+    let res;
     try {
-      const res = await reextractAdminRetrieval(retrievalId, true);
-      setBanner({
-        kind: "success",
-        message:
-          res.version_id !== null
-            ? `Re-extracted draft (${res.requirements_count} criteria, ${res.required_documents_count} documents, ${res.supported_checks_count}/${res.evidence_checks_count} verified checks).`
-            : "Re-extraction completed and routed to clarification.",
-      });
-      await loadQueue(statusFilterRef.current, pageRef.current, providerFilterRef.current);
-      if (res.version_id) {
-        try {
-          const refreshed = await getAdminReviewDetail(res.version_id);
-          setDetailsById((prev) => ({ ...prev, [res.version_id!]: refreshed }));
-          setExpandedId(res.version_id);
-        } catch {
-          setRefreshWarning("Re-extraction saved. Expand the updated draft to inspect details.");
-        }
-      }
+      res = await reextractAdminRetrieval(retrievalId, true);
     } catch (err) {
       const msg =
         err instanceof ApiError
           ? err.message
           : "Could not re-extract snapshot. Please try again.";
       setBanner({ kind: "danger", message: msg });
+      setReextractingIds((prev) => omitKey(prev, itemId));
+      return;
+    }
+
+    setBanner({
+      kind: "success",
+      message:
+        res.version_id !== null
+          ? `Re-extracted draft (${res.requirements_count} criteria, ${res.required_documents_count} documents, ${res.supported_checks_count}/${res.evidence_checks_count} verified checks).`
+          : "Re-extraction completed and routed to clarification.",
+    });
+    void loadOverviewSummary();
+
+    try {
+      const targetFilter =
+        res.version_id !== null && !isVisibleInFilter(statusFilterRef.current, VersionStatus.DRAFT)
+          ? "reviewable"
+          : statusFilterRef.current;
+      const filterChanged = targetFilter !== statusFilterRef.current || pageRef.current !== 0;
+      if (filterChanged) {
+        pendingExpandIdRef.current = res.version_id;
+        setStatusFilter(targetFilter);
+        setPage(0);
+      } else {
+        await loadQueue(targetFilter, 0, providerFilterRef.current);
+        if (res.version_id) {
+          await openReviewDetail(res.version_id);
+        }
+      }
+    } catch (refreshErr) {
+      const warnMsg =
+        refreshErr instanceof ApiError
+          ? refreshErr.message
+          : "Re-extraction succeeded, but refreshing the queue failed. Click Refresh to inspect the new draft.";
+      setRefreshWarning(warnMsg);
     } finally {
       setReextractingIds((prev) => omitKey(prev, itemId));
     }
@@ -788,9 +852,13 @@ export const AdminPage: React.FC = () => {
       if (item.review_status === VersionStatus.APPROVED) approved += 1;
       else if (item.review_status === VersionStatus.REJECTED) rejected += 1;
       else if (item.review_status === VersionStatus.DEFERRED) deferred += 1;
-      else if (item.review_status === "needs_clarification" || item.version_id === null)
-        clarification += 1;
-      else draftPending += 1;
+      else if (item.review_status === "needs_clarification") clarification += 1;
+      else if (
+        item.review_status === VersionStatus.DRAFT ||
+        item.review_status === VersionStatus.PENDING
+      ) {
+        draftPending += 1;
+      }
     }
     const actionable = draftPending + clarification + deferred;
     const openReports = adminReports.filter(
@@ -809,7 +877,7 @@ export const AdminPage: React.FC = () => {
       { key: "deferred", label: "Deferred", count: deferred, color: "#787166" },
       { key: "rejected", label: "Rejected", count: rejected, color: "#dc2626" },
     ];
-    const totalVersions = sourceList.length;
+    const totalVersions = approved + draftPending + clarification + deferred + rejected;
 
     return {
       totalRetrievals,
@@ -844,10 +912,18 @@ export const AdminPage: React.FC = () => {
   }, [retrievals, retrievalSearch]);
 
   const jumpToReviewItem = (item: AdminReviewQueueItemDto) => {
-    setStatusFilter("reviewable");
-    setPage(0);
+    const needsReload =
+      statusFilterRef.current !== "reviewable" ||
+      pageRef.current !== 0 ||
+      providerFilterRef.current.trim() !== "";
     setActiveTab("reviews");
-    void handleToggleDetail(item.id);
+    if (needsReload) {
+      pendingExpandIdRef.current = item.id;
+      setProviderFilter("");
+      handleFilterChange("reviewable");
+    } else {
+      void openReviewDetail(item.id);
+    }
   };
 
   const todayLabel = useMemo(
@@ -981,7 +1057,7 @@ export const AdminPage: React.FC = () => {
               type="button"
               className="sp-admin-kpi-tile is-gold"
               onClick={() => {
-                setStatusFilter("reviewable");
+                handleFilterChange("reviewable");
                 setActiveTab("reviews");
               }}
             >
@@ -999,7 +1075,7 @@ export const AdminPage: React.FC = () => {
               type="button"
               className="sp-admin-kpi-tile is-green"
               onClick={() => {
-                setStatusFilter(VersionStatus.APPROVED);
+                handleFilterChange(VersionStatus.APPROVED);
                 setActiveTab("reviews");
               }}
             >
@@ -1050,7 +1126,7 @@ export const AdminPage: React.FC = () => {
                 type="button"
                 className="sp-admin-cta-btn"
                 onClick={() => {
-                  setStatusFilter("reviewable");
+                  handleFilterChange("reviewable");
                   setActiveTab("reviews");
                 }}
               >
@@ -1229,7 +1305,7 @@ export const AdminPage: React.FC = () => {
                   type="button"
                   className="sp-admin-link-btn"
                   onClick={() => {
-                    setStatusFilter("reviewable");
+                    handleFilterChange("reviewable");
                     setActiveTab("reviews");
                   }}
                 >

@@ -85,9 +85,7 @@ def _disambiguate_with_section_hint(
             search_from += 1
         next_break = snapshot.find("\n\n", search_from)
         block_end = len(snapshot) if next_break == -1 else next_break
-        matches_in_block = [
-            span for span in candidate_spans if block_start <= span[0] < block_end
-        ]
+        matches_in_block = [span for span in candidate_spans if block_start <= span[0] < block_end]
         if len(matches_in_block) == 1:
             in_section.append(matches_in_block[0])
 
@@ -98,11 +96,14 @@ def _disambiguate_with_section_hint(
         # hint OR the matched hint is not on the very first line of the snapshot.
         chosen = unique_in_section[0]
         governing_hints = [p for p in hint_positions if p <= chosen[0]]
-        if governing_hints and (
-            any(span[0] < governing_hints[-1] for span in candidate_spans)
-            or "\n" in snapshot[: governing_hints[-1]]
-        ):
-            return chosen
+        if governing_hints:
+            prefix_lines = [
+                ln.strip()
+                for ln in snapshot[: governing_hints[-1]].splitlines()
+                if ln.strip() and not ln.strip().startswith("<<<SOURCE_DOC ")
+            ]
+            if any(span[0] < governing_hints[-1] for span in candidate_spans) or bool(prefix_lines):
+                return chosen
     return None
 
 

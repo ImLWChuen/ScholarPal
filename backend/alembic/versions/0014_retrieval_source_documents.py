@@ -25,9 +25,7 @@ def upgrade() -> None:
         "evidence_checks", sa.Column("source_doc_id", sa.String(length=64), nullable=True)
     )
     op.add_column("evidence_checks", sa.Column("source_url", sa.String(), nullable=True))
-    op.add_column(
-        "evidence_checks", sa.Column("source_type", sa.String(length=32), nullable=True)
-    )
+    op.add_column("evidence_checks", sa.Column("source_type", sa.String(length=32), nullable=True))
     op.add_column(
         "evidence_checks", sa.Column("source_doc_hash", sa.String(length=64), nullable=True)
     )

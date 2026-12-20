@@ -22,6 +22,7 @@ from crawler.spiders.base_spider import (
     BaseScholarshipSpider,
     clean_portal_title,
     collapse_node_text,
+    discover_secondary_source_links,
     extract_pdf_urls_from_node,
     slugify_programme_id,
 )
@@ -197,14 +198,19 @@ class PetronasSpider(BaseScholarshipSpider):
             )
             return
 
-        secondary_html, _ = self.discover_secondary_sources_from_response(response)
         for section in sections:
+            section_html = self._compose_programme_html(section)
+            section_secondary_html, _ = discover_secondary_source_links(
+                section_html,
+                response.url,
+                is_allowed_host=self.is_allowed_host,
+            )
             yield from self.emit_with_secondary_sources(
                 response,
                 source_url=response.url,
                 title=section.title,
                 programme_id=section.programme_id,
-                raw_html=self._compose_programme_html(section),
+                raw_html=section_html,
                 pdf_urls=section.attachment_urls,
-                secondary_html_sources=secondary_html,
+                secondary_html_sources=section_secondary_html,
             )

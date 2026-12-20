@@ -582,21 +582,24 @@ class BackendSyncPipeline:
         Emit failed-retrieval telemetry when a spider finishes with 0 yielded items
         (silent selector break / anti-bot block), and mark run failed on delivery errors.
         """
+        active_spider = spider or (
+            getattr(self._crawler, "spider", None) if self._crawler is not None else None
+        )
         if (
-            spider is not None
+            active_spider is not None
             and self.items_seen == 0
             and self.ingestion_url
-            and getattr(spider, "source_id", None)
+            and getattr(active_spider, "source_id", None)
         ):
-            start_urls = getattr(spider, "start_urls", None) or []
-            target_url = str(start_urls[0]) if start_urls else f"spider://{spider.name}"
+            start_urls = getattr(active_spider, "start_urls", None) or []
+            target_url = str(start_urls[0]) if start_urls else f"spider://{active_spider.name}"
             reason = (
-                f"Crawl completed with 0 yielded scholarship items for spider '{spider.name}' "
-                "(possible selector break, URL change, or anti-bot block)"
+                f"Crawl completed with 0 yielded scholarship items for spider "
+                f"'{active_spider.name}' (possible selector break, URL change, or anti-bot block)"
             )
             logger.warning(reason)
             zero_item = {
-                "source_id": spider.source_id,
+                "source_id": active_spider.source_id,
                 "source_url": target_url,
                 "retrieval_status": "failed",
                 "http_status": None,

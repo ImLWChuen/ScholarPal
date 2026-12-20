@@ -677,8 +677,7 @@ async def test_reject_stale_decision_concurrency_and_atomic_rollback(
             "status": "success",
             "http_status_code": 200,
             "cleaned_snapshot": (
-                "# Khazanah Global\n\n2026 intake closing date: 20 May 2026. "
-                "Full tuition coverage."
+                "# Khazanah Global\n\n2026 intake closing date: 20 May 2026. Full tuition coverage."
             ),
             "title": "Khazanah Global Rollback Title",
             "programme_key": "khazanah-global-scholarship-programme",
@@ -1327,9 +1326,7 @@ async def test_step3_cross_source_conflict_provenance_and_publish_blocker(
     hdr_main = (
         f'<<<SOURCE_DOC hash="{main_hash}" id="doc_main" type="main_html" url="{main_url}">>>\n'
     )
-    hdr_faq = (
-        f'<<<SOURCE_DOC hash="{faq_hash}" id="doc_faq_1" type="faq_html" url="{faq_url}">>>\n'
-    )
+    hdr_faq = f'<<<SOURCE_DOC hash="{faq_hash}" id="doc_faq_1" type="faq_html" url="{faq_url}">>>\n'
     bundled = f"{hdr_main}{main_text}\n\n{hdr_faq}{faq_text}"
     m_start = bundled.index(main_text)
     f_start = bundled.index(faq_text)

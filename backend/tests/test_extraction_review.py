@@ -1356,9 +1356,7 @@ async def test_recurring_khazanah_snapshot_extracts_criteria_docs_and_evidence_c
             result.clarification.extracted_data["clarification_reason"]
             == "exact_deadline_unconfirmed"
         )
-        assert (
-            result.clarification.extracted_data["scholarship_version_id"] == result.version.id
-        )
+        assert result.clarification.extracted_data["scholarship_version_id"] == result.version.id
 
 
 def test_step3_faq_bleed_prevention_and_universal_bond_extraction():
@@ -1458,7 +1456,32 @@ def test_uec_and_chinese_deterministic_extraction_support():
     assert "age_max" in by_type and by_type["age_max"].value == 25
     assert by_type["age_max"].operator.value == "lte"
     assert "study_level" in by_type
-    assert "Pre-University" in by_type["study_level"].value
-    assert "Undergraduate" in by_type["study_level"].value
+    # UEC/STPM are entry qualifications for funded Undergraduate study, not funded Pre-University
+    assert by_type["study_level"].value == ["Undergraduate"]
     assert any("UEC" in cond.reason for cond in extracted.ambiguous_conditions)
     assert any("UEC" in doc.name for doc in extracted.required_documents)
+
+
+def test_faq_multiparagraph_sibling_drop_and_closed_cycle_preservation() -> None:
+    from app.services.deterministic_extractor import filter_faq_for_target_programme
+    from app.services.ingestion import resolve_cycle_info
+
+    faq_text = (
+        "Q1. What are the requirements for Khazanah Watan Scholarship?\n\n"
+        "Khazanah Watan covers selected local universities only.\n\n"
+        "Minimum CGPA 3.30 is required for Watan applicants.\n\n"
+        "Q2. Do scholars have a service bond?\n\n"
+        "All Yayasan Khazanah scholars must serve in Malaysia after graduation."
+    )
+    filtered = filter_faq_for_target_programme(faq_text, target_title="Khazanah Global Scholarship")
+    assert "3.30" not in filtered
+    assert "local universities" not in filtered
+    assert "serve in Malaysia" in filtered
+
+    res = resolve_cycle_info(
+        "Applications for this scholarship are currently closed.",
+        None,
+        model_cycle_status="CLOSED",
+    )
+    assert res.application_cycle is None
+    assert res.cycle_status.value == "CLOSED"

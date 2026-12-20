@@ -576,9 +576,7 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
                     )
                 else:
                     reason = "ambiguous_requirement_thresholds"
-                    notes = (
-                        "Ambiguous or subjective conditions preserved for administrator review."
-                    )
+                    notes = "Ambiguous or subjective conditions preserved for administrator review."
                 clarification = self._build_clarification_record(
                     scholarship_id=scholarship.id,
                     retrieval=retrieval,
@@ -686,9 +684,8 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
             superseded = False
             for rev in prior_reviews:
                 data = rev.extracted_data or {}
-                if (
-                    data.get("retrieval_id") == retrieval_id
-                    and not data.get("scholarship_version_id")
+                if data.get("retrieval_id") == retrieval_id and not data.get(
+                    "scholarship_version_id"
                 ):
                     rev.review_status = "dismissed"
                     rev.reviewed_at = datetime.now(UTC)

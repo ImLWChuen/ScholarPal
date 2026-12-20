@@ -130,11 +130,23 @@ def test_backend_sync_pipeline_emits_failed_telemetry_on_zero_items():
         return httpx.Response(201, json={"id": "ret-zero"})
 
     spider = GenericMalaysiaPortalSpider(portal_key="ytar")
+
+    class _DummyStats:
+        def set_value(self, _k, _v):
+            pass
+
+    class _DummyCrawler:
+        def __init__(self, sp):
+            self.spider = sp
+            self.stats = _DummyStats()
+
     syncer = BackendSyncPipeline(
         ingestion_url="http://testserver/api/v1/ingestion/retrievals",
         http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+        crawler=_DummyCrawler(spider),
     )
-    syncer.close_spider(spider)
+    # Scrapy 2.14+ calls close_spider() without an explicit spider argument
+    syncer.close_spider()
     assert len(posted) == 1
     assert posted[0]["source_id"] == "src-ytar"
     assert posted[0]["status"] == "failed"

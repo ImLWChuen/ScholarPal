@@ -132,9 +132,10 @@ class ProfileView(BaseModel):
         data: dict[str, Any] = {name: getattr(profile, name, None) for name in cls.model_fields}
         supp = getattr(profile, "supplementary_data", None)
         if isinstance(supp, dict):
-            if data["age"] is None and isinstance(supp.get("date_of_birth"), str):
+            raw_dob = supp.get("dateOfBirth") or supp.get("date_of_birth")
+            if data["age"] is None and isinstance(raw_dob, str) and raw_dob.strip():
                 try:
-                    dob = date.fromisoformat(supp["date_of_birth"].strip()[:10])
+                    dob = date.fromisoformat(raw_dob.strip()[:10])
                     today = date.today()
                     before_bday = (today.month, today.day) < (dob.month, dob.day)
                     years = today.year - dob.year - int(before_bday)

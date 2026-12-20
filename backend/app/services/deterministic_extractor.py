@@ -181,8 +181,8 @@ _KNOWN_PROGRAMME_ALIASES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("petronas_pesp", ("petronas education sponsorship", "pesp")),
 )
 
-_FAQ_BLOCK_SPLIT_RE = re.compile(
-    r"\n{2,}|(?=\n(?:Q\d*\s*[:.]|Question\s*\d*\s*[:.]|Soalan\s*\d*\s*[:.]|#{1,4}\s+))",
+_FAQ_QUESTION_SPLIT_RE = re.compile(
+    r"(?:^|\n)(?=(?:Q\d*\s*[:.]|Question\s*\d*\s*[:.]|Soalan\s*\d*\s*[:.]|#{1,4}\s+))",
     re.IGNORECASE,
 )
 
@@ -205,9 +205,10 @@ def filter_faq_for_target_programme(
 ) -> str:
     """
     Prevent cross-programme FAQ bleed:
-    Keep FAQ/T&C blocks that either (a) mention the target programme explicitly,
-    or (b) state a universal provider-wide policy mentioning no sibling programme.
-    Drop blocks that explicitly reference sibling programmes without naming the target.
+    Keep FAQ/T&C entries (question + all associated answer paragraphs) that either
+    (a) mention the target programme explicitly, or (b) state a universal provider-wide
+    policy mentioning no sibling programme. Drop entries that explicitly reference
+    sibling programmes without naming the target.
     """
     if not faq_text or not faq_text.strip():
         return ""
@@ -216,11 +217,13 @@ def filter_faq_for_target_programme(
     target_seed = f"{target_title or ''} {normalized_key}"
     target_keys = _match_programme_keys(target_seed)
 
+    # Prefer question/heading boundaries so multi-paragraph answers stay attached to their question
+    raw_blocks = [b.strip() for b in _FAQ_QUESTION_SPLIT_RE.split(faq_text) if b.strip()]
+    if len(raw_blocks) <= 1:
+        raw_blocks = [b.strip() for b in re.split(r"\n{2,}", faq_text) if b.strip()]
+
     kept_blocks: list[str] = []
-    for raw_block in _FAQ_BLOCK_SPLIT_RE.split(faq_text):
-        block = raw_block.strip()
-        if not block:
-            continue
+    for block in raw_blocks:
         mentioned_keys = _match_programme_keys(block)
         if not mentioned_keys or (target_keys and bool(mentioned_keys & target_keys)):
             kept_blocks.append(block)
@@ -357,11 +360,14 @@ def _extract_cycle_windows(body: str) -> list[ExtractedCycleWindow]:
         levels: list[str] = []
         if raw_scope:
             low = raw_scope.lower()
+            is_pg = any(k in low for k in ("master", "phd", "postgraduate", "doctor"))
             if any(k in low for k in ("foundation", "a-level", "pre-university")):
                 levels.append("Pre-University")
-            if any(k in low for k in ("undergraduate", "bachelor", "degree")):
+            if any(k in low for k in ("undergraduate", "bachelor")) or (
+                "degree" in low and not is_pg
+            ):
                 levels.append("Undergraduate")
-            if any(k in low for k in ("master", "phd", "postgraduate", "doctor")):
+            if is_pg:
                 levels.append("Postgraduate")
         key = f"{raw_win.lower()}|{','.join(levels)}"
         if key in seen:
@@ -466,9 +472,6 @@ def _extract_coverage(body: str) -> ExtractedCoverageDetails | None:
         bond_summary = (
             "Service bond with Khazanah-linked / Government-linked / approved institutions."
         )
-    elif re.search(r"intend\s+to\s+return\s+to\s+malaysia", lowered):
-        bond_required = True
-        bond_summary = "Scholars must intend to return to Malaysia upon completion of studies."
     elif re.search(r"\bservice\s+bond\b|\bbond\s+agreement\b|\bikatan\s+perjanjian\b", lowered):
         bond_required = True
         m_bond = re.search(
@@ -648,8 +651,7 @@ def _extract_study_levels(body: str) -> ExtractedRequirement | None:
             "Pre-University",
             r"(?:Foundation\s+Studies|Foundation\s*\(University\)|Pre-University|"
             r"A-Level\s+Programme|A-Level\s+studies|post-SPM\s+students|\bDiploma\s+Programme\b|"
-            r"\bUEC\b|Unified\s+Examination\s+Certificate|\bMatriculation\b|"
-            r"先修|预科|預科|独中统考|獨中統考|统考|統考)",
+            r"先修课程|先修班|预科课程|預科課程)",
         ),
         (
             "Undergraduate",
@@ -1050,8 +1052,8 @@ def _extract_ambiguous_conditions(
 def _extract_required_documents(
     sections: list[tuple[list[str] | None, str, int]],
 ) -> list[ExtractedRequiredDocument]:
-    docs: list[ExtractedRequiredDocument] = []
-    seen_names: set[str] = set()
+    docs_by_name: dict[str, ExtractedRequiredDocument] = {}
+    ordered_names: list[str] = []
 
     doc_specs: tuple[tuple[str, str, str, bool, list[str] | None], ...] = (
         (
@@ -1113,22 +1115,32 @@ def _extract_required_documents(
 
     for sec_scope, sec_text, _offset in sections:
         for pattern, name, description, mandatory, default_scope in doc_specs:
-            if name in seen_names:
-                continue
             match = re.search(pattern, sec_text, re.IGNORECASE)
-            if match:
-                seen_names.add(name)
-                docs.append(
-                    ExtractedRequiredDocument(
-                        name=name,
-                        description=description,
-                        is_mandatory=mandatory,
-                        source_excerpt=match.group(0).strip(),
-                        study_level_scope=sec_scope or default_scope,
-                    )
+            if not match:
+                continue
+            resolved_scope = sec_scope if sec_scope is not None else default_scope
+            existing = docs_by_name.get(name)
+            if existing is None:
+                ordered_names.append(name)
+                docs_by_name[name] = ExtractedRequiredDocument(
+                    name=name,
+                    description=description,
+                    is_mandatory=mandatory,
+                    source_excerpt=match.group(0).strip(),
+                    study_level_scope=resolved_scope,
                 )
+            elif existing.study_level_scope is not None:
+                if resolved_scope is None:
+                    docs_by_name[name] = existing.model_copy(update={"study_level_scope": None})
+                else:
+                    merged_scope = list(
+                        dict.fromkeys([*existing.study_level_scope, *resolved_scope])
+                    )
+                    docs_by_name[name] = existing.model_copy(
+                        update={"study_level_scope": merged_scope}
+                    )
 
-    return docs
+    return [docs_by_name[name] for name in ordered_names]
 
 
 def _extract_single_doc_requirements(
@@ -1205,14 +1217,24 @@ def reconcile_cross_source_requirements(
         if exact_key in exact_seen:
             continue
 
-        if req.type in _CONFLICT_SCALAR_TYPES:
+        if req.type in _CONFLICT_SCALAR_TYPES or req.type == RequirementType.STUDY_LEVEL:
             conflict_key = (req.type.value, scope_key)
             existing = scalar_winners.get(conflict_key)
             if existing is not None:
                 winner_doc, winner_req = existing
-                if winner_doc.get("doc_id") != doc_meta.get("doc_id") and (
-                    winner_req.operator != req.operator or winner_req.value != req.value
-                ):
+
+                def _norm_val(r: ExtractedRequirement) -> Any:
+                    if r.type == RequirementType.STUDY_LEVEL:
+                        items = r.value if isinstance(r.value, list) else [r.value]
+                        return sorted(str(x) for x in items)
+                    return r.value
+
+                differs = (
+                    _norm_val(winner_req) != _norm_val(req)
+                    if req.type == RequirementType.STUDY_LEVEL
+                    else (winner_req.operator != req.operator or winner_req.value != req.value)
+                )
+                if winner_doc.get("doc_id") != doc_meta.get("doc_id") and differs:
                     sig = (
                         req.type.value,
                         scope_key,
@@ -1293,16 +1315,22 @@ def extract_structured_deterministically(
         else parse_source_document_markers(snapshot_text)
     )
 
+    readable_docs = [
+        d
+        for d in parsed_docs
+        if d.get("char_start") is not None
+        and d.get("char_end") is not None
+        and int(d["char_end"]) > int(d["char_start"])
+    ]
+
     # Multi-document bundle path
-    if parsed_docs and (
-        len(parsed_docs) > 1 or "<<<SOURCE_DOC " in snapshot_text
-    ):
+    if readable_docs and (len(readable_docs) > 1 or "<<<SOURCE_DOC " in snapshot_text):
         main_doc = next(
-            (d for d in parsed_docs if d.get("source_type") == "main_html"),
-            parsed_docs[0],
+            (d for d in readable_docs if d.get("source_type") == "main_html"),
+            readable_docs[0],
         )
-        m_start = int(main_doc.get("char_start") or 0)
-        m_end = int(main_doc.get("char_end") or len(snapshot_text))
+        m_start = int(main_doc["char_start"])
+        m_end = int(main_doc["char_end"])
         main_body = _strip_boilerplate(snapshot_text[m_start:m_end])
 
         title = _extract_title(main_body)
@@ -1318,17 +1346,17 @@ def extract_structured_deterministically(
         doc_req_pairs: list[tuple[dict[str, Any], ExtractedRequirement]] = []
         all_ambiguous: list[ExtractedAmbiguousCondition] = []
         seen_ambiguous: set[tuple[str, tuple[str, ...]]] = set()
-        all_docs: list[ExtractedRequiredDocument] = []
-        seen_doc_names: set[str] = set()
+        docs_by_name: dict[str, ExtractedRequiredDocument] = {}
+        ordered_doc_names: list[str] = []
 
-        # Process documents ordered by precedence DESC so higher-precedence coverage/docs win
+        # Process only readable documents ordered by precedence DESC
         ordered_docs = sorted(
-            parsed_docs,
+            readable_docs,
             key=lambda d: -_SOURCE_PRECEDENCE.get(str(d.get("source_type") or "main_html"), 2),
         )
         for doc in ordered_docs:
-            d_start = int(doc.get("char_start") or 0)
-            d_end = int(doc.get("char_end") or len(snapshot_text))
+            d_start = int(doc["char_start"])
+            d_end = int(doc["char_end"])
             raw_slice = _strip_boilerplate(snapshot_text[d_start:d_end])
             source_type = str(doc.get("source_type") or "main_html")
 
@@ -1380,13 +1408,28 @@ def extract_structured_deterministically(
                     seen_ambiguous.add(akey)
                     all_ambiguous.append(cond)
             for rdoc in d_docs:
-                if rdoc.name not in seen_doc_names:
-                    seen_doc_names.add(rdoc.name)
-                    all_docs.append(rdoc)
+                existing_doc = docs_by_name.get(rdoc.name)
+                if existing_doc is None:
+                    ordered_doc_names.append(rdoc.name)
+                    docs_by_name[rdoc.name] = rdoc
+                elif existing_doc.study_level_scope is not None:
+                    if rdoc.study_level_scope is None:
+                        docs_by_name[rdoc.name] = existing_doc.model_copy(
+                            update={"study_level_scope": None}
+                        )
+                    else:
+                        merged_scope = list(
+                            dict.fromkeys(
+                                [*existing_doc.study_level_scope, *rdoc.study_level_scope]
+                            )
+                        )
+                        docs_by_name[rdoc.name] = existing_doc.model_copy(
+                            update={"study_level_scope": merged_scope}
+                        )
 
         requirements, conflict_warnings = reconcile_cross_source_requirements(doc_req_pairs)
         ambiguous_conditions = all_ambiguous
-        required_documents = all_docs
+        required_documents = [docs_by_name[name] for name in ordered_doc_names]
         warnings: list[ExtractionWarning] = list(conflict_warnings)
     else:
         body = _strip_boilerplate(snapshot_text)

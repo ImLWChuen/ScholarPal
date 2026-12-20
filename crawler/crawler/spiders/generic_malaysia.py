@@ -108,32 +108,36 @@ class GenericMalaysiaPortalSpider(BaseScholarshipSpider):
         """Extract internal programme detail URLs matching portal include/exclude rules."""
         soup = BeautifulSoup(response.text, "html.parser")
         roots = soup.select(self.link_scope_selector)
-        root = roots[0] if roots else (soup.find("main") or soup.body or soup)
+        if not roots:
+            roots = [soup.find("main") or soup.body or soup]
 
         current_canon = canonicalize_http_url(response.url, preserve_query=False)
         seen: set[str] = set()
         urls: list[str] = []
 
-        for anchor in root.select("a[href]"):
-            raw_href = str(anchor.get("href") or "").strip()
-            if not raw_href or raw_href.startswith(("#", "mailto:", "tel:", "javascript:")):
-                continue
-            abs_url = urljoin(response.url, raw_href)
-            if not self.is_allowed_host(abs_url):
-                continue
-            parsed = urlparse(abs_url)
-            if parsed.path.lower().endswith(".pdf"):
-                continue
-            canon = canonicalize_http_url(abs_url, preserve_query=False)
-            if not canon or canon == current_canon or canon in seen:
-                continue
-            path = parsed.path or "/"
-            if self.exclude_patterns and any(pat.search(path) for pat in self.exclude_patterns):
-                continue
-            if self.include_patterns and not any(pat.search(path) for pat in self.include_patterns):
-                continue
-            seen.add(canon)
-            urls.append(canon)
+        for root in roots:
+            for anchor in root.select("a[href]"):
+                raw_href = str(anchor.get("href") or "").strip()
+                if not raw_href or raw_href.startswith(("#", "mailto:", "tel:", "javascript:")):
+                    continue
+                abs_url = urljoin(response.url, raw_href)
+                if not self.is_allowed_host(abs_url):
+                    continue
+                parsed = urlparse(abs_url)
+                if parsed.path.lower().endswith(".pdf"):
+                    continue
+                canon = canonicalize_http_url(abs_url, preserve_query=False)
+                if not canon or canon == current_canon or canon in seen:
+                    continue
+                path = parsed.path or "/"
+                if self.exclude_patterns and any(pat.search(path) for pat in self.exclude_patterns):
+                    continue
+                if self.include_patterns and not any(
+                    pat.search(path) for pat in self.include_patterns
+                ):
+                    continue
+                seen.add(canon)
+                urls.append(canon)
         return urls
 
     def _emit_page(self, response, *, programme_id: str | None = None):

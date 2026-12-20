@@ -176,9 +176,7 @@ def _verification_insight(req, check, snapshot, source_documents=None, retrieval
         source_doc_id=(
             check.source_doc_id if check and check.source_doc_id else provenance["source_doc_id"]
         ),
-        source_url=(
-            check.source_url if check and check.source_url else provenance["source_url"]
-        ),
+        source_url=(check.source_url if check and check.source_url else provenance["source_url"]),
         source_type=(
             check.source_type if check and check.source_type else provenance["source_type"]
         ),
@@ -863,11 +861,7 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
                     ev
                     for ev in ver_checks
                     if normalize_evidence_label(ev.jev_label) == EvidenceLabel.CONTRADICTED
-                    and not (
-                        ev.admin_verdict
-                        and ev.admin_notes
-                        and ev.admin_notes.strip()
-                    )
+                    and not (ev.admin_verdict and ev.admin_notes and ev.admin_notes.strip())
                 ]
                 if unoverridden_contradictions:
                     raise StaleReviewDecisionError(

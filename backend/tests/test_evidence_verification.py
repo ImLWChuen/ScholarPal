@@ -430,9 +430,7 @@ async def test_multi_doc_bundle_resolves_evidence_check_provenance_and_legacy_nu
     hdr_main = (
         f'<<<SOURCE_DOC hash="{main_hash}" id="doc_main" type="main_html" url="{main_url}">>>\n'
     )
-    hdr_faq = (
-        f'<<<SOURCE_DOC hash="{faq_hash}" id="doc_faq_1" type="faq_html" url="{faq_url}">>>\n'
-    )
+    hdr_faq = f'<<<SOURCE_DOC hash="{faq_hash}" id="doc_faq_1" type="faq_html" url="{faq_url}">>>\n'
     hdr_pdf = (
         f'<<<SOURCE_DOC hash="{pdf_hash}" id="doc_pdf_1" type="pdf_attachment" url="{pdf_url}">>>\n'
     )
@@ -638,14 +636,42 @@ def test_uec_and_chinese_deterministic_verifier_support():
     )
     assert zh_age_lt.verdict is not None and zh_age_lt.verdict.value == "supported"
 
-    # UEC / 统考 recognized as Pre-University qualification
-    uec_lvl = verify_numeric_claim(
+    # Chinese exclusion guard prevents false support
+    zh_excl_nat = verify_numeric_claim(
+        req_type="nationality",
+        operator="eq",
+        value="Malaysian",
+        source_excerpt="不接受马来西亚公民申请。",
+    )
+    assert zh_excl_nat.verdict is None
+
+    zh_excl_lvl = verify_numeric_claim(
+        req_type="study_level",
+        operator="eq",
+        value="Undergraduate",
+        source_excerpt="不接受本科申请。",
+    )
+    assert zh_excl_lvl.verdict is None
+
+    # Pre-University funded study level supported (UEC entry qualification is not funded Pre-U)
+    preu_lvl = verify_numeric_claim(
         req_type="study_level",
         operator="eq",
         value="Pre-University",
-        source_excerpt="Open to SPM, STPM, and UEC (统考) graduates.",
+        source_excerpt="Open to Foundation, STPM, and A-Level programmes.",
     )
-    assert uec_lvl.verdict is not None and uec_lvl.verdict.value == "supported"
+    assert preu_lvl.verdict is not None and preu_lvl.verdict.value == "supported"
+
+    # Unrelated comparator before SPM grade does not falsely support academic_spm
+    spm_unrelated = verify_numeric_claim(
+        req_type="academic_spm",
+        operator="gte",
+        value=8,
+        source_excerpt=(
+            "At least one parent must be employed by the company; 8As in SPM is preferred."
+        ),
+    )
+    assert spm_unrelated.verdict is None
 
     # Chinese deadline verification
     zh_dl = verify_numeric_claim(

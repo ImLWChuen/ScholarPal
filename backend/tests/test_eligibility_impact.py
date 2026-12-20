@@ -727,3 +727,47 @@ def test_tier_scoped_requirements_and_excluded_fields_eligibility() -> None:
     )
     assert overall_pg == OverallEligibility.MEETS_REQUIREMENTS
     assert not any(e.requirement_id == "field_restriction_excluded" for e in evals_pg)
+
+    # 4. Missing study_level with scoped requirements -> UNRESOLVED (never silently dropped)
+    missing_level = ProfileView(
+        nationality="Malaysian",
+        study_level=None,
+        age=20,
+        cgpa=3.78,
+        intended_field="Computer Science",
+    )
+    overall_ml, evals_ml, _, _ = evaluate_requirements(
+        missing_level, requirements, field_restrictions=field_restrictions
+    )
+    assert overall_ml == OverallEligibility.NEEDS_CLARIFICATION
+    assert any(
+        e.requirement_id == "r-ug-age" and e.state == RequirementOutcome.UNRESOLVED
+        for e in evals_ml
+    )
+
+    # 5. Missing field_of_study with excluded_fields -> UNRESOLVED (never silently passed)
+    missing_field = ProfileView(
+        nationality="Malaysian",
+        study_level="Undergraduate",
+        age=20,
+        cgpa=3.80,
+        intended_field=None,
+    )
+    overall_mf, evals_mf, _, _ = evaluate_requirements(
+        missing_field, requirements, field_restrictions=field_restrictions
+    )
+    assert overall_mf == OverallEligibility.NEEDS_CLARIFICATION
+    assert any(
+        e.requirement_id == "field_restriction_excluded"
+        and e.state == RequirementOutcome.UNRESOLVED
+        for e in evals_mf
+    )
+
+    # 6. ProfileView supports camelCase dateOfBirth in supplementary_data
+    sp = StudentProfile(
+        id="prof-dob-camel",
+        user_id="usr-dob-camel",
+        supplementary_data={"dateOfBirth": "2005-01-15"},
+    )
+    pv = ProfileView.from_profile(sp)
+    assert isinstance(pv.age, int) and pv.age >= 20

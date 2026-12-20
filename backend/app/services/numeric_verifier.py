@@ -119,12 +119,17 @@ _SPM_GRADE_TOKEN = re.compile(
     re.I,
 )
 _SPM_CONTEXT = re.compile(r"\bSPM\b", re.I)
+_SPM_PREFIX = re.compile(
+    r"[.:]?\s*(?:(?:of|a|an|the|spm|grade|grades|scored|obtained|with|in)\b[.:]?\s*)*",
+    re.I,
+)
 _EXCLUSION_GUARD = re.compile(
     r"\b(?:not\s+(?:eligible|open|sponsor(?:ed)?|applicable|required|for)|"
     r"do(?:es)?\s+not\s+(?:sponsor|cover|apply|include)|"
     r"exclud(?:e|es|ing|ed)|except|other\s+than|"
     r"tidak\s+(?:layak|dibuka|menaja|termasuk|diperlukan)|"
-    r"bukan\s+(?:untuk|terbuka)|kecuali)\b",
+    r"bukan\s+(?:untuk|terbuka)|kecuali)\b|"
+    r"不接受|不开放|不開放|不适用|不適用|不符合|不资助|不資助|不涵盖|不涵蓋|不包括|除外|仅限非|僅限非",
     re.I,
 )
 _NON_MALAYSIAN_GUARD = re.compile(
@@ -145,8 +150,8 @@ _MALAYSIAN_MARKER = re.compile(
 _STUDY_LEVEL_PATTERNS: dict[str, re.Pattern[str]] = {
     "Pre-University": re.compile(
         r"\b(?:pre-?university|foundation|a-?levels?|matriculation|matrikulasi|"
-        r"stpm|uec|unified\s+examination\s+certificate|asasi|diploma|post-?spm|"
-        r"pra-?universiti)\b|先修|预科|預科|文凭|文憑|独中统考|獨中統考|统考|統考",
+        r"stpm|asasi|diploma|post-?spm|"
+        r"pra-?universiti)\b|先修|预科|預科|文凭|文憑",
         re.I,
     ),
     "Undergraduate": re.compile(
@@ -252,6 +257,9 @@ def verify_numeric_claim(
             return defer()
         first_grade = grade_matches[0]
         if ops[0].end() > first_grade.start():
+            return defer()
+        between = text[ops[0].end() : first_grade.start()].strip()
+        if not _SPM_PREFIX.fullmatch(between):
             return defer()
         try:
             claimed = Decimal(str(value).strip())

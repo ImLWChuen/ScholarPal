@@ -6,10 +6,11 @@ import re
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from typing import Any, ClassVar
-from urllib.parse import unquote, urljoin, urlparse
+from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlparse
 
 import scrapy
 from bs4 import BeautifulSoup
+from scrapy.http import TextResponse
 from scrapy.spidermiddlewares.httperror import HttpError
 
 from crawler.items import RawScholarshipItem
@@ -20,11 +21,14 @@ _MAX_PDF_REDIRECTS = 5
 _MAX_SECONDARY_HTML = 4
 _MAX_SECONDARY_PDFS = 5
 _SECONDARY_ALLOWLIST_RE = re.compile(
-    r"(?:\b(?:faq|frequently[-_\s]?asked|q[-_&\s]?a|soalan[-_\s]?lazim|"
-    r"terms|t[-_&\s]?c|syarat|guideline|panduan|brochure|circular|pekeliling|"
-    r"eligib|kelayakan|universit|bond|ikatan|how[-_\s]?to[-_\s]?apply)\b|"
+    r"(?:\b(?:faqs?|frequently[-_\s]?asked|q[-_&\s]?a|soalan[-_\s]?lazim|"
+    r"terms?|t[-_&\s]?c|syarat|guidelines?|panduan|brochures?|circulars?|pekeliling|"
+    r"eligib(?:le|ility)|kelayakan|universit(?:y|ies)|bonds?|ikatan|how[-_\s]?to[-_\s]?apply)\b|"
     r"常见问题|常见问答|申请条件)",
     re.IGNORECASE,
+)
+_TRACKING_QUERY_PARAMS = frozenset(
+    {"fbclid", "gclid", "mc_cid", "mc_eid", "ref", "source"}
 )
 _SECONDARY_DENY_PATH_RE = re.compile(
     r"(?:^|/)(?:news|press|media|blog|events?|gallery|careers?|about(?:-us)?|"
@@ -132,13 +136,19 @@ def discover_secondary_source_links(
             node.decompose()
 
     excluded_canonical: set[str] = set()
-    base_canon = canonicalize_http_url(base_url, preserve_query=False)
+    base_canon = canonicalize_http_url(base_url, preserve_query=True)
     if base_canon:
         excluded_canonical.add(base_canon)
+    base_no_q = canonicalize_http_url(base_url, preserve_query=False)
+    if base_no_q:
+        excluded_canonical.add(base_no_q)
     for ex_url in excluded_urls:
-        ex_canon = canonicalize_http_url(ex_url, preserve_query=False)
+        ex_canon = canonicalize_http_url(ex_url, preserve_query=True)
         if ex_canon:
             excluded_canonical.add(ex_canon)
+        ex_no_q = canonicalize_http_url(ex_url, preserve_query=False)
+        if ex_no_q:
+            excluded_canonical.add(ex_no_q)
 
     seen_html: set[str] = set()
     seen_pdfs: set[str] = set()
@@ -168,7 +178,7 @@ def discover_secondary_source_links(
                 pdf_urls.append(pdf_canon)
             continue
 
-        html_canon = canonicalize_http_url(abs_url, preserve_query=False)
+        html_canon = canonicalize_http_url(abs_url, preserve_query=True)
         if not html_canon or html_canon in excluded_canonical or html_canon in seen_html:
             continue
         if _SECONDARY_DENY_PATH_RE.search(lower_path):
@@ -203,7 +213,7 @@ def collapse_node_text(node: Any) -> str:
 
 
 def canonicalize_http_url(raw_url: str, *, preserve_query: bool = False) -> str | None:
-    """Normalize an HTTP(S) URL by stripping fragments and non-root trailing slashes."""
+    """Normalize an HTTP(S) URL by stripping fragments, tracking params, and trailing slashes."""
     parsed = urlparse(raw_url.strip())
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         return None
@@ -211,7 +221,13 @@ def canonicalize_http_url(raw_url: str, *, preserve_query: bool = False) -> str 
     if path != "/":
         path = path.rstrip("/")
     if preserve_query and parsed.query:
-        return f"{parsed.scheme}://{parsed.netloc}{path}?{parsed.query}"
+        filtered = [
+            (k, v)
+            for k, v in parse_qsl(parsed.query, keep_blank_values=True)
+            if not k.lower().startswith("utm_") and k.lower() not in _TRACKING_QUERY_PARAMS
+        ]
+        if filtered:
+            return f"{parsed.scheme}://{parsed.netloc}{path}?{urlencode(filtered)}"
     return f"{parsed.scheme}://{parsed.netloc}{path}"
 
 
@@ -668,24 +684,49 @@ class BaseScholarshipSpider(scrapy.Spider):
             )
             return
 
-        if source_type == "pdf_attachment":
-            rec = self._record_secondary_result(
+        raw_ct = response.headers.get(b"Content-Type") or response.headers.get("Content-Type") or b""
+        content_type = (
+            raw_ct.decode("utf-8", errors="replace").lower()
+            if isinstance(raw_ct, bytes)
+            else str(raw_ct).lower()
+        )
+        is_pdf_response = (
+            source_type == "pdf_attachment"
+            or "application/pdf" in content_type
+            or (response.body or b"").lstrip()[:5] == b"%PDF-"
+        )
+        if is_pdf_response:
+            pdf_entry = {**entry, "source_type": "pdf_attachment"}
+            if url not in ctx["attachment_urls"]:
+                ctx["attachment_urls"].append(url)
+            self._record_secondary_result(
                 ctx,
-                entry=entry,
+                entry=pdf_entry,
                 raw_bytes=response.body,
                 http_status=response.status,
             )
-        else:
-            page_title = self.extract_title_from_response(response) or entry.get("anchor_text", "")
-            rec = self._record_secondary_result(
+            yield from self._next_secondary_request(ctx)
+            return
+
+        if not isinstance(response, TextResponse):
+            self._record_secondary_result(
                 ctx,
                 entry=entry,
-                raw_html=response.text,
-                title=page_title,
                 http_status=response.status,
+                error=f"Unsupported non-HTML secondary response ({content_type or 'binary'})",
             )
-        if source_type != "pdf_attachment":
-            self._secondary_doc_cache[url] = dict(rec)
+            yield from self._next_secondary_request(ctx)
+            return
+
+        page_title = self.extract_title_from_response(response) or entry.get("anchor_text", "")
+        rec = self._record_secondary_result(
+            ctx,
+            entry=entry,
+            raw_html=response.text,
+            title=page_title,
+            http_status=response.status,
+        )
+        self._secondary_doc_cache[url] = dict(rec)
         yield from self._next_secondary_request(ctx)
 
     def _handle_secondary_error(self, failure):
@@ -749,7 +790,7 @@ class BaseScholarshipSpider(scrapy.Spider):
         seen_html_urls: set[str] = set()
         for item in [*(secondary_seed_urls or []), *(secondary_html_sources or [])]:
             raw_u = str(item.get("url") or "").strip()
-            canon = canonicalize_http_url(raw_u, preserve_query=False)
+            canon = canonicalize_http_url(raw_u, preserve_query=True)
             if not canon or canon in seen_html_urls or not self.is_allowed_host(canon):
                 continue
             seen_html_urls.add(canon)

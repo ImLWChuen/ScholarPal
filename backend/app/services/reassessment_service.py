@@ -127,6 +127,8 @@ def diff_versions(
             changes.append(f"Requirement wording changed: {new_excerpt or new_by_key[key].type}.")
     if old.deadline != new.deadline:
         changes.append(f"Application deadline changed to {new.deadline or 'unknown'}.")
+    if (old.field_restrictions or None) != (new.field_restrictions or None):
+        changes.append("Field-of-study restrictions changed.")
 
     old_docs = {doc.name: doc for doc in old_documents}
     new_docs = {doc.name: doc for doc in new_documents}
@@ -237,10 +239,14 @@ async def reassess_after_publish(
                 student_changes = list(global_changes)
                 if profile is not None and old is not None:
                     old_result = _evaluate_version(
-                        ProfileView.from_profile(profile), reqs_by_version[old.id]
+                        ProfileView.from_profile(profile),
+                        reqs_by_version[old.id],
+                        field_restrictions=old.field_restrictions,
                     )
                     new_result = _evaluate_version(
-                        ProfileView.from_profile(profile), reqs_by_version[new.id]
+                        ProfileView.from_profile(profile),
+                        reqs_by_version[new.id],
+                        field_restrictions=new.field_restrictions,
                     )
                     if old_result[0] != new_result[0] or old_result[1] != new_result[1]:
                         student_changes.append(
@@ -373,14 +379,30 @@ def _requirement_key(req: Requirement) -> tuple[str, str, str, bool]:
 
 
 def _evaluate_version(
-    profile: ProfileView, requirements: list[Requirement]
+    profile: ProfileView,
+    requirements: list[Requirement],
+    *,
+    field_restrictions: dict[str, Any] | None = None,
 ) -> tuple[str, Counter[tuple[tuple[str, str, str, bool], str]]]:
     overall, evaluations, _, _ = evaluate_requirements(
         profile,
         [RequirementView.model_validate(requirement) for requirement in requirements],
+        field_restrictions=field_restrictions,
     )
-    states = Counter(
-        (_requirement_key(requirement), evaluation.state.value)
-        for requirement, evaluation in zip(requirements, evaluations, strict=True)
-    )
+    reqs_by_id = {requirement.id: requirement for requirement in requirements}
+    states: Counter[tuple[tuple[str, str, str, bool], str]] = Counter()
+    for evaluation in evaluations:
+        req = reqs_by_id.get(evaluation.requirement_id)
+        if req is not None:
+            key = _requirement_key(req)
+        else:
+            key = (
+                evaluation.criterion_name,
+                evaluation.operator or "not_in",
+                json.dumps(
+                    evaluation.required_value, sort_keys=True, separators=(",", ":"), default=str
+                ),
+                evaluation.is_mandatory,
+            )
+        states[(key, evaluation.state.value)] += 1
     return overall.value, states

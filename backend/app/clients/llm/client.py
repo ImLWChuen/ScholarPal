@@ -51,7 +51,7 @@ _SYSTEM_INSTRUCTION = (
     "when a similar threshold appears under multiple tiers so quotes remain uniquely locatable). "
     "Preserve qualitative, multi-pathway, or thresholdless conditions in ambiguous_conditions "
     "without fabricating numeric cutoffs. "
-    "When the input contains <<<SOURCE_DOC id=\"...\" type=\"...\" url=\"...\">>> sections, "
+    'When the input contains <<<SOURCE_DOC id="..." type="..." url="...">>> sections, '
     "set source_doc_id on every extracted requirement and required_document to the exact id of "
     "the originating section. "
     "CRITICAL FAQ GUARDRAIL: Inside faq_html or tc_html sections, ONLY extract rules that "

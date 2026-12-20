@@ -396,7 +396,23 @@ def resolve_cycle_info(
     if source_cycle is not None:
         return CycleResolution(source_cycle, CycleStatus.EXPLICIT, False)
     if has_cycle_mentions:
+        has_closed_marker = bool(_CLOSED_CYCLE_RE.search(source_text))
+        has_open_marker = bool(_OPEN_CYCLE_RE.search(source_text))
+        if has_closed_marker and not has_open_marker:
+            return CycleResolution(None, CycleStatus.CLOSED, True)
         return CycleResolution(None, CycleStatus.UNSPECIFIED, True)
+
+    if parsed_model_status == CycleStatus.CLOSED:
+        return CycleResolution(normalized_model, CycleStatus.CLOSED, False)
+
+    if bool(_CLOSED_CYCLE_RE.search(source_text)) and not bool(_OPEN_CYCLE_RE.search(source_text)):
+        if re.search(
+            r"\b(?:applications?\s+(?:are\s+)?closed|intake\s+closed|"
+            r"permohonan\s+(?:telah\s+)?ditutup|tutup\s+permohonan)\b",
+            source_text,
+            re.IGNORECASE,
+        ):
+            return CycleResolution(normalized_model, CycleStatus.CLOSED, False)
 
     recurring_source = extract_recurring_application_cycle(source_text)
     if recurring_source is not None:
@@ -498,6 +514,25 @@ class IngestionService(BaseService[RetrievalRepository]):
                     error_message = error_message or "Parsing failed: empty cleaned snapshot"
             else:
                 snapshot_hash = compute_content_hash(cleaned_snapshot)
+                if source_documents:
+                    for doc in source_documents:
+                        if not isinstance(doc, dict):
+                            continue
+                        doc_hash = doc.get("content_hash")
+                        c_start = doc.get("char_start")
+                        c_end = doc.get("char_end")
+                        if doc_hash and c_start is not None and c_end is not None:
+                            if c_start < 0 or c_end < c_start or c_end > len(cleaned_snapshot):
+                                raise SnapshotHashMismatchError(
+                                    f"Document '{doc.get('doc_id')}' char span is out of bounds "
+                                    "for cleaned_snapshot."
+                                )
+                            actual_doc_hash = compute_content_hash(cleaned_snapshot[c_start:c_end])
+                            if str(doc_hash).strip().lower() != actual_doc_hash:
+                                raise SnapshotHashMismatchError(
+                                    f"Document '{doc.get('doc_id')}' content_hash does not match "
+                                    "its cleaned_snapshot slice."
+                                )
                 bundle_hash = compute_bundle_content_hash(source_documents)
                 canonical_hash = bundle_hash or snapshot_hash
                 accepted_hashes = {canonical_hash, snapshot_hash}
@@ -575,10 +610,9 @@ class IngestionService(BaseService[RetrievalRepository]):
         active_llm = llm_client or extraction_review_service.llm_client
         use_llm = llm_client is not None or active_llm.is_configured
         if settings.AUTO_EXTRACT_ON_INGEST:
-            content_hash = (
-                compute_bundle_content_hash(retrieval.source_documents)
-                or compute_content_hash(retrieval.cleaned_snapshot)
-            )
+            content_hash = compute_bundle_content_hash(
+                retrieval.source_documents
+            ) or compute_content_hash(retrieval.cleaned_snapshot)
             claim, acquired = await self.repository.try_acquire_claim(
                 db, source_id=retrieval.source_id, url=retrieval.url, content_hash=content_hash
             )
@@ -987,6 +1021,12 @@ class IngestionService(BaseService[RetrievalRepository]):
                     scholarship_id=scholarship.id,
                     retrieval_id=retrieval.id,
                     application_cycle=cycle,
+                    cycle_status=(
+                        cycle_res.cycle_status.value
+                        if cycle_res.cycle_status
+                        in (CycleStatus.RECURRING_NO_EXACT_DATE, CycleStatus.CLOSED)
+                        else None
+                    ),
                     title=cand.title,
                     description=cand.description,
                     coverage_details=cand.coverage_details,
