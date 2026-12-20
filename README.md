@@ -63,6 +63,7 @@ ScholarPal/
 │   │   ├── datasets/nlu_eval.yaml # Labelled dev and frozen test utterances
 │   │   ├── sealed_set.py   # Custodian hash, overlap, and label-free blind-sample tools
 │   │   ├── agreement.py    # Blind-label agreement and Cohen's kappa
+│   │   ├── custodian_tools.py # Label-change counts and fresh private sampling
 │   │   ├── run_nlu_eval.py   # Real-orchestrator fake/Ollama/Gemini evaluation harness
 │   │   ├── run_sealed_eval.py # Custodian-only sealed-run mode; private per-case output
 │   │   ├── metrics.py        # Intent, slot, routing, safety and latency metrics
@@ -76,6 +77,8 @@ ScholarPal/
 │   │   ├── test_eval_dataset.py # Dataset and fast-path conformance
 │   │   ├── test_eval_metrics.py # Metrics, reports and confidence intervals
 │   │   ├── test_eval_sealed_set.py # Sealed-set custody and agreement checks
+│   │   ├── test_agreement.py # Aggregate blind-label agreement and exclusions
+│   │   ├── test_custodian_tools.py # Synthetic label diff and fresh-sample tests
 │   │   └── test_eval_sealed_runner.py # Hash-first, aggregate-only synthetic runner checks
 │   ├── alembic.ini           # Alembic configuration
 │   └── pyproject.toml        # Backend dependencies, ruff, and pytest configurations

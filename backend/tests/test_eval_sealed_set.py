@@ -101,7 +101,7 @@ def test_cohens_kappa_matches_a_hand_computed_example() -> None:
     assert cohens_kappa([], []) is None
 
 
-def test_compare_labelings_reports_each_field_and_the_disagreeing_ids() -> None:
+def test_compare_labelings_reports_each_field_and_aggregate_disagreement_counts() -> None:
     first = [
         {"id": "1", "intent": "what_if", "mode": "hypothetical", "route": "engine"},
         {"id": "2", "intent": "propose_change", "mode": "actual", "route": "proposal"},
@@ -123,9 +123,9 @@ def test_compare_labelings_reports_each_field_and_the_disagreeing_ids() -> None:
     report = compare_labelings(first, second)
     assert report["compared"] == 3
     assert report["fields"]["intent"]["percent_agreement"] == 1.0
-    assert report["disagreement_ids"]["mode"] == ["2"]
-    assert report["disagreement_ids"]["route"] == ["2"]
-    assert report["disagreement_ids"]["clarify"] == ["2"]
+    assert report["fields"]["mode"]["disagreements"] == 1
+    assert report["fields"]["route"]["disagreements"] == 1
+    assert report["fields"]["clarify"]["disagreements"] == 1
 
 
 SECRET_TEXT = "Would the Khazanah award accept a student with my particular marks?"
@@ -140,7 +140,9 @@ def _write_cases(path: Path, texts: dict[str, str], **extra: object) -> Path:
             "category": "x",
             "text": text,
             "intent": "check_eligibility",
+            "mode": None,
             "route": "engine",
+            "clarify": None,
             "scholarship": [],
             "resolves_to": [],
             **extra,
@@ -287,13 +289,25 @@ def test_agreement_cli_hides_case_ids_unless_details_is_given(
     first = _write_cases(tmp_path / "a.yaml", {"SECRET-ID-1": SECRET_TEXT})
     second = tmp_path / "b.yaml"
     second.write_text(
-        yaml.safe_dump({"cases": [{"id": "SECRET-ID-1", "intent": "help", "route": "help"}]}),
+        yaml.safe_dump(
+            {
+                "cases": [
+                    {
+                        "id": "SECRET-ID-1",
+                        "intent": "help",
+                        "mode": None,
+                        "route": "help",
+                        "clarify": None,
+                    }
+                ]
+            }
+        ),
         encoding="utf-8",
     )
 
-    agreement_cli.main([str(first), str(second)])
+    assert agreement_cli.main([str(first), str(second)]) == 1
     hidden = capsys.readouterr().out
-    agreement_cli.main([str(first), str(second), "--details"])
+    assert agreement_cli.main([str(first), str(second), "--details"]) == 1
     shown = capsys.readouterr().out
 
     assert "disagreements 1" in hidden and "SECRET-ID-1" not in hidden

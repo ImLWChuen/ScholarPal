@@ -103,11 +103,74 @@ The custodian compares the files privately:
 
 The default output gives the number compared, agreement percentages, Cohen's kappa, and
 disagreement counts without listing case IDs. Intent and route kappa must each be at least 0.8.
-Do not use `--details` or share IDs. If either target is missed, stop; do not present adjudicated
-labels as independent agreement or proceed as if the target passed. The custodian should resolve the
-label-definition issue privately before deciding whether a fresh sample or set is needed.
+The custodian may use `--details` only during private review to locate disagreements. Never share
+that output or its case IDs with the implementer. If either target is missed, stop; do not present
+adjudicated labels as independent agreement or proceed as if the target passed. The custodian should
+resolve the label-definition issue privately before deciding whether a fresh sample or set is needed.
 
 Share only the aggregate agreement percentages and kappa values with the implementer.
+
+### Rule clarification and a fresh agreement sample
+
+If the custodian and blind labeller identify a general rule ambiguity, update the written guide in
+general terms and have the custodian recheck the complete master labels under that frozen wording.
+Keep the original agreement figures as the pre-discussion baseline. Before relabelling, preserve a
+private copy of the current master and count label changes without printing case ids:
+
+```powershell
+$source = "C:\private\scholarpal-v2\SEALED.yaml"
+$backup = "C:\private\scholarpal-v2\SEALED_old.yaml"
+if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw "SEALED.yaml not found." }
+if (Test-Path -LiteralPath $backup) { throw "SEALED_old.yaml already exists; not overwriting." }
+Copy-Item -LiteralPath $source -Destination $backup
+.\.venv\Scripts\python.exe -m evaluation.custodian_tools label-diff `
+  "C:\private\scholarpal-v2\SEALED_old.yaml" `
+  "C:\private\scholarpal-v2\SEALED.yaml"
+```
+
+Create `EXCLUDE.txt` from the first blind sample's IDs. The command writes only IDs to the private
+file and prints a count, not the IDs:
+
+```powershell
+.\.venv\Scripts\python.exe -m evaluation.custodian_tools list-ids `
+  "C:\private\scholarpal-v2\blind-sample.yaml" `
+  "C:\private\scholarpal-v2\EXCLUDE.txt"
+```
+
+Append every case discussed during adjudication to `EXCLUDE.txt` privately, one id per line. Keep
+the file outside the repository and out of synced/shared folders. The fresh sample includes all
+previously unseen clarification cases plus the requested
+number of random unseen non-clarification cases; `--n 20` therefore can produce more than 20 cases.
+The output contains only `id`, `text`, and `history`:
+
+```powershell
+.\.venv\Scripts\python.exe -m evaluation.custodian_tools fresh-sample `
+  "C:\private\scholarpal-v2\SEALED.yaml" `
+  "C:\private\scholarpal-v2\EXCLUDE.txt" `
+  "C:\private\scholarpal-v2\FRESH.yaml" --n 20 --seed 7
+```
+
+Give `FRESH.yaml` and the revised guide to the same blind labeller through a private channel. They
+must not see the custodian's labels. Previously discussed cases are excluded from this independent
+sample. After they return their labels, compare locally:
+
+```powershell
+.\.venv\Scripts\python.exe -m evaluation.agreement `
+  "C:\private\scholarpal-v2\SEALED.yaml" `
+  "C:\private\scholarpal-v2\labels_fresh.yaml" `
+  --exclude "C:\private\scholarpal-v2\EXCLUDE.txt"
+```
+
+The report counts only overlapping cases that remain after exclusion. Preserve the original 90%
+agreement / 0.76 clarification kappa as the pre-discussion baseline. That baseline predates the frozen
+2026-12-21 clarification priority order, so the labellers may have used different guide versions; keep
+the original figures unchanged and include this note when reporting them. Record the fresh sample size
+and its agreement separately. The stated kappa gate applies to intent and route; report clarification
+agreement and kappa without treating a small-sample estimate as a model verdict.
+
+If a label changed, the previous dataset hash no longer identifies the finalized file. Record the
+previous hash and label-change count, rerun validation and overlap on the final master, and compute a
+new hash before committing the preregistration. Do not edit the dataset after that hash is committed.
 
 ## 5. Seal and preregister
 
