@@ -21,7 +21,7 @@ from app.domain.applications_interviews.models import (
     ApplicationStage,
     Interview,
 )
-from app.domain.audit_notifications.models import AuditLog, Notification, Reminder
+from app.domain.audit_notifications.models import Notification, Reminder
 from app.domain.scholarship_discovery.models import Scholarship
 from app.repositories.base import with_row_lock
 from app.services.scholarship_catalogue import (
@@ -62,7 +62,7 @@ async def _create_reminder_idempotent(
     application_id: str | None = None,
     interview_id: str | None = None,
 ) -> bool:
-    """Insert a reminder once per (user_id, reminder_key); return True if created."""
+    """Insert a reminder once per (user_id, reminder_key); cancelled keys stay suppressed."""
     existing = (
         await db.execute(
             select(Reminder.id).where(
@@ -72,19 +72,6 @@ async def _create_reminder_idempotent(
         )
     ).scalar_one_or_none()
     if existing is not None:
-        return False
-
-    cancelled = (
-        await db.execute(
-            select(AuditLog.id).where(
-                AuditLog.actor_id == user_id,
-                AuditLog.action == "reminder_cancelled",
-                AuditLog.entity_type == "reminder_key",
-                AuditLog.entity_id == reminder_key,
-            )
-        )
-    ).scalar_one_or_none()
-    if cancelled is not None:
         return False
 
     reminder = Reminder(
@@ -97,6 +84,8 @@ async def _create_reminder_idempotent(
         reminder_key=reminder_key,
         message=message,
         is_sent=False,
+        is_cancelled=False,
+        suppressed_at=None,
     )
     try:
         async with db.begin_nested():
@@ -224,7 +213,11 @@ async def dispatch_due_reminders(db: AsyncSession, *, now: datetime) -> int:
     now_utc = _as_utc(now)
     stmt = (
         select(Reminder)
-        .where(Reminder.is_sent.is_(False), Reminder.remind_at <= now_utc)
+        .where(
+            Reminder.is_sent.is_(False),
+            Reminder.is_cancelled.is_(False),
+            Reminder.remind_at <= now_utc,
+        )
         .order_by(Reminder.remind_at.asc())
     )
     stmt = with_row_lock(stmt, db)
@@ -234,7 +227,11 @@ async def dispatch_due_reminders(db: AsyncSession, *, now: datetime) -> int:
     for rem in due_reminders:
         claim = await db.execute(
             update(Reminder)
-            .where(Reminder.id == rem.id, Reminder.is_sent.is_(False))
+            .where(
+                Reminder.id == rem.id,
+                Reminder.is_sent.is_(False),
+                Reminder.is_cancelled.is_(False),
+            )
             .values(is_sent=True, sent_at=now_utc)
         )
         if claim.rowcount != 1:

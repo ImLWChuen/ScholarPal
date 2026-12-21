@@ -58,9 +58,9 @@ def test_shared_enums_values():
         "Withdrawn",
     ]
 
-    # Version status: draft, pending, approved, rejected, deferred
+    # Version status: draft, pending, approved, rejected, deferred, archived
     statuses = [v.value for v in VersionStatus]
-    assert statuses == ["draft", "pending", "approved", "rejected", "deferred"]
+    assert statuses == ["draft", "pending", "approved", "rejected", "deferred", "archived"]
 
     # Evidence label: supported, contradicted, unclear
     labels = [e.value for e in EvidenceLabel]

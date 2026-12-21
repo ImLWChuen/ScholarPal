@@ -300,34 +300,6 @@ class ProfileChangeCancelResponse(BaseModel):
     status: Literal["cancelled"]
 
 
-# ---------------------------------------------------------------------------
-# Legacy Compatibility Models
-# ---------------------------------------------------------------------------
-class EligibilityRuleBase(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
-    scholarship_id: str
-    criterion_code: str
-    rule_type: str
-    rule_parameters: dict[str, Any]
-    is_mandatory: bool = True
-
-
-class EligibilityRuleCreate(EligibilityRuleBase):
-    id: str | None = None
-
-
-class EligibilityRuleUpdate(BaseModel):
-    criterion_code: str | None = None
-    rule_type: str | None = None
-    rule_parameters: dict[str, Any] | None = None
-    is_mandatory: bool | None = None
-
-
-class EligibilityRuleRead(EligibilityRuleBase):
-    id: str
-
-
 def _validate_decimal(
     value: Any,
     *,

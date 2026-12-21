@@ -62,6 +62,7 @@ class VersionStatus(str, Enum):
     APPROVED = "approved"
     REJECTED = "rejected"
     DEFERRED = "deferred"
+    ARCHIVED = "archived"
 
 
 class EvidenceLabel(str, Enum):
@@ -98,6 +99,8 @@ class FreshnessStatus(str, Enum):
     """
 
     FRESH = "fresh"
+    VERIFIED = "verified"
+    STALE = "stale"
     UNCERTAIN = "uncertain"
 
 
@@ -107,6 +110,33 @@ class ScholarshipStatus(str, Enum):
     OPEN = "open"
     CLOSED = "closed"
     UPCOMING = "upcoming"
+
+
+class DeadlineType(str, Enum):
+    """Explicit classification of a scholarship deadline (never fake unknown dates)."""
+
+    FIXED = "fixed"
+    ROLLING = "rolling"
+    UNKNOWN = "unknown"
+
+
+class ApplicationStatus(str, Enum):
+    """Effective application intake lifecycle status computed in Asia/Kuala_Lumpur (MYT)."""
+
+    OPEN = "open"
+    UPCOMING = "upcoming"
+    CLOSED = "closed"
+    ROLLING = "rolling"
+    UNKNOWN = "unknown"
+
+
+class RecordOrigin(str, Enum):
+    """Provenance origin separating live crawled records from manual, historical, or demo data."""
+
+    LIVE_CRAWL = "live_crawl"
+    MANUAL_ADMIN = "manual_admin"
+    HISTORICAL = "historical"
+    DEMO = "demo"
 
 
 class RetrievalStatus(str, Enum):

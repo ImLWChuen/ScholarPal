@@ -465,9 +465,19 @@ class RetrievalRepository(BaseRepository[Retrieval]):
         study_destinations: list[str] | None = None,
         approved_universities: list[str] | None = None,
         extraction_warnings: list[dict] | None = None,
+        deadline_type: str | None = None,
+        canonical_url: str | None = None,
+        parent_version_id: str | None = None,
         max_attempts: int = 5,
     ) -> ScholarshipVersion:
         """Allocate and persist the next cycle version number safely under concurrency."""
+        from app.domain.shared_enums import DeadlineType
+
+        resolved_deadline_type = (
+            deadline_type
+            if deadline_type is not None
+            else (DeadlineType.FIXED.value if deadline is not None else DeadlineType.UNKNOWN.value)
+        )
         bind = db.get_bind()
         if bind is not None and bind.dialect.name == "sqlite":
             # Acquire SQLite's write lock before reading max(version_number) to avoid
@@ -507,6 +517,9 @@ class RetrievalRepository(BaseRepository[Retrieval]):
                         approved_universities=approved_universities,
                         extraction_warnings=extraction_warnings,
                         deadline=deadline,
+                        deadline_type=resolved_deadline_type,
+                        canonical_url=canonical_url,
+                        parent_version_id=parent_version_id,
                         status=VersionStatus.DRAFT.value,
                         raw_extracted_data=raw_extracted_data,
                     )
@@ -517,6 +530,110 @@ class RetrievalRepository(BaseRepository[Retrieval]):
                 last_error = exc
         assert last_error is not None
         raise last_error
+
+    async def clone_version_to_draft(
+        self,
+        db: AsyncSession,
+        source_version_id: str,
+        *,
+        application_cycle: str | None = None,
+    ) -> ScholarshipVersion:
+        """
+        Copy-on-write helper: clone an approved/existing ScholarshipVersion together
+        with its Requirement and RequiredDocument children into a new DRAFT version
+        linked via `parent_version_id` without mutating the source version in place.
+        """
+        from app.domain.eligibility_impact.models import Requirement
+        from app.domain.extraction_review.models import RequiredDocument
+
+        source = await db.get(ScholarshipVersion, source_version_id)
+        if source is None:
+            raise LookupError(f"ScholarshipVersion '{source_version_id}' not found.")
+
+        target_cycle = application_cycle or source.application_cycle
+        cloned = await self.create_next_version(
+            db,
+            scholarship_id=source.scholarship_id,
+            retrieval_id=source.retrieval_id,
+            application_cycle=target_cycle,
+            title=source.title,
+            description=source.description,
+            coverage_details=dict(source.coverage_details) if source.coverage_details else None,
+            deadline=source.deadline,
+            raw_extracted_data=(
+                dict(source.raw_extracted_data) if source.raw_extracted_data else None
+            ),
+            cycle_status=source.cycle_status,
+            cycle_windows=list(source.cycle_windows) if source.cycle_windows else None,
+            field_restrictions=(
+                dict(source.field_restrictions) if source.field_restrictions else None
+            ),
+            study_destinations=(
+                list(source.study_destinations) if source.study_destinations else None
+            ),
+            approved_universities=(
+                list(source.approved_universities) if source.approved_universities else None
+            ),
+            extraction_warnings=(
+                list(source.extraction_warnings) if source.extraction_warnings else None
+            ),
+            deadline_type=source.deadline_type,
+            canonical_url=source.canonical_url,
+            parent_version_id=source.id,
+        )
+
+        reqs = list(
+            (
+                await db.scalars(
+                    select(Requirement).where(Requirement.scholarship_version_id == source.id)
+                )
+            ).all()
+        )
+        for req in reqs:
+            db.add(
+                Requirement(
+                    id=f"req_{uuid.uuid4().hex[:12]}",
+                    scholarship_version_id=cloned.id,
+                    type=req.type,
+                    operator=req.operator,
+                    value=req.value,
+                    is_mandatory=req.is_mandatory,
+                    source_excerpt=req.source_excerpt,
+                    is_subjective=req.is_subjective,
+                    study_level_scope=list(req.study_level_scope)
+                    if req.study_level_scope is not None
+                    else None,
+                    confidence=req.confidence,
+                    uncertainty_note=req.uncertainty_note,
+                )
+            )
+
+        docs = list(
+            (
+                await db.scalars(
+                    select(RequiredDocument).where(
+                        RequiredDocument.scholarship_version_id == source.id
+                    )
+                )
+            ).all()
+        )
+        for doc in docs:
+            db.add(
+                RequiredDocument(
+                    id=f"doc_{uuid.uuid4().hex[:12]}",
+                    scholarship_version_id=cloned.id,
+                    name=doc.name,
+                    description=doc.description,
+                    is_mandatory=doc.is_mandatory,
+                    format_instructions=doc.format_instructions,
+                    study_level_scope=list(doc.study_level_scope)
+                    if doc.study_level_scope is not None
+                    else None,
+                )
+            )
+
+        await db.flush()
+        return cloned
 
     async def get_latest_approved_version(
         self,
@@ -735,6 +852,8 @@ class RetrievalRepository(BaseRepository[Retrieval]):
 
             scholarship.freshness = FreshnessStatus.FRESH.value
             scholarship.last_verified_at = verified_utc
+            scholarship.last_successful_check_at = verified_utc
+            scholarship.last_attempted_check_at = verified_utc
             refreshed_ids.append(scholarship.id)
 
         if refreshed_ids:

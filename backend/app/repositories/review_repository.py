@@ -969,6 +969,9 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
                 if latest_approved is None or latest_approved.id == version.id:
                     scholarship.title = version.title
                     scholarship.deadline = version.deadline
+                    scholarship.deadline_type = version.deadline_type
+                scholarship.last_reviewed_at = decided_at
+                scholarship.last_reviewed_by = admin_id
                 retrieval = (
                     await retrieval_repository.get_by_id(db, version.retrieval_id)
                     if version.retrieval_id
@@ -990,6 +993,8 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
                     ):
                         scholarship.freshness = FreshnessStatus.FRESH.value
                         scholarship.last_verified_at = verified_at_utc
+                        scholarship.last_successful_check_at = verified_at_utc
+                        scholarship.last_attempted_check_at = verified_at_utc
 
             audit_entry = await audit_log_repository.record_event(
                 db,

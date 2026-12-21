@@ -13,7 +13,10 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.domain.shared_enums import (
+    ApplicationStatus,
+    DeadlineType,
     FreshnessStatus,
+    RecordOrigin,
     RetrievalStatus,
     ScholarshipStatus,
     VersionStatus,
@@ -152,9 +155,14 @@ class ScholarshipBase(BaseModel):
     programme_key: str | None = None
     official_portal_url: str
     deadline: datetime | None = None
+    deadline_type: DeadlineType = DeadlineType.UNKNOWN
     status: ScholarshipStatus = ScholarshipStatus.OPEN
+    application_status: ApplicationStatus = ApplicationStatus.UNKNOWN
+    record_origin: RecordOrigin = RecordOrigin.LIVE_CRAWL
     freshness: FreshnessStatus = FreshnessStatus.FRESH
     last_verified_at: datetime | None = None
+    last_successful_check_at: datetime | None = None
+    last_attempted_check_at: datetime | None = None
 
 
 class ScholarshipCreate(ScholarshipBase):
@@ -186,6 +194,7 @@ class ScholarshipRead(ScholarshipBase):
     fields_of_study: list[str] = Field(default_factory=list)
     last_checked_at: datetime | None = None
     last_reviewed_at: datetime | None = None
+    last_reviewed_by: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -201,6 +210,9 @@ class ScholarshipVersionBase(BaseModel):
     description: str | None = None
     coverage_details: dict[str, Any] | None = None
     deadline: datetime | None = None
+    deadline_type: DeadlineType = DeadlineType.UNKNOWN
+    canonical_url: str | None = None
+    parent_version_id: str | None = None
     status: VersionStatus = VersionStatus.DRAFT
     raw_extracted_data: dict[str, Any] | None = None
 
