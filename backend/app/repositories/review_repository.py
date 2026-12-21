@@ -30,6 +30,9 @@ from app.domain.extraction_review.schemas import (
     AdminReviewDetail,
     AdminReviewDraftUpdateRequest,
     AdminReviewQueueItem,
+    AdminVersionDiffFieldChange,
+    AdminVersionDiffRead,
+    AdminVersionHistoryItem,
     CycleStatus,
     EvidenceCheckRead,
     ExcerptLocationRead,
@@ -43,7 +46,13 @@ from app.domain.scholarship_discovery.models import (
     ScholarshipVersion,
     VersionStatus,
 )
-from app.domain.shared_enums import EvidenceLabel, FreshnessStatus, RetrievalStatus
+from app.domain.shared_enums import (
+    ApplicationStatus,
+    EvidenceLabel,
+    FreshnessStatus,
+    RecordOrigin,
+    RetrievalStatus,
+)
 from app.repositories.audit_repository import audit_log_repository
 from app.repositories.base import BaseRepository, supports_row_locks, with_row_lock
 from app.repositories.retrieval_repository import _to_utc, retrieval_repository
@@ -168,9 +177,13 @@ def _verification_insight(req, check, snapshot, source_documents=None, retrieval
     )
     return RequirementVerificationInsight(
         requirement_id=req.id,
+        check_id=check.id if check else None,
         jev_label=normalize_evidence_label(check.jev_label) if check else None,
         confidence=check.confidence if check else None,
         probabilities=check.probabilities if check else None,
+        provider_name=check.provider_name if check else None,
+        model_id=check.model_id if check else None,
+        explanation=check.explanation if check else None,
         admin_verdict=admin_label,
         admin_notes=check.admin_notes if check else None,
         evidence_excerpt=check.evidence_excerpt if check else None,
@@ -209,11 +222,25 @@ def _build_queue_item(
             latest_verdict = None
 
     eff = compute_effective_deadline_status(scholarship, version)
+    warning_codes = {
+        str(w.get("code")) for w in (version.extraction_warnings or []) if isinstance(w, dict)
+    }
+    has_unoverridden_contradiction = any(
+        normalize_evidence_label(ev.jev_label) == EvidenceLabel.CONTRADICTED
+        and not (ev.admin_verdict and ev.admin_notes and ev.admin_notes.strip())
+        for ev in evidence_checks
+    )
+    has_conflicts = bool(
+        has_unoverridden_contradiction
+        or "CROSS_SOURCE_CONFLICT" in warning_codes
+        or "CROSS_PORTAL_DUPLICATE" in warning_codes
+    )
     return AdminReviewQueueItem(
         id=version.id,
         version_id=version.id,
         clarification_id=None,
         scholarship_id=scholarship.id,
+        source_id=scholarship.source_id,
         retrieval_id=version.retrieval_id,
         version_number=version.version_number,
         title=version.title,
@@ -227,6 +254,8 @@ def _build_queue_item(
         is_past_cycle=eff.is_past_cycle,
         deadline_missing=eff.deadline_missing,
         review_status=VersionStatus(version.status),
+        ai_verification_status=version.ai_verification_status or "verified",
+        has_conflicts=has_conflicts,
         freshness=scholarship.freshness,
         retrieved_at=retrieval.retrieved_at if retrieval else None,
         retrieval_status=retrieval.status if retrieval else None,
@@ -256,6 +285,7 @@ def _build_clarification_queue_item(
         version_id=None,
         clarification_id=rev.id,
         scholarship_id=scholarship.id,
+        source_id=scholarship.source_id,
         retrieval_id=data.get("retrieval_id"),
         version_number=None,
         title=str(data.get("title") or scholarship.title),
@@ -382,42 +412,120 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
         *,
         status: VersionStatus | str | None = None,
         provider: str | None = None,
+        source_id: str | None = None,
+        q: str | None = None,
         include_reviewed: bool = False,
         skip: int = 0,
         limit: int = 100,
     ) -> list[AdminReviewQueueItem]:
         """
         List reviewable ScholarshipVersion records and versionless missing-cycle
-        clarifications with programme, cycle, and retrieval metadata.
+        clarifications with full triage filters (pending_review, ai_pending, conflicts,
+        deferred, published/approved, rejected, archived, freshness_uncertain,
+        deadline_passed, keyword search `q`, and `source_id`).
         """
-        status_filter = status.value if isinstance(status, VersionStatus) else status
+        raw_status = status.value if isinstance(status, VersionStatus) else status
+        status_norm = (
+            raw_status.strip().lower()
+            if isinstance(raw_status, str) and raw_status.strip()
+            else None
+        )
+        if status_norm == "published":
+            status_norm = VersionStatus.APPROVED.value
+        elif status_norm == "all":
+            status_norm = None
+            include_reviewed = True
+
         provider_filter = provider.strip() if provider and provider.strip() else None
-        fetch_window = skip + limit
+        source_filter = source_id.strip() if source_id and source_id.strip() else None
+        query_norm = q.strip().lower() if q and q.strip() else None
+
+        special_triage = status_norm in {
+            "pending_review",
+            "ai_pending",
+            "conflicts",
+            "freshness_uncertain",
+            "deadline_passed",
+        }
+        db_status_filter = None if special_triage else status_norm
+        effective_include_reviewed = include_reviewed or status_norm in {
+            "freshness_uncertain",
+            "deadline_passed",
+            "conflicts",
+            "ai_pending",
+        }
+        fetch_window = (
+            max(skip + limit, 500)
+            if (special_triage or source_filter or query_norm)
+            else (skip + limit)
+        )
         queue_items: list[AdminReviewQueueItem] = []
 
-        if status_filter != "needs_clarification":
+        if db_status_filter != "needs_clarification":
             queue_items.extend(
                 await self._list_version_queue_items(
                     db,
-                    status_filter=status_filter,
+                    status_filter=db_status_filter,
                     provider_filter=provider_filter,
-                    include_reviewed=include_reviewed,
+                    include_reviewed=effective_include_reviewed,
                     fetch_window=fetch_window,
                 )
             )
-        if status_filter in (None, "needs_clarification"):
+        if db_status_filter in (None, "needs_clarification") and status_norm not in {
+            "ai_pending",
+            "conflicts",
+            "archived",
+        }:
             queue_items.extend(
                 await self._list_clarification_queue_items(
                     db,
-                    status_filter=status_filter,
+                    status_filter=db_status_filter,
                     provider_filter=provider_filter,
-                    include_reviewed=include_reviewed,
+                    include_reviewed=effective_include_reviewed,
                     fetch_window=fetch_window,
                 )
             )
 
-        queue_items.sort(key=lambda item: (_to_utc(item.created_at), item.id), reverse=True)
-        return queue_items[skip : skip + limit]
+        filtered: list[AdminReviewQueueItem] = []
+        for item in queue_items:
+            if source_filter and item.source_id != source_filter:
+                continue
+            if query_norm:
+                haystack = " ".join(
+                    part
+                    for part in (
+                        item.title,
+                        item.provider,
+                        item.application_cycle or "",
+                        item.official_portal_url,
+                    )
+                    if part
+                ).lower()
+                if query_norm not in haystack:
+                    continue
+            if status_norm == "pending_review":
+                if str(item.review_status) not in {
+                    VersionStatus.DRAFT.value,
+                    VersionStatus.PENDING.value,
+                    "needs_clarification",
+                }:
+                    continue
+            elif status_norm == "ai_pending":
+                if item.ai_verification_status != "ai_pending":
+                    continue
+            elif status_norm == "conflicts":
+                if not item.has_conflicts:
+                    continue
+            elif status_norm == "freshness_uncertain":
+                if str(item.freshness) != FreshnessStatus.UNCERTAIN.value:
+                    continue
+            elif status_norm == "deadline_passed":
+                if not (item.deadline_passed or item.is_past_cycle):
+                    continue
+            filtered.append(item)
+
+        filtered.sort(key=lambda item: (_to_utc(item.created_at), item.id), reverse=True)
+        return filtered[skip : skip + limit]
 
     async def _get_clarification_detail(
         self,
@@ -793,6 +901,8 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
         decision: AdminReviewDecision,
         notes: str | None = None,
         acknowledge_conflicts: bool = False,
+        allow_past_deadline_publish: bool = False,
+        override_reason: str | None = None,
         expected_status: VersionStatus | None = None,
         expected_revision: str | None = None,
         ip_address: str | None = None,
@@ -924,6 +1034,25 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
                         "before approval."
                     )
 
+                # Publish Gate Hard Blocker 5: Past-deadline / past-cycle guard
+                eff_candidate = (
+                    compute_effective_deadline_status(scholarship, version, now=datetime.now(UTC))
+                    if scholarship is not None
+                    else None
+                )
+                is_past_guarded = bool(
+                    eff_candidate is not None
+                    and (eff_candidate.deadline_passed or eff_candidate.is_past_cycle)
+                )
+                if is_past_guarded and not (
+                    allow_past_deadline_publish and override_reason and override_reason.strip()
+                ):
+                    raise StaleReviewDecisionError(
+                        "Cannot publish: scholarship deadline has passed or belongs to a past "
+                        "cycle. Confirm allow_past_deadline_publish=true with a non-empty "
+                        "override_reason to publish explicitly as closed/historical."
+                    )
+
                 newer_approved_stmt = (
                     select(ScholarshipVersion.id)
                     .where(
@@ -987,7 +1116,15 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
                     scholarship.title = version.title
                     scholarship.deadline = version.deadline
                     scholarship.deadline_type = eff_approved.deadline_type.value
-                    scholarship.application_status = eff_approved.application_status.value
+                    if allow_past_deadline_publish and (
+                        eff_approved.deadline_passed or eff_approved.is_past_cycle
+                    ):
+                        scholarship.application_status = ApplicationStatus.CLOSED.value
+                        scholarship.status = "closed"
+                        if eff_approved.is_past_cycle:
+                            scholarship.record_origin = RecordOrigin.HISTORICAL.value
+                    else:
+                        scholarship.application_status = eff_approved.application_status.value
                 scholarship.last_reviewed_at = decided_at
                 scholarship.last_reviewed_by = admin_id
                 retrieval = (
@@ -1029,6 +1166,8 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
                     "new_status": target_status.value,
                     "notes": notes,
                     "acknowledge_conflicts": acknowledge_conflicts,
+                    "allow_past_deadline_publish": allow_past_deadline_publish,
+                    "override_reason": override_reason,
                 },
                 ip_address=ip_address,
                 timestamp=decided_at,
@@ -1053,6 +1192,338 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
         except Exception:
             await db.rollback()
             raise
+
+    async def override_evidence_check(
+        self,
+        db: AsyncSession,
+        *,
+        version_id: str,
+        check_id: str,
+        admin_id: str,
+        admin_verdict: EvidenceLabel,
+        admin_notes: str,
+        ip_address: str | None = None,
+    ) -> AdminReviewDetail:
+        """Record an explicit administrator verdict + mandatory notes on an EvidenceCheck."""
+        clean_notes = admin_notes.strip()
+        if len(clean_notes) < 3:
+            raise ValueError("admin_notes must contain at least 3 non-whitespace characters.")
+
+        await self._editable_version(db, version_id, lock=False)
+        check = await db.scalar(
+            select(EvidenceCheck).where(
+                EvidenceCheck.id == check_id,
+                EvidenceCheck.scholarship_version_id == version_id,
+            )
+        )
+        if check is None:
+            raise ReviewNotFoundError(
+                f"Evidence check '{check_id}' not found on version '{version_id}'."
+            )
+
+        previous_verdict = check.admin_verdict
+        previous_notes = check.admin_notes
+        check.admin_verdict = admin_verdict.value
+        check.admin_notes = clean_notes
+
+        await audit_log_repository.record_event(
+            db,
+            actor_id=admin_id,
+            action="evidence_check_overridden",
+            entity_type="scholarship_version",
+            entity_id=version_id,
+            changes={
+                "check_id": check_id,
+                "requirement_id": check.requirement_id,
+                "jev_label": check.jev_label,
+                "previous_admin_verdict": previous_verdict,
+                "new_admin_verdict": admin_verdict.value,
+                "previous_admin_notes": previous_notes,
+                "new_admin_notes": clean_notes,
+            },
+            ip_address=ip_address,
+            commit=False,
+        )
+        await db.commit()
+        return await self.get_review_detail(db, version_id)
+
+    async def clone_published_to_draft(
+        self,
+        db: AsyncSession,
+        *,
+        version_id: str,
+        admin_id: str,
+        notes: str | None = None,
+        action_name: str = "version_cloned_to_draft",
+        ip_address: str | None = None,
+    ) -> AdminReviewDetail:
+        """Copy-on-write clone of an approved/archived version into a new editable draft."""
+        source_ver = await db.get(ScholarshipVersion, version_id)
+        if source_ver is None:
+            raise ReviewNotFoundError(f"Scholarship version '{version_id}' does not exist.")
+        if source_ver.status not in {VersionStatus.APPROVED.value, VersionStatus.ARCHIVED.value}:
+            raise StaleReviewDecisionError(
+                f"Version '{version_id}' is '{source_ver.status}'; only approved or archived "
+                "versions need copy-on-write cloning."
+            )
+
+        cloned = await retrieval_repository.clone_version_to_draft(db, source_version_id=version_id)
+        await audit_log_repository.record_event(
+            db,
+            actor_id=admin_id,
+            action=action_name,
+            entity_type="scholarship_version",
+            entity_id=cloned.id,
+            changes={
+                "source_version_id": version_id,
+                "new_draft_version_id": cloned.id,
+                "application_cycle": cloned.application_cycle,
+                "version_number": cloned.version_number,
+                "notes": notes,
+            },
+            ip_address=ip_address,
+            commit=False,
+        )
+        await db.commit()
+        return await self.get_review_detail(db, cloned.id)
+
+    async def archive_version(
+        self,
+        db: AsyncSession,
+        *,
+        version_id: str,
+        admin_id: str,
+        notes: str | None = None,
+        ip_address: str | None = None,
+    ) -> AdminReviewDetail:
+        """Archive a version without deleting history; close scholarship if no live version."""
+        version = await db.get(ScholarshipVersion, version_id)
+        if version is None:
+            raise ReviewNotFoundError(f"Scholarship version '{version_id}' does not exist.")
+        if version.status == VersionStatus.ARCHIVED.value:
+            raise StaleReviewDecisionError(f"Version '{version_id}' is already archived.")
+
+        previous_status = version.status
+        now = datetime.now(UTC)
+        await db.execute(
+            update(ScholarshipVersion)
+            .where(ScholarshipVersion.id == version_id)
+            .values(status=VersionStatus.ARCHIVED.value)
+        )
+
+        scholarship = await db.get(Scholarship, version.scholarship_id)
+        if scholarship is not None:
+            remaining_approved = await retrieval_repository.get_latest_approved_version(
+                db, scholarship.id
+            )
+            if remaining_approved is None or remaining_approved.id == version_id:
+                scholarship.application_status = ApplicationStatus.CLOSED.value
+                scholarship.status = "closed"
+                scholarship.last_reviewed_at = now
+                scholarship.last_reviewed_by = admin_id
+
+        await audit_log_repository.record_event(
+            db,
+            actor_id=admin_id,
+            action="review_archived",
+            entity_type="scholarship_version",
+            entity_id=version_id,
+            changes={
+                "scholarship_id": version.scholarship_id,
+                "previous_status": previous_status,
+                "new_status": VersionStatus.ARCHIVED.value,
+                "notes": notes,
+            },
+            ip_address=ip_address,
+            timestamp=now,
+            commit=False,
+        )
+        await db.commit()
+        db.expire(version)
+        return await self.get_review_detail(db, version_id)
+
+    async def list_scholarship_versions(
+        self, db: AsyncSession, scholarship_id: str
+    ) -> list[AdminVersionHistoryItem]:
+        rows = list(
+            (
+                await db.scalars(
+                    select(ScholarshipVersion)
+                    .where(ScholarshipVersion.scholarship_id == scholarship_id)
+                    .order_by(
+                        ScholarshipVersion.created_at.desc(),
+                        ScholarshipVersion.version_number.desc(),
+                    )
+                )
+            ).all()
+        )
+        return [
+            AdminVersionHistoryItem(
+                version_id=v.id,
+                scholarship_id=v.scholarship_id,
+                application_cycle=v.application_cycle,
+                version_number=v.version_number,
+                title=v.title,
+                status=VersionStatus(v.status),
+                ai_verification_status=v.ai_verification_status or "verified",
+                deadline=v.deadline,
+                approved_by=v.approved_by,
+                approved_at=v.approved_at,
+                parent_version_id=v.parent_version_id,
+                created_at=v.created_at,
+            )
+            for v in rows
+        ]
+
+    async def get_version_diff(self, db: AsyncSession, version_id: str) -> AdminVersionDiffRead:
+        """Compare candidate version against latest published version (or parent_version_id)."""
+        candidate = await db.get(ScholarshipVersion, version_id)
+        if candidate is None:
+            raise ReviewNotFoundError(f"Scholarship version '{version_id}' does not exist.")
+
+        baseline = await db.scalar(
+            select(ScholarshipVersion)
+            .where(
+                ScholarshipVersion.scholarship_id == candidate.scholarship_id,
+                ScholarshipVersion.id != candidate.id,
+                ScholarshipVersion.status == VersionStatus.APPROVED.value,
+            )
+            .order_by(
+                ScholarshipVersion.approved_at.desc(),
+                ScholarshipVersion.version_number.desc(),
+            )
+            .limit(1)
+        )
+        if baseline is None and candidate.parent_version_id:
+            baseline = await db.get(ScholarshipVersion, candidate.parent_version_id)
+
+        cand_reqs = list(
+            (
+                await db.scalars(
+                    select(Requirement).where(Requirement.scholarship_version_id == candidate.id)
+                )
+            ).all()
+        )
+        cand_docs = list(
+            (
+                await db.scalars(
+                    select(RequiredDocument).where(
+                        RequiredDocument.scholarship_version_id == candidate.id
+                    )
+                )
+            ).all()
+        )
+        base_reqs = (
+            list(
+                (
+                    await db.scalars(
+                        select(Requirement).where(Requirement.scholarship_version_id == baseline.id)
+                    )
+                ).all()
+            )
+            if baseline is not None
+            else []
+        )
+        base_docs = (
+            list(
+                (
+                    await db.scalars(
+                        select(RequiredDocument).where(
+                            RequiredDocument.scholarship_version_id == baseline.id
+                        )
+                    )
+                ).all()
+            )
+            if baseline is not None
+            else []
+        )
+
+        field_changes: list[AdminVersionDiffFieldChange] = []
+        if baseline is not None:
+            compare_fields = (
+                ("title", baseline.title, candidate.title),
+                ("application_cycle", baseline.application_cycle, candidate.application_cycle),
+                (
+                    "deadline",
+                    baseline.deadline.isoformat() if baseline.deadline else None,
+                    candidate.deadline.isoformat() if candidate.deadline else None,
+                ),
+                ("deadline_type", baseline.deadline_type, candidate.deadline_type),
+                ("description", baseline.description, candidate.description),
+                ("coverage_details", baseline.coverage_details, candidate.coverage_details),
+                ("field_restrictions", baseline.field_restrictions, candidate.field_restrictions),
+            )
+            for fname, before_val, after_val in compare_fields:
+                if before_val != after_val:
+                    field_changes.append(
+                        AdminVersionDiffFieldChange(field=fname, before=before_val, after=after_val)
+                    )
+
+        def _req_sig(r: Requirement) -> tuple[str, tuple[str, ...]]:
+            scope = tuple(sorted(r.study_level_scope or []))
+            return (r.type, scope)
+
+        def _req_dict(r: Requirement) -> dict[str, Any]:
+            return {
+                "type": r.type,
+                "operator": r.operator,
+                "value": r.value,
+                "is_mandatory": r.is_mandatory,
+                "is_subjective": r.is_subjective,
+                "study_level_scope": r.study_level_scope,
+                "source_excerpt": r.source_excerpt,
+            }
+
+        base_req_map = {_req_sig(r): _req_dict(r) for r in base_reqs}
+        cand_req_map = {_req_sig(r): _req_dict(r) for r in cand_reqs}
+        reqs_added = [cand_req_map[k] for k in sorted(cand_req_map.keys() - base_req_map.keys())]
+        reqs_removed = [base_req_map[k] for k in sorted(base_req_map.keys() - cand_req_map.keys())]
+        reqs_changed = [
+            {"before": base_req_map[k], "after": cand_req_map[k]}
+            for k in sorted(base_req_map.keys() & cand_req_map.keys())
+            if base_req_map[k] != cand_req_map[k]
+        ]
+
+        def _doc_dict(d: RequiredDocument) -> dict[str, Any]:
+            return {
+                "name": d.name,
+                "is_mandatory": d.is_mandatory,
+                "format_instructions": d.format_instructions,
+                "study_level_scope": d.study_level_scope,
+            }
+
+        base_doc_map = {d.name.strip().lower(): _doc_dict(d) for d in base_docs}
+        cand_doc_map = {d.name.strip().lower(): _doc_dict(d) for d in cand_docs}
+        docs_added = [cand_doc_map[k] for k in sorted(cand_doc_map.keys() - base_doc_map.keys())]
+        docs_removed = [base_doc_map[k] for k in sorted(base_doc_map.keys() - cand_doc_map.keys())]
+        docs_changed = [
+            {"before": base_doc_map[k], "after": cand_doc_map[k]}
+            for k in sorted(base_doc_map.keys() & cand_doc_map.keys())
+            if base_doc_map[k] != cand_doc_map[k]
+        ]
+
+        conflict_warnings = [
+            w
+            for w in (candidate.extraction_warnings or [])
+            if isinstance(w, dict)
+            and w.get("code") in {"CROSS_SOURCE_CONFLICT", "CROSS_PORTAL_DUPLICATE"}
+        ]
+
+        return AdminVersionDiffRead(
+            candidate_version_id=candidate.id,
+            scholarship_id=candidate.scholarship_id,
+            baseline_version_id=baseline.id if baseline else None,
+            baseline_cycle=baseline.application_cycle if baseline else None,
+            baseline_version_number=baseline.version_number if baseline else None,
+            field_changes=field_changes,
+            requirements_added=reqs_added,
+            requirements_removed=reqs_removed,
+            requirements_changed=reqs_changed,
+            documents_added=docs_added,
+            documents_removed=docs_removed,
+            documents_changed=docs_changed,
+            conflict_warnings=conflict_warnings,
+        )
 
     async def dismiss_clarification(
         self,

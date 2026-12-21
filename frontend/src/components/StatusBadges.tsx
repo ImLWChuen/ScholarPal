@@ -190,6 +190,8 @@ export const VersionStatusBadge: React.FC<{ status: VersionStatus | string }> = 
       return <Badge variant="neutral">Deferred</Badge>;
     case VersionStatus.REJECTED:
       return <Badge variant="danger">Rejected</Badge>;
+    case VersionStatus.ARCHIVED:
+      return <Badge variant="neutral">Archived</Badge>;
     case VersionStatus.DRAFT:
       return <Badge variant="neutral">Draft</Badge>;
     case "needs_clarification":

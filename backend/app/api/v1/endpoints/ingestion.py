@@ -1,11 +1,15 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db, require_admin, require_ingestion_service
+from app.clients.evidence_verifier.factory import create_evidence_verifier
+from app.clients.llm.client import LLMClient
+from app.core.config import settings
+from app.core.rate_limiter import get_client_ip
 from app.domain.extraction_review.schemas import RetrievalReextractResponse
 from app.domain.profile_preparation.models import User
 from app.domain.scholarship_discovery.schemas import (
@@ -14,6 +18,7 @@ from app.domain.scholarship_discovery.schemas import (
     RetrievalSourceSummary,
     RetrievalStatus,
 )
+from app.repositories.audit_repository import audit_log_repository
 from app.repositories.retrieval_repository import AmbiguousScholarshipMatchError
 from app.services.ingestion import (
     RetrievalNotFoundError,
@@ -93,19 +98,40 @@ async def list_retrieval_history(
 )
 async def reextract_retrieval_snapshot(
     retrieval_id: str,
+    request: Request,
     force: bool = Query(default=True),
+    provider: Literal["auto", "gemini", "ollama", "offline"] = Query(default="auto"),
     current_admin: User = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """
     Re-run structured extraction and evidence verification on a stored retrieval
     snapshot without re-crawling (administrator only; always creates a draft version).
+    Supports explicit provider selection: `auto`, `gemini`, `ollama`, or `offline`.
     """
+    selected_llm: LLMClient | None = None
+    selected_verifier = None
+    if provider == "offline":
+        selected_llm = LLMClient(api_key="", ollama_fallback_enabled=False)
+        selected_verifier = create_evidence_verifier("deterministic_only")
+    elif provider == "gemini":
+        selected_llm = LLMClient(
+            api_key=settings.resolved_gemini_api_key or "",
+            ollama_fallback_enabled=False,
+        )
+    elif provider == "ollama":
+        selected_llm = LLMClient(
+            api_key="",
+            ollama_fallback_enabled=True,
+        )
+
     try:
         result = await ingestion_service.reextract_retrieval(
             db,
             retrieval_id,
             force=force,
+            llm_client=selected_llm,
+            verifier=selected_verifier,
             audit_admin_id=current_admin.id,
         )
     except RetrievalNotFoundError as exc:
@@ -118,6 +144,21 @@ async def reextract_retrieval_snapshot(
             status_code=status.HTTP_409_CONFLICT,
             detail=str(exc),
         ) from exc
+
+    await audit_log_repository.record_event(
+        db,
+        actor_id=current_admin.id,
+        action="admin_reextract_retrieval",
+        entity_type="retrieval",
+        entity_id=retrieval_id,
+        changes={
+            "provider": provider,
+            "force": force,
+            "version_id": result.version.id if result.version else None,
+            "status": result.status,
+        },
+        ip_address=get_client_ip(request),
+    )
 
     supported_count = sum(1 for check in result.evidence_checks if check.jev_label == "supported")
     return RetrievalReextractResponse(

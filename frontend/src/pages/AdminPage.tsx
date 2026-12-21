@@ -21,7 +21,9 @@ import {
 } from "lucide-react";
 import {
   AdminReviewDraftUpdateRequestDto,
+  AdminTriageStatus,
   CrossSourceConflictDetailsDto,
+  ReextractProvider,
   RequirementVerificationInsightDto,
   SourceDocumentDto,
   dismissAdminClarification,
@@ -41,6 +43,15 @@ import {
 } from "../api/adminReviews";
 import { ApiError } from "../api/client";
 import { AdminPortalsPanel } from "../components/AdminPortalsPanel";
+import {
+  AdminTriageBar,
+  EvidenceOverrideControl,
+  PHASE5_TRIAGE_TABS,
+  PastDeadlinePublishGuard,
+  ReextractProviderControl,
+  VersionDiffPanel,
+  VersionLifecyclePanel,
+} from "../components/AdminReviewControls";
 import { AdminSupportReportsSection } from "../components/AdminSupportReportsSection";
 import { JevVerdictBadge, VersionStatusBadge } from "../components/StatusBadges";
 import { Badge, Button, Card } from "../components/ui";
@@ -50,31 +61,31 @@ import { FreshnessStatus, RetrievalStatus, VersionStatus } from "../types";
 import { sanitizeExternalPortalUrl } from "../utils/scholarshipCoverage";
 
 type AdminTab = "overview" | "reviews" | "retrievals" | "reports";
-type QueueFilter = "reviewable" | VersionStatus | "needs_clarification" | "all";
+type QueueFilter = AdminTriageStatus | "reviewable" | VersionStatus | "needs_clarification" | "all";
 
 const PAGE_SIZE = 20;
 const RETRIEVAL_PAGE_SIZE = 15;
 
-const FILTER_OPTIONS: { value: QueueFilter; label: string }[] = [
-  { value: "reviewable", label: "Actionable Queue" },
-  { value: VersionStatus.DRAFT, label: "Draft" },
-  { value: VersionStatus.PENDING, label: "Pending" },
-  { value: VersionStatus.DEFERRED, label: "Deferred" },
-  { value: "needs_clarification", label: "Needs Clarification" },
-  { value: VersionStatus.APPROVED, label: "Approved" },
-  { value: VersionStatus.REJECTED, label: "Rejected" },
-  { value: "all", label: "All Versions" },
-];
-
 function isVisibleInFilter(filter: QueueFilter, status: string): boolean {
   if (filter === "all") return true;
-  if (filter === "reviewable") {
+  if (filter === "reviewable" || filter === "pending_review") {
     return (
       status === VersionStatus.DRAFT ||
       status === VersionStatus.PENDING ||
       status === VersionStatus.DEFERRED ||
       status === "needs_clarification"
     );
+  }
+  if (filter === "published") {
+    return status === VersionStatus.APPROVED;
+  }
+  if (
+    filter === "ai_pending" ||
+    filter === "conflicts" ||
+    filter === "freshness_uncertain" ||
+    filter === "deadline_passed"
+  ) {
+    return true;
   }
   return filter === status;
 }
@@ -385,7 +396,7 @@ function groupByStudyLevel<T extends { study_level_scope?: string[] | null }>(
 
 export const AdminPage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<AdminTab>("overview");
-  const [statusFilter, setStatusFilter] = useState<QueueFilter>("reviewable");
+  const [statusFilter, setStatusFilter] = useState<QueueFilter>("pending_review");
   const [page, setPage] = useState<number>(0);
   const [reviews, setReviews] = useState<AdminReviewQueueItemDto[]>([]);
   const [overviewReviews, setOverviewReviews] = useState<AdminReviewQueueItemDto[]>([]);
@@ -395,6 +406,8 @@ export const AdminPage: React.FC = () => {
   const queryClient = useQueryClient();
   const { data: adminReports = [] } = useAdminReports("all", true);
   const [providerFilter, setProviderFilter] = useState<string>("");
+  const [searchQuery, setSearchQuery] = useState<string>("");
+  const [sourceFilterId, setSourceFilterId] = useState<string>("");
   const [hasMoreReviews, setHasMoreReviews] = useState<boolean>(false);
   const [retrievalPage, setRetrievalPage] = useState<number>(0);
   const [retrievals, setRetrievals] = useState<RetrievalHistoryItemDto[]>([]);
@@ -404,6 +417,8 @@ export const AdminPage: React.FC = () => {
   const [detailLoadingIds, setDetailLoadingIds] = useState<Record<string, boolean>>({});
   const [notesById, setNotesById] = useState<Record<string, string>>({});
   const [ackConflictsById, setAckConflictsById] = useState<Record<string, boolean>>({});
+  const [allowPastById, setAllowPastById] = useState<Record<string, boolean>>({});
+  const [pastOverrideReasonById, setPastOverrideReasonById] = useState<Record<string, string>>({});
   const [selectedSnapshotDocById, setSelectedSnapshotDocById] = useState<Record<string, string>>({});
   const [submittingIds, setSubmittingIds] = useState<Record<string, boolean>>({});
   const [reextractingIds, setReextractingIds] = useState<Record<string, boolean>>({});
@@ -424,6 +439,10 @@ export const AdminPage: React.FC = () => {
   pageRef.current = page;
   const providerFilterRef = useRef<string>(providerFilter);
   providerFilterRef.current = providerFilter;
+  const searchQueryRef = useRef<string>(searchQuery);
+  searchQueryRef.current = searchQuery;
+  const sourceFilterIdRef = useRef<string>(sourceFilterId);
+  sourceFilterIdRef.current = sourceFilterId;
   const selectedSourceIdRef = useRef<string | null>(selectedSourceId);
   selectedSourceIdRef.current = selectedSourceId;
   const retrievalPageRef = useRef<number>(retrievalPage);
@@ -459,18 +478,27 @@ export const AdminPage: React.FC = () => {
     }
   }, []);
 
-  const loadQueue = useCallback(async (filter: QueueFilter, targetPage: number, provider?: string) => {
-    const reqId = ++queueReqIdRef.current;
-    setLoadingReviews(true);
-    setReviewsError(null);
-    try {
-      const apiStatus = filter === "reviewable" ? undefined : filter;
-      const queueItems = await listAdminReviews({
-        status: apiStatus,
-        provider: provider?.trim() || undefined,
-        skip: targetPage * PAGE_SIZE,
-        limit: PAGE_SIZE + 1,
-      });
+  const loadQueue = useCallback(
+    async (
+      filter: QueueFilter,
+      targetPage: number,
+      provider?: string,
+      q?: string,
+      sourceId?: string
+    ) => {
+      const reqId = ++queueReqIdRef.current;
+      setLoadingReviews(true);
+      setReviewsError(null);
+      try {
+        const apiStatus = filter === "reviewable" ? "pending_review" : filter;
+        const queueItems = await listAdminReviews({
+          status: apiStatus,
+          provider: provider?.trim() || undefined,
+          q: q?.trim() || undefined,
+          source_id: sourceId?.trim() || undefined,
+          skip: targetPage * PAGE_SIZE,
+          limit: PAGE_SIZE + 1,
+        });
       if (queueReqIdRef.current !== reqId) return;
       cacheGenRef.current += 1;
       const visible = queueItems.slice(0, PAGE_SIZE);
@@ -586,8 +614,10 @@ export const AdminPage: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    void loadQueue(statusFilter, page, providerFilter).catch(() => undefined);
-  }, [statusFilter, page, providerFilter, loadQueue]);
+    void loadQueue(statusFilter, page, providerFilter, searchQuery, sourceFilterId).catch(
+      () => undefined
+    );
+  }, [statusFilter, page, providerFilter, searchQuery, sourceFilterId, loadQueue]);
 
   useEffect(() => {
     void loadOverviewSummary();
@@ -603,9 +633,13 @@ export const AdminPage: React.FC = () => {
 
   const handleRefreshAll = () => {
     setRefreshWarning(null);
-    void loadQueue(statusFilterRef.current, pageRef.current, providerFilterRef.current).catch(
-      () => undefined
-    );
+    void loadQueue(
+      statusFilterRef.current,
+      pageRef.current,
+      providerFilterRef.current,
+      searchQueryRef.current,
+      sourceFilterIdRef.current
+    ).catch(() => undefined);
     void loadOverviewSummary();
     void loadRetrievalSources(true);
   };
@@ -702,6 +736,12 @@ export const AdminPage: React.FC = () => {
         decision,
         notes: notesById[versionId]?.trim() || null,
         acknowledge_conflicts: Boolean(ackConflictsById[versionId]),
+        allow_past_deadline_publish:
+          decision === "approve" ? Boolean(allowPastById[versionId]) : false,
+        override_reason:
+          decision === "approve" && allowPastById[versionId]
+            ? pastOverrideReasonById[versionId]?.trim() || null
+            : null,
         expected_revision: detailsById[versionId]?.content_revision ?? undefined,
         expected_status: item.review_status as VersionStatus,
       });
@@ -711,6 +751,8 @@ export const AdminPage: React.FC = () => {
       });
       setNotesById((prev) => omitKey(prev, versionId));
       setAckConflictsById((prev) => omitKey(prev, versionId));
+      setAllowPastById((prev) => omitKey(prev, versionId));
+      setPastOverrideReasonById((prev) => omitKey(prev, versionId));
       void loadOverviewSummary();
       if (res.review_status === VersionStatus.APPROVED) {
         void queryClient.invalidateQueries({ queryKey: eligibilityKeys.publishedList() });
@@ -719,7 +761,13 @@ export const AdminPage: React.FC = () => {
       const currentFilter = statusFilterRef.current;
       const currentPage = pageRef.current;
       try {
-        await loadQueue(currentFilter, currentPage, providerFilterRef.current);
+        await loadQueue(
+          currentFilter,
+          currentPage,
+          providerFilterRef.current,
+          searchQueryRef.current,
+          sourceFilterIdRef.current
+        );
         if (wasExpanded && isVisibleInFilter(currentFilter, res.review_status)) {
           const refreshed = await getAdminReviewDetail(versionId);
           setExpandedId(versionId);
@@ -784,13 +832,17 @@ export const AdminPage: React.FC = () => {
     }
   }
 
-  const handleReextract = async (retrievalId: string, itemId: string) => {
+  const handleReextract = async (
+    retrievalId: string,
+    itemId: string,
+    provider: ReextractProvider = "auto"
+  ) => {
     setReextractingIds((prev) => ({ ...prev, [itemId]: true }));
     setBanner(null);
     setRefreshWarning(null);
     let res;
     try {
-      res = await reextractAdminRetrieval(retrievalId, true);
+      res = await reextractAdminRetrieval(retrievalId, true, provider);
     } catch (err) {
       const msg =
         err instanceof ApiError
@@ -805,7 +857,7 @@ export const AdminPage: React.FC = () => {
       kind: "success",
       message:
         res.version_id !== null
-          ? `Re-extracted draft (${res.requirements_count} criteria, ${res.required_documents_count} documents, ${res.supported_checks_count}/${res.evidence_checks_count} verified checks).`
+          ? `Re-extracted draft via ${provider} (${res.requirements_count} criteria, ${res.required_documents_count} documents, ${res.supported_checks_count}/${res.evidence_checks_count} verified checks).`
           : "Re-extraction completed and routed to clarification.",
     });
     void loadOverviewSummary();
@@ -813,7 +865,7 @@ export const AdminPage: React.FC = () => {
     try {
       const targetFilter =
         res.version_id !== null && !isVisibleInFilter(statusFilterRef.current, VersionStatus.DRAFT)
-          ? "reviewable"
+          ? "pending_review"
           : statusFilterRef.current;
       const filterChanged = targetFilter !== statusFilterRef.current || pageRef.current !== 0;
       if (filterChanged) {
@@ -821,7 +873,13 @@ export const AdminPage: React.FC = () => {
         setStatusFilter(targetFilter);
         setPage(0);
       } else {
-        await loadQueue(targetFilter, 0, providerFilterRef.current);
+        await loadQueue(
+          targetFilter,
+          0,
+          providerFilterRef.current,
+          searchQueryRef.current,
+          sourceFilterIdRef.current
+        );
         if (res.version_id) {
           await openReviewDetail(res.version_id);
         }
@@ -1486,42 +1544,21 @@ export const AdminPage: React.FC = () => {
         title="Scholarship Version Review Queue"
         subtitle="Compare extracted draft fields against captured snapshots and record auditable sign-offs"
       >
-        <div
-          style={{
-            display: "flex",
-            flexWrap: "wrap",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: "0.75rem",
-            marginBottom: "1rem",
+        <AdminTriageBar
+          activeStatus={statusFilter}
+          searchQuery={searchQuery}
+          selectedSourceId={sourceFilterId}
+          sources={retrievalSources}
+          onStatusChange={(next) => handleFilterChange(next)}
+          onSearchChange={(q) => {
+            setSearchQuery(q);
+            setPage(0);
           }}
-        >
-          <div className="review-filter-bar" role="group" aria-label="Review status filter" style={{ marginBottom: 0 }}>
-            {FILTER_OPTIONS.map((opt) => (
-              <button
-                key={opt.value}
-                type="button"
-                aria-pressed={statusFilter === opt.value}
-                className={`review-filter-pill ${statusFilter === opt.value ? "active" : ""}`}
-                onClick={() => handleFilterChange(opt.value)}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-          <input
-            type="search"
-            className="input-field"
-            style={{ width: 220, height: 36 }}
-            placeholder="Filter by provider…"
-            aria-label="Filter review queue by provider"
-            value={providerFilter}
-            onChange={(e) => {
-              setProviderFilter(e.target.value);
-              setPage(0);
-            }}
-          />
-        </div>
+          onSourceChange={(srcId) => {
+            setSourceFilterId(srcId);
+            setPage(0);
+          }}
+        />
 
         {reviewsError ? (
           <div className="alert-banner danger-banner">
@@ -1533,7 +1570,7 @@ export const AdminPage: React.FC = () => {
         ) : reviews.length === 0 ? (
           <p className="text-sm text-muted">
             No scholarship versions match the "
-            {FILTER_OPTIONS.find((o) => o.value === statusFilter)?.label}" filter.
+            {PHASE5_TRIAGE_TABS.find((o) => o.value === statusFilter)?.label ?? statusFilter}" filter.
           </p>
         ) : (
           <div className="review-queue-list">
@@ -1544,9 +1581,16 @@ export const AdminPage: React.FC = () => {
               const isClarificationOnly = rev.version_id === null;
               const isTerminal =
                 rev.review_status === VersionStatus.APPROVED ||
-                rev.review_status === VersionStatus.REJECTED;
+                rev.review_status === VersionStatus.REJECTED ||
+                rev.review_status === VersionStatus.ARCHIVED;
               const isSubmitting = Boolean(submittingIds[rev.version_id ?? itemId]);
               const isReextracting = Boolean(reextractingIds[itemId]);
+              const versionKey = rev.version_id ?? itemId;
+              const pastDeadlineRequiresOverride = Boolean(rev.deadline_passed || rev.is_past_cycle);
+              const pastOverrideReady =
+                !pastDeadlineRequiresOverride ||
+                (Boolean(allowPastById[versionKey]) &&
+                  (pastOverrideReasonById[versionKey] ?? "").trim().length > 0);
               const conflictWarnings = (detail?.extraction_warnings ?? []).filter(
                 (w) => w.code === "CROSS_SOURCE_CONFLICT"
               );
@@ -1568,6 +1612,12 @@ export const AdminPage: React.FC = () => {
                             : "Cycle: Unspecified (Clarification)"}
                         </span>
                         <VersionStatusBadge status={rev.review_status} />
+                        {rev.ai_verification_status === "ai_pending" && (
+                          <Badge variant="warning">AI Unavailable / Manual Review</Badge>
+                        )}
+                        {rev.has_conflicts && (
+                          <Badge variant="danger">Conflicts Flagged</Badge>
+                        )}
                         {rev.deadline_passed && (
                           <Badge variant="danger">DEADLINE PASSED</Badge>
                         )}
@@ -1619,20 +1669,13 @@ export const AdminPage: React.FC = () => {
                       </div>
                       <div className="sp-review-header-btns">
                         {rev.retrieval_id && !isTerminal && (
-                          <Button
-                            variant="secondary"
-                            size="sm"
-                            disabled={isReextracting || isSubmitting}
-                            onClick={() => void handleReextract(rev.retrieval_id!, itemId)}
-                          >
-                            <RefreshCw
-                              size={13}
-                              className={isReextracting ? "sp-spin" : ""}
-                              style={{ marginRight: 5 }}
-                              aria-hidden="true"
-                            />
-                            {isReextracting ? "Re-extracting..." : "Re-extract"}
-                          </Button>
+                          <ReextractProviderControl
+                            retrievalId={rev.retrieval_id}
+                            busy={isReextracting || isSubmitting}
+                            onReextract={(retId, provider) =>
+                              void handleReextract(retId, itemId, provider)
+                            }
+                          />
                         )}
                         <Button
                           variant="secondary"
@@ -1842,6 +1885,31 @@ export const AdminPage: React.FC = () => {
                             </div>
                           )}
 
+                          {detail.version_id && (
+                            <>
+                              <VersionDiffPanel versionId={detail.version_id} />
+                              <VersionLifecyclePanel
+                                scholarshipId={detail.scholarship_id}
+                                currentVersionId={detail.version_id}
+                                currentStatus={String(detail.review_status)}
+                                onVersionChanged={(updatedDetail) => {
+                                  setDetailsById((prev) => ({
+                                    ...prev,
+                                    [updatedDetail.id]: updatedDetail,
+                                  }));
+                                  void loadQueue(
+                                    statusFilterRef.current,
+                                    pageRef.current,
+                                    providerFilterRef.current,
+                                    searchQueryRef.current,
+                                    sourceFilterIdRef.current
+                                  );
+                                  void loadOverviewSummary();
+                                }}
+                              />
+                            </>
+                          )}
+
                           {detail.version_id && !isTerminal && (editingId===itemId
                             ? <DraftEditor key={itemId} detail={detail} busy={isSubmitting}
                                 cancel={()=>setEditingId(null)}
@@ -1850,14 +1918,13 @@ export const AdminPage: React.FC = () => {
                                 <Button size="sm" disabled={isSubmitting || isReextracting} onClick={()=>setEditingId(itemId)}>Edit Draft</Button>
                                 <Button size="sm" disabled={isSubmitting || isReextracting} onClick={()=>void changeDraft(itemId,true)}>Re-verify Evidence</Button>
                                 {detail.retrieval_id && (
-                                  <Button
-                                    size="sm"
-                                    variant="secondary"
-                                    disabled={isSubmitting || isReextracting}
-                                    onClick={() => void handleReextract(detail.retrieval_id!, itemId)}
-                                  >
-                                    {isReextracting ? "Re-extracting..." : "Re-extract Snapshot"}
-                                  </Button>
+                                  <ReextractProviderControl
+                                    retrievalId={detail.retrieval_id}
+                                    busy={isSubmitting || isReextracting}
+                                    onReextract={(retId, provider) =>
+                                      void handleReextract(retId, itemId, provider)
+                                    }
+                                  />
                                 )}
                               </div>)}
 
@@ -1910,6 +1977,23 @@ export const AdminPage: React.FC = () => {
                                                 </p>
                                               )}
                                               <VerificationEvidence insight={insight} />
+                                              {detail.version_id && insight && (
+                                                <EvidenceOverrideControl
+                                                  versionId={detail.version_id}
+                                                  insight={insight}
+                                                  editable={!isTerminal}
+                                                  onUpdated={(updatedDetail) => {
+                                                    setDetailsById((prev) => ({
+                                                      ...prev,
+                                                      [itemId]: updatedDetail,
+                                                    }));
+                                                    setBanner({
+                                                      kind: "success",
+                                                      message: "Evidence check override saved and logged.",
+                                                    });
+                                                  }}
+                                                />
+                                              )}
                                               {req.source_excerpt && (
                                                 <blockquote className="crit-excerpt">
                                                   "{req.source_excerpt}"
@@ -2131,82 +2215,101 @@ export const AdminPage: React.FC = () => {
                       </div>
                     </div>
                   ) : (
-                    <div className="review-actions-bar">
-                      <div className="review-notes-input-wrap">
-                        <label htmlFor={`notes-${itemId}`} className="action-prompt">
-                          Reviewer Notes:
-                        </label>
-                        <input
-                          id={`notes-${itemId}`}
-                          type="text"
-                          className="review-notes-input"
-                          placeholder={
-                            isTerminal
-                              ? `Finalized (${rev.review_status})`
-                              : "Optional sign-off or deferral reason..."
+                    <>
+                      {!isTerminal && pastDeadlineRequiresOverride && (
+                        <PastDeadlinePublishGuard
+                          deadlinePassed={Boolean(rev.deadline_passed)}
+                          isPastCycle={Boolean(rev.is_past_cycle)}
+                          allowOverride={Boolean(allowPastById[versionKey])}
+                          overrideReason={pastOverrideReasonById[versionKey] ?? ""}
+                          onAllowOverrideChange={(checked) =>
+                            setAllowPastById((prev) => ({ ...prev, [versionKey]: checked }))
                           }
-                          value={notesById[itemId] ?? ""}
-                          onChange={(e) =>
-                            setNotesById((prev) => ({
+                          onOverrideReasonChange={(reason) =>
+                            setPastOverrideReasonById((prev) => ({
                               ...prev,
-                              [itemId]: e.target.value,
+                              [versionKey]: reason,
                             }))
                           }
-                          disabled={isTerminal || isSubmitting}
                         />
-                        {hasCrossSourceConflict && !isTerminal && (
-                          <label className="sp-conflict-ack-label">
-                            <input
-                              type="checkbox"
-                              checked={Boolean(ackConflictsById[rev.version_id ?? itemId])}
-                              onChange={(e) => {
-                                const key = rev.version_id ?? itemId;
-                                setAckConflictsById((prev) => ({
-                                  ...prev,
-                                  [key]: e.target.checked,
-                                }));
-                              }}
-                              disabled={isSubmitting}
-                            />
-                            <span>
-                              Acknowledge cross-source conflict(s) and publish higher-precedence values (notes required)
-                            </span>
+                      )}
+                      <div className="review-actions-bar">
+                        <div className="review-notes-input-wrap">
+                          <label htmlFor={`notes-${itemId}`} className="action-prompt">
+                            Reviewer Notes:
                           </label>
-                        )}
-                      </div>
-                      <div className="action-buttons-group">
-                        <Button
-                          variant="primary"
-                          size="sm"
-                          onClick={() => void handleDecision(rev, "approve")}
-                          disabled={isTerminal || isSubmitting}
-                        >
-                          <CheckCircle2 size={14} style={{ marginRight: 4 }} /> Approve Version
-                        </Button>
+                          <input
+                            id={`notes-${itemId}`}
+                            type="text"
+                            className="review-notes-input"
+                            placeholder={
+                              isTerminal
+                                ? `Finalized (${rev.review_status})`
+                                : "Optional sign-off or deferral reason..."
+                            }
+                            value={notesById[itemId] ?? ""}
+                            onChange={(e) =>
+                              setNotesById((prev) => ({
+                                ...prev,
+                                [itemId]: e.target.value,
+                              }))
+                            }
+                            disabled={isTerminal || isSubmitting}
+                          />
+                          {hasCrossSourceConflict && !isTerminal && (
+                            <label className="sp-conflict-ack-label">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(ackConflictsById[rev.version_id ?? itemId])}
+                                onChange={(e) => {
+                                  const key = rev.version_id ?? itemId;
+                                  setAckConflictsById((prev) => ({
+                                    ...prev,
+                                    [key]: e.target.checked,
+                                  }));
+                                }}
+                                disabled={isSubmitting}
+                              />
+                              <span>
+                                Acknowledge cross-source conflict(s) and publish higher-precedence values (notes required)
+                              </span>
+                            </label>
+                          )}
+                        </div>
+                        <div className="action-buttons-group">
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            onClick={() => void handleDecision(rev, "approve")}
+                            disabled={isTerminal || isSubmitting || !pastOverrideReady}
+                          >
+                            <CheckCircle2 size={14} style={{ marginRight: 4 }} /> Approve Version
+                          </Button>
 
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          onClick={() => void handleDecision(rev, "defer")}
-                          disabled={
-                            isTerminal ||
-                            isSubmitting ||
-                            rev.review_status === VersionStatus.DEFERRED
-                          }
-                        >
-                          <HelpCircle size={14} style={{ marginRight: 4 }} /> Defer
-                        </Button>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => void handleDecision(rev, "defer")}
+                            disabled={
+                              isTerminal ||
+                              isSubmitting ||
+                              rev.review_status === VersionStatus.DEFERRED
+                            }
+                          >
+                            <HelpCircle size={14} style={{ marginRight: 4 }} /> Defer
+                          </Button>
 
-                        <Button
-                          variant="danger"
-                          size="sm"
-                          onClick={() => void handleDecision(rev, "reject")}
-                          disabled={isTerminal || isSubmitting}
-                        >
-                          <XCircle size={14} style={{ marginRight: 4 }} /> Reject
-                        </Button>
+                          <Button
+                            variant="danger"
+                            size="sm"
+                            onClick={() => void handleDecision(rev, "reject")}
+                            disabled={isTerminal || isSubmitting}
+                          >
+                            <XCircle size={14} style={{ marginRight: 4 }} /> Reject
+                          </Button>
+                        </div>
                       </div>
-                    </div>
+                    </>
                   )}
                 </div>
               );

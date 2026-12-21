@@ -358,6 +358,7 @@ class EvidenceVerificationService:
             ]
             skipped_count = len(outcomes) - len(valid)
             outcomes = valid
+            has_ai_unavailable = any(o.layer_used == "fallback_unavailable" for o in outcomes)
             for outcome in outcomes:
                 loc = outcome.excerpt_location or {}
                 provenance = resolve_provenance_for_span(
@@ -377,6 +378,9 @@ class EvidenceVerificationService:
                     "source_url": provenance["source_url"],
                     "source_type": provenance["source_type"],
                     "source_doc_hash": provenance["source_doc_hash"],
+                    "provider_name": outcome.provider_name,
+                    "model_id": outcome.model_id,
+                    "explanation": outcome.explanation or None,
                 }
                 stmt = insert(EvidenceCheck).values(
                     id=f"evc_{uuid4().hex[:12]}",
@@ -390,6 +394,44 @@ class EvidenceVerificationService:
                 else:
                     stmt = stmt.on_conflict_do_update(index_elements=keys, set_=values)
                 await db.execute(stmt)
+
+            version_row = await db.get(ScholarshipVersion, version_id)
+            if version_row is not None:
+                if has_ai_unavailable:
+                    version_row.ai_verification_status = "ai_pending"
+                    existing_warnings = list(version_row.extraction_warnings or [])
+                    if not any(
+                        isinstance(w, dict) and w.get("code") == "AI_UNAVAILABLE_MANUAL_REVIEW"
+                        for w in existing_warnings
+                    ):
+                        existing_warnings.append(
+                            {
+                                "code": "AI_UNAVAILABLE_MANUAL_REVIEW",
+                                "severity": "warning",
+                                "field": "evidence_checks",
+                                "message": (
+                                    "AI evidence verifier was unavailable (missing key, "
+                                    "timeout, or open circuit breaker); manual review required."
+                                ),
+                            }
+                        )
+                        version_row.extraction_warnings = existing_warnings
+                elif outcomes and all(
+                    o.provider_name in {"deterministic", "deterministic_only"} for o in outcomes
+                ):
+                    version_row.ai_verification_status = "deterministic_only"
+                else:
+                    version_row.ai_verification_status = "verified"
+                    if version_row.extraction_warnings:
+                        filtered = [
+                            w
+                            for w in version_row.extraction_warnings
+                            if not (
+                                isinstance(w, dict)
+                                and w.get("code") == "AI_UNAVAILABLE_MANUAL_REVIEW"
+                            )
+                        ]
+                        version_row.extraction_warnings = filtered or None
             rows = (
                 await db.scalars(
                     select(EvidenceCheck)

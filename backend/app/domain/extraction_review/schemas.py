@@ -141,6 +141,9 @@ class EvidenceCheckBase(BaseModel):
     source_url: str | None = None
     source_type: str | None = None
     source_doc_hash: str | None = None
+    provider_name: str | None = None
+    model_id: str | None = None
+    explanation: str | None = None
     admin_verdict: str | None = None
     admin_notes: str | None = None
 
@@ -158,6 +161,9 @@ class EvidenceCheckUpdate(BaseModel):
     source_url: str | None = None
     source_type: str | None = None
     source_doc_hash: str | None = None
+    provider_name: str | None = None
+    model_id: str | None = None
+    explanation: str | None = None
     admin_verdict: str | None = None
     admin_notes: str | None = None
 
@@ -609,6 +615,7 @@ class AdminReviewQueueItem(BaseModel):
     version_id: str | None = None
     clarification_id: str | None = None
     scholarship_id: str
+    source_id: str | None = None
     retrieval_id: str | None = None
     version_number: int | None = None
     title: str
@@ -622,6 +629,8 @@ class AdminReviewQueueItem(BaseModel):
     is_past_cycle: bool = False
     deadline_missing: bool = False
     review_status: VersionStatus | str
+    ai_verification_status: str = "verified"
+    has_conflicts: bool = False
     freshness: FreshnessStatus | str
     retrieved_at: datetime | None = None
     retrieval_status: RetrievalStatus | str | None = None
@@ -653,9 +662,13 @@ class NumericPrecheckRead(BaseModel):
 
 class RequirementVerificationInsight(BaseModel):
     requirement_id: str
+    check_id: str | None = None
     jev_label: EvidenceLabel | None = None
     confidence: float | None = None
     probabilities: dict[str, float] | None = None
+    provider_name: str | None = None
+    model_id: str | None = None
+    explanation: str | None = None
     evidence_excerpt: str | None = None
     source_doc_id: str | None = None
     source_url: str | None = None
@@ -702,8 +715,10 @@ class AdminReviewDraftUpdateRequest(BaseModel):
     description: str | None = Field(default=None, max_length=10000)
     application_cycle: str | None = Field(default=None, min_length=1, max_length=64)
     deadline: datetime | None = None
+    deadline_type: str | None = Field(default=None, pattern="^(fixed|rolling|unknown)$")
     clear_deadline: bool = False
     coverage_details: ExtractedCoverageDetails | None = None
+    field_restrictions: ExtractedFieldRestrictions | None = None
     requirements: list[DraftRequirementPatch] | None = None
     required_documents: list[DraftRequiredDocumentPatch] | None = None
     notes: str | None = Field(default=None, max_length=2000)
@@ -772,13 +787,85 @@ class AdminReviewDecisionRequest(BaseModel):
     decision: AdminReviewDecision
     notes: str | None = Field(default=None, max_length=2000)
     acknowledge_conflicts: bool = False
+    allow_past_deadline_publish: bool = False
+    override_reason: str | None = Field(default=None, max_length=2000)
     expected_status: VersionStatus | None = None
     expected_revision: str | None = Field(default=None, min_length=1, max_length=128)
+
+    @field_validator("notes", "override_reason", mode="before")
+    @classmethod
+    def clean_notes(cls, val: Any) -> str | None:
+        return _strip_optional_text(val)
+
+
+class AdminEvidenceOverrideRequest(BaseModel):
+    """Admin override for a contradicted/unclear evidence check (requires non-empty notes)."""
+
+    admin_verdict: EvidenceLabel
+    admin_notes: str = Field(..., min_length=3, max_length=2000)
+
+    @field_validator("admin_notes", mode="before")
+    @classmethod
+    def require_non_blank_notes(cls, val: Any) -> str:
+        cleaned = _strip_optional_text(val)
+        if not cleaned or len(cleaned) < 3:
+            raise ValueError("admin_notes must contain at least 3 non-whitespace characters.")
+        return cleaned
+
+
+class AdminArchiveRequest(BaseModel):
+    notes: str | None = Field(default=None, max_length=2000)
 
     @field_validator("notes", mode="before")
     @classmethod
     def clean_notes(cls, val: Any) -> str | None:
         return _strip_optional_text(val)
+
+
+class AdminRollbackRequest(BaseModel):
+    notes: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("notes", mode="before")
+    @classmethod
+    def clean_notes(cls, val: Any) -> str | None:
+        return _strip_optional_text(val)
+
+
+class AdminVersionDiffFieldChange(BaseModel):
+    field: str
+    before: Any = None
+    after: Any = None
+
+
+class AdminVersionDiffRead(BaseModel):
+    candidate_version_id: str
+    scholarship_id: str
+    baseline_version_id: str | None = None
+    baseline_cycle: str | None = None
+    baseline_version_number: int | None = None
+    field_changes: list[AdminVersionDiffFieldChange] = Field(default_factory=list)
+    requirements_added: list[dict[str, Any]] = Field(default_factory=list)
+    requirements_removed: list[dict[str, Any]] = Field(default_factory=list)
+    requirements_changed: list[dict[str, Any]] = Field(default_factory=list)
+    documents_added: list[dict[str, Any]] = Field(default_factory=list)
+    documents_removed: list[dict[str, Any]] = Field(default_factory=list)
+    documents_changed: list[dict[str, Any]] = Field(default_factory=list)
+    conflict_warnings: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class AdminVersionHistoryItem(BaseModel):
+    version_id: str
+    scholarship_id: str
+    application_cycle: str
+    version_number: int
+    title: str
+    status: VersionStatus
+    ai_verification_status: str = "verified"
+    deadline: datetime | None = None
+    approved_by: str | None = None
+    approved_at: datetime | None = None
+    parent_version_id: str | None = None
+    created_at: datetime
 
 
 class AdminReviewDecisionResponse(BaseModel):

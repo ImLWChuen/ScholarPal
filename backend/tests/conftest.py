@@ -5,6 +5,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.api.deps import get_db
+from app.core.circuit_breaker import jev_circuit_breaker, llm_circuit_breaker
 from app.core.db import Base
 from app.core.rate_limiter import clear_all_rate_limiters
 from app.main import app
@@ -12,10 +13,14 @@ from app.main import app
 
 @pytest.fixture(autouse=True)
 def reset_rate_limiter():
-    """Ensure in-memory auth rate limiters are cleared between tests."""
+    """Ensure in-memory auth rate limiters and AI circuit breakers are cleared between tests."""
     clear_all_rate_limiters()
+    jev_circuit_breaker.reset()
+    llm_circuit_breaker.reset()
     yield
     clear_all_rate_limiters()
+    jev_circuit_breaker.reset()
+    llm_circuit_breaker.reset()
 
 
 @pytest.fixture

@@ -129,6 +129,12 @@ class Settings(BaseSettings):
     LLM_MAX_RETRIES: int = Field(default=2, ge=0, le=5)
     LLM_OLLAMA_FALLBACK_ENABLED: bool = False
     JEV_API_KEY: str | None = None
+    TYPESAFE_API_KEY: str | None = None
+    TYPESAFE_SYSTEM_ONE_URL: str = "https://api.typesafe.ai/v1/systemone"
+    TYPESAFE_SYSTEM_ONE_MODEL: str = "system-one"
+    TYPESAFE_TIMEOUT_SECONDS: float = Field(default=30.0, gt=0)
+    AI_CIRCUIT_BREAKER_THRESHOLD: int = Field(default=3, ge=1)
+    AI_CIRCUIT_BREAKER_COOLDOWN_SECONDS: float = Field(default=60.0, gt=0)
     EVIDENCE_VERIFIER_PROVIDER: Literal[
         "gemini_decision", "gemini_flash", "ollama", "local_nli", "jev", "deterministic_only"
     ] = "gemini_decision"
@@ -136,6 +142,19 @@ class Settings(BaseSettings):
     EVIDENCE_VERIFIER_TIMEOUT_SECONDS: float = Field(default=30.0, gt=0)
     AUTO_EXTRACT_ON_INGEST: bool = True
     AUTO_VERIFY_ON_EXTRACT: bool = True
+
+    @property
+    def resolved_typesafe_api_key(self) -> str | None:
+        placeholders = {
+            "your-typesafe-ai-jev-key-here",
+            "your-typesafe-api-key-here",
+            "changeme",
+        }
+        for candidate in (self.TYPESAFE_API_KEY, self.JEV_API_KEY):
+            key = (candidate or "").strip()
+            if key and key.lower() not in placeholders:
+                return key
+        return None
 
     @property
     def resolved_gemini_api_key(self) -> str | None:

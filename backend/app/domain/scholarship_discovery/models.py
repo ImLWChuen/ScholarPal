@@ -274,6 +274,9 @@ class ScholarshipVersion(Base):
     status: Mapped[str] = mapped_column(
         String, default=VersionStatus.DRAFT.value, nullable=False, index=True
     )
+    ai_verification_status: Mapped[str] = mapped_column(
+        String(32), default="verified", server_default="verified", nullable=False, index=True
+    )
 
     @validates("canonical_url")
     def _normalize_canonical_url(self, _key: str, value: str | None) -> str | None:

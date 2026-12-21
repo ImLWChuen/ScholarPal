@@ -302,7 +302,12 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
             await db.commit()
 
         client = llm_client or self.llm_client
-        if llm_client is not None or client.is_configured:
+        use_llm = (
+            bool(client.is_configured)
+            if hasattr(client, "is_configured")
+            else (llm_client is not None)
+        )
+        if use_llm:
             extracted = await client.extract_structured(
                 snapshot_text,
                 StructuredScholarshipExtraction,

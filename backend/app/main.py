@@ -10,6 +10,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from app.api.v1.endpoints.auth import dev_auth_router
 from app.api.v1.endpoints.chat import provider_router as chat_provider_router
 from app.api.v1.router import api_router
+from app.clients.jev.client import close_shared_jev_client
 from app.core.config import settings
 from app.domain.schemas import ALL_DOMAIN_ENUMS, ALL_DOMAIN_SCHEMAS
 
@@ -62,6 +63,7 @@ async def _lifespan(_application: FastAPI):
         yield
     finally:
         await chat_provider_router.stop_warmup()
+        await close_shared_jev_client()
 
 
 def create_application() -> FastAPI:

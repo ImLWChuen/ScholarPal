@@ -414,7 +414,7 @@ async def test_phase7_completion_check_approve_defer_publish_and_audit_trail(
     admin1_headers = {"Authorization": f"Bearer {ctx['admin1_token']}"}
     admin2_headers = {"Authorization": f"Bearer {ctx['admin2_token']}"}
 
-    # Crawl v1 and set its extracted deadline to 2026-03-31
+    # Crawl v1 and set its extracted deadline to 2027-03-31
     await async_client.post(
         "/api/v1/ingestion/retrievals",
         headers=ctx["service_headers"],
@@ -424,17 +424,17 @@ async def test_phase7_completion_check_approve_defer_publish_and_audit_trail(
             "status": "success",
             "http_status_code": 200,
             "cleaned_snapshot": (
-                "# Khazanah Global\n\n2026 intake closing date: 31 March 2026. "
+                "# Khazanah Global\n\n2027 intake closing date: 31 March 2027. "
                 "Full tuition coverage."
             ),
             "title": "Khazanah Global Scholarship Programme",
             "programme_key": "khazanah-global-scholarship-programme",
-            "application_cycle": "2026",
+            "application_cycle": "2027",
             "retrieved_at": "2026-12-01T02:00:00+00:00",
         },
     )
-    v1_deadline = datetime(2026, 3, 31, 23, 59, tzinfo=UTC)
-    v2_deadline = datetime(2026, 4, 30, 23, 59, tzinfo=UTC)
+    v1_deadline = datetime(2027, 3, 31, 23, 59, tzinfo=UTC)
+    v2_deadline = datetime(2027, 4, 30, 23, 59, tzinfo=UTC)
 
     async with async_db() as db:
         v1 = (await db.execute(select(ScholarshipVersion))).scalars().one()
@@ -476,12 +476,12 @@ async def test_phase7_completion_check_approve_defer_publish_and_audit_trail(
             "status": "success",
             "http_status_code": 200,
             "cleaned_snapshot": (
-                "# Khazanah Global\n\n2026 intake closing date: 30 April 2026. "
+                "# Khazanah Global\n\n2027 intake closing date: 30 April 2027. "
                 "Full tuition coverage."
             ),
             "title": "Khazanah Global Scholarship Programme",
             "programme_key": "khazanah-global-scholarship-programme",
-            "application_cycle": "2026",
+            "application_cycle": "2027",
             "retrieved_at": "2026-12-02T02:00:00+00:00",
         },
     )
@@ -589,12 +589,12 @@ async def test_reject_stale_decision_concurrency_and_atomic_rollback(
             "status": "success",
             "http_status_code": 200,
             "cleaned_snapshot": (
-                "# Khazanah Global\n\n2026 intake closing date: 31 March 2026. "
+                "# Khazanah Global\n\n2027 intake closing date: 31 March 2027. "
                 "Full tuition coverage."
             ),
             "title": "Khazanah Global Scholarship Programme",
             "programme_key": "khazanah-global-scholarship-programme",
-            "application_cycle": "2026",
+            "application_cycle": "2027",
         },
     )
     async with async_db() as db:
@@ -627,10 +627,10 @@ async def test_reject_stale_decision_concurrency_and_atomic_rollback(
             "url": ctx["detail_url"],
             "status": "success",
             "http_status_code": 200,
-            "cleaned_snapshot": "# Khazanah Global\n\n2026 intake closing date: 15 May 2026.",
+            "cleaned_snapshot": "# Khazanah Global\n\n2027 intake closing date: 15 May 2027.",
             "title": "Khazanah Global Updated Title",
             "programme_key": "khazanah-global-scholarship-programme",
-            "application_cycle": "2026",
+            "application_cycle": "2027",
         },
     )
     async with async_db() as db:
@@ -677,11 +677,11 @@ async def test_reject_stale_decision_concurrency_and_atomic_rollback(
             "status": "success",
             "http_status_code": 200,
             "cleaned_snapshot": (
-                "# Khazanah Global\n\n2026 intake closing date: 20 May 2026. Full tuition coverage."
+                "# Khazanah Global\n\n2027 intake closing date: 20 May 2027. Full tuition coverage."
             ),
             "title": "Khazanah Global Rollback Title",
             "programme_key": "khazanah-global-scholarship-programme",
-            "application_cycle": "2026",
+            "application_cycle": "2027",
         },
     )
     async with async_db() as db:
