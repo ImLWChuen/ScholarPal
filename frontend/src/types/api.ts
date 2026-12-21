@@ -362,6 +362,11 @@ export interface ApplicationRead {
   scholarship_provider?: string | null;
   application_cycle?: string | null;
   scholarship_deadline?: string | null;
+  scholarship_deadline_type?: string | null;
+  scholarship_application_status?: string | null;
+  scholarship_freshness?: string | null;
+  scholarship_freshness_status?: string | null;
+  scholarship_last_checked_at?: string | null;
   official_portal_url?: string | null;
   readiness?: DocumentReadinessRead | null;
 }
@@ -1567,9 +1572,18 @@ export interface ScholarshipRead {
   programme_key?: string | null;
   official_portal_url: string;
   deadline?: string | null;
+  deadline_type?: "fixed" | "rolling" | "unknown" | string;
   status?: ScholarshipStatus;
+  application_status?: "open" | "upcoming" | "closed" | "rolling" | "unknown" | string;
+  record_origin?: "live_crawl" | "manual_admin" | "historical" | "demo" | string;
   freshness?: FreshnessStatus;
+  freshness_status?: "fresh" | "verified" | "stale" | "uncertain" | string;
+  deadline_passed?: boolean;
+  is_past_cycle?: boolean;
+  deadline_missing?: boolean;
   last_verified_at?: string | null;
+  last_successful_check_at?: string | null;
+  last_attempted_check_at?: string | null;
   id: string;
   source_id?: string | null;
   created_at: string;
@@ -1582,6 +1596,7 @@ export interface ScholarshipRead {
   fields_of_study?: string[];
   last_checked_at?: string | null;
   last_reviewed_at?: string | null;
+  last_reviewed_by?: string | null;
 }
 
 export interface ScholarshipUpdate {

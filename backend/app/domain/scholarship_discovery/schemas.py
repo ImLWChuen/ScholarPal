@@ -195,6 +195,10 @@ class ScholarshipRead(ScholarshipBase):
     last_checked_at: datetime | None = None
     last_reviewed_at: datetime | None = None
     last_reviewed_by: str | None = None
+    freshness_status: FreshnessStatus = FreshnessStatus.VERIFIED
+    deadline_passed: bool = False
+    is_past_cycle: bool = False
+    deadline_missing: bool = False
 
 
 # ---------------------------------------------------------------------------

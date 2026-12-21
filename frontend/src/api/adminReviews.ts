@@ -141,6 +141,11 @@ export interface AdminReviewQueueItemDto {
   application_cycle: string | null;
   official_portal_url: string;
   deadline: string | null;
+  deadline_type?: string;
+  effective_application_status?: string;
+  deadline_passed?: boolean;
+  is_past_cycle?: boolean;
+  deadline_missing?: boolean;
   review_status: VersionStatus | string;
   freshness: FreshnessStatus | string;
   retrieved_at: string | null;

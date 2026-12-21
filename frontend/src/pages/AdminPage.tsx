@@ -77,14 +77,15 @@ function isVisibleInFilter(filter: QueueFilter, status: string): boolean {
   return filter === status;
 }
 
+import {
+  formatMytDateTime,
+  formatMytTodayLabel,
+  mytDateInputToIso,
+  toMytDateInputValue,
+} from "../utils/mytDate";
+
 function formatDateTime(iso: string | null | undefined): string {
-  if (!iso) return "-";
-  const parsed = new Date(iso);
-  if (Number.isNaN(parsed.getTime())) return iso;
-  return parsed.toLocaleString("en-MY", {
-    dateStyle: "medium",
-    timeStyle: "short",
-  });
+  return formatMytDateTime(iso, "-");
 }
 
 function formatRuleValue(value: unknown): string {
@@ -244,8 +245,9 @@ function DraftEditor({detail,busy,cancel,save}: {
           description:read(key+"-description") || null,format_instructions:read(key+"-format") || null
         }))
       };
+      const initialMytDate = toMytDateInputValue(detail.deadline);
       if (!deadline) payload.clear_deadline = true;
-      else if (deadline !== detail.deadline?.slice(0,10)) payload.deadline = deadline+"T23:59:59Z";
+      else if (deadline !== initialMytDate) payload.deadline = mytDateInputToIso(deadline);
       setError("");
       const button = (event.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null;
       save(payload, button?.value === "verify");
@@ -256,7 +258,7 @@ function DraftEditor({detail,busy,cancel,save}: {
     <div className="review-editor-grid">
       <label>Title<input required maxLength={255} name="title" defaultValue={detail.title}/></label>
       <label>Application cycle<input required maxLength={64} name="cycle" defaultValue={detail.application_cycle ?? ""}/></label>
-      <label>Deadline (UTC)<input type="date" name="deadline" defaultValue={detail.deadline?.slice(0,10)}/></label>
+      <label>Deadline (MYT)<input type="date" name="deadline" defaultValue={toMytDateInputValue(detail.deadline)}/></label>
       <label>Description<textarea name="description" maxLength={10000} defaultValue={detail.description ?? ""}/></label>
     </div>
     <h4>Requirements</h4>
@@ -926,16 +928,7 @@ export const AdminPage: React.FC = () => {
     }
   };
 
-  const todayLabel = useMemo(
-    () =>
-      new Date().toLocaleDateString("en-MY", {
-        weekday: "short",
-        day: "numeric",
-        month: "short",
-        year: "numeric",
-      }),
-    []
-  );
+  const todayLabel = useMemo(() => formatMytTodayLabel(), []);
 
   // Donut geometry
   const donutRadius = 56;
@@ -1662,10 +1655,19 @@ export const AdminPage: React.FC = () => {
                             : "Cycle: Unspecified (Clarification)"}
                         </span>
                         <VersionStatusBadge status={rev.review_status} />
+                        {rev.deadline_passed && (
+                          <Badge variant="danger">DEADLINE PASSED</Badge>
+                        )}
+                        {!rev.deadline_passed && rev.is_past_cycle && (
+                          <Badge variant="danger">PAST CYCLE</Badge>
+                        )}
+                        {rev.deadline_missing && (
+                          <Badge variant="warning">Deadline Missing</Badge>
+                        )}
                         {rev.freshness === FreshnessStatus.UNCERTAIN ? (
-                          <Badge variant="warning">Uncertain Freshness</Badge>
+                          <Badge variant="warning">Freshness uncertain</Badge>
                         ) : (
-                          <Badge variant="success">Fresh</Badge>
+                          <Badge variant="success">Verified</Badge>
                         )}
                       </div>
                       <h3 className="review-title">{rev.title}</h3>

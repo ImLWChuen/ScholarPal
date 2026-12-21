@@ -346,7 +346,9 @@ def _extract_explicit_deadline(body: str) -> datetime | None:
         month = _MONTH_MAP[match.group("month").lower()]
         year = int(match.group("year"))
     try:
-        return datetime(year, month, day, 23, 59, 59, tzinfo=UTC)
+        from app.services.deadline_status import MYT_ZONE
+
+        return datetime(year, month, day, 23, 59, 59, tzinfo=MYT_ZONE).astimezone(UTC)
     except ValueError:
         return None
 

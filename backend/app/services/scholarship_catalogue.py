@@ -20,7 +20,14 @@ from app.domain.scholarship_discovery.models import (
     published_scholarship_filter,
 )
 from app.domain.scholarship_discovery.schemas import ScholarshipRead
-from app.domain.shared_enums import RetrievalStatus, StudyLevel, VersionStatus
+from app.domain.shared_enums import (
+    ApplicationStatus,
+    RecordOrigin,
+    RetrievalStatus,
+    StudyLevel,
+    VersionStatus,
+)
+from app.services.deadline_status import compute_effective_deadline_status
 
 _DISCOVERY_REQUIREMENT_TYPES = ("study_level", "field_of_study", "stem_field")
 _MAX_SNAPSHOT_SCAN_CHARS = 50_000
@@ -716,7 +723,10 @@ async def _load_url_fallback_retrievals(
 
 
 async def _hydrate_published_scholarships(
-    db: AsyncSession, scholarships: list[Scholarship]
+    db: AsyncSession,
+    scholarships: list[Scholarship],
+    *,
+    now: datetime | None = None,
 ) -> list[ScholarshipRead]:
     """Attach latest approved version specification, timestamps, and discovery facets."""
     if not scholarships:
@@ -845,9 +855,19 @@ async def _hydrate_published_scholarships(
             (retrieval_at_by_id.get(ver.retrieval_id) if ver and ver.retrieval_id else None)
             or (fallback_ret[0] if fallback_ret else None)
             or (source_at_by_id.get(sch.source_id) if sch.source_id else None)
+            or sch.last_successful_check_at
             or sch.last_verified_at
         )
-        last_reviewed = (ver.approved_at if ver else None) or sch.last_verified_at
+        last_reviewed = (
+            (ver.approved_at if ver else None) or sch.last_reviewed_at or sch.last_verified_at
+        )
+        last_reviewed_by = (ver.approved_by if ver else None) or sch.last_reviewed_by
+        eff = compute_effective_deadline_status(sch, ver, now=now)
+        origin = (
+            RecordOrigin(sch.record_origin)
+            if sch.record_origin in {r.value for r in RecordOrigin}
+            else RecordOrigin.LIVE_CRAWL
+        )
         hydrated.append(
             ScholarshipRead(
                 id=sch.id,
@@ -856,10 +876,19 @@ async def _hydrate_published_scholarships(
                 provider=sch.provider,
                 programme_key=sch.programme_key,
                 official_portal_url=sch.official_portal_url,
-                deadline=resolve_effective_deadline(sch, ver),
+                deadline=eff.deadline,
+                deadline_type=eff.deadline_type,
                 status=sch.status,
+                application_status=eff.application_status,
+                record_origin=origin,
                 freshness=sch.freshness,
+                freshness_status=eff.freshness_status,
+                deadline_passed=eff.deadline_passed,
+                is_past_cycle=eff.is_past_cycle,
+                deadline_missing=eff.deadline_missing,
                 last_verified_at=sch.last_verified_at,
+                last_successful_check_at=sch.last_successful_check_at or last_checked,
+                last_attempted_check_at=sch.last_attempted_check_at or last_checked,
                 created_at=sch.created_at,
                 updated_at=sch.updated_at,
                 approved_version_id=ver.id if ver else None,
@@ -870,6 +899,7 @@ async def _hydrate_published_scholarships(
                 fields_of_study=fields_by_ver.get(ver.id, []) if ver else [],
                 last_checked_at=last_checked,
                 last_reviewed_at=last_reviewed,
+                last_reviewed_by=last_reviewed_by,
             )
         )
     return hydrated
@@ -880,17 +910,25 @@ async def list_published_catalogue(
     *,
     limit: int = 100,
     study_level: str | None = None,
+    include_closed: bool = False,
+    now: datetime | None = None,
 ) -> list[ScholarshipRead]:
-    """List published, non-demo scholarships with their latest approved specification."""
+    """List published, non-demo scholarships with their latest approved specification.
+
+    When `include_closed` is False (default), expired deadlines, closed listings,
+    historical records, and unverified past cycles are hidden from active student
+    discovery while unknown, rolling, and retrieval-failed (`uncertain`) listings
+    remain visible.
+    """
     normalized_level = normalize_and_validate_study_level(study_level) if study_level else None
     base_stmt = (
         select(Scholarship)
         .where(*published_scholarship_filter(include_demo=False))
         .order_by(Scholarship.title, Scholarship.id)
     )
-    if normalized_level is None:
+    if normalized_level is None and include_closed:
         result = await db.scalars(base_stmt.limit(limit))
-        return await _hydrate_published_scholarships(db, list(result.all()))
+        return await _hydrate_published_scholarships(db, list(result.all()), now=now)
 
     # Scan ordered batches until `limit` matches, catalogue ends, or scan budget is reached.
     matched: list[ScholarshipRead] = []
@@ -904,12 +942,21 @@ async def list_published_catalogue(
         if not batch:
             break
         scanned += len(batch)
-        hydrated_batch = await _hydrate_published_scholarships(db, batch)
+        hydrated_batch = await _hydrate_published_scholarships(db, batch, now=now)
         for item in hydrated_batch:
-            if normalized_level in item.study_levels:
-                matched.append(item)
-                if len(matched) >= limit:
-                    break
+            if not include_closed:
+                if (
+                    item.application_status == ApplicationStatus.CLOSED
+                    or item.deadline_passed
+                    or item.is_past_cycle
+                    or item.record_origin in {RecordOrigin.HISTORICAL, RecordOrigin.DEMO}
+                ):
+                    continue
+            if normalized_level is not None and normalized_level not in item.study_levels:
+                continue
+            matched.append(item)
+            if len(matched) >= limit:
+                break
         if len(batch) < fetch_size:
             break
         offset += len(batch)
@@ -917,9 +964,9 @@ async def list_published_catalogue(
 
 
 async def get_published_catalogue_item(
-    db: AsyncSession, scholarship_id: str
+    db: AsyncSession, scholarship_id: str, *, now: datetime | None = None
 ) -> ScholarshipRead | None:
-    """Retrieve a single published, non-demo scholarship with its latest approved specification."""
+    """Retrieve a single published, non-demo scholarship (open or closed/historical)."""
     scholarship = await db.scalar(
         select(Scholarship).where(
             Scholarship.id == scholarship_id,
@@ -928,5 +975,5 @@ async def get_published_catalogue_item(
     )
     if scholarship is None:
         return None
-    hydrated = await _hydrate_published_scholarships(db, [scholarship])
+    hydrated = await _hydrate_published_scholarships(db, [scholarship], now=now)
     return hydrated[0]

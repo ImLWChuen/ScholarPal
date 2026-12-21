@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { extractComparisonConflict } from "../api/comparisons";
 import { parseProfileApiError } from "../api/profiles";
+import { ApplicationStatusBadge, FreshnessBadge } from "../components/StatusBadges";
 import { Button } from "../components/ui";
 import { useAuth } from "../features/auth/AuthContext";
 import {
@@ -39,10 +40,12 @@ import { FreshnessStatus, OverallEligibility, RequirementOutcome, StudyLevel } f
 import type { EligibilityEvaluationResult } from "../types/api";
 import {
   CANONICAL_STUDY_LEVELS,
+  formatDeadlineDisplay,
   formatFieldsOfStudy,
   formatScholarshipDate,
   getNormalizedStudyLevels,
   parseScholarshipCoverage,
+  resolveEffectiveApplicationStatus,
   sanitizeExternalPortalUrl,
 } from "../utils/scholarshipCoverage";
 
@@ -124,6 +127,8 @@ export const ScholarshipsPage: React.FC = () => {
   const isAdmin = user?.role === "administrator";
   const isStudent = isAuthenticated && !isAdmin;
 
+  const [showClosed, setShowClosed] = useState<boolean>(false);
+
   const { data: savedProfile } = useMyProfile(isStudent);
   const {
     data: scholarships = [],
@@ -131,9 +136,10 @@ export const ScholarshipsPage: React.FC = () => {
     isError,
     error,
     refetch,
-  } = usePublishedScholarships();
+  } = usePublishedScholarships(true, showClosed);
   const { data: publishedEligibility } = usePublishedEligibility(
-    isStudent && Boolean(savedProfile)
+    isStudent && Boolean(savedProfile),
+    showClosed
   );
   const { data: comparisonBoard } = useComparisonBoard(undefined, isStudent);
   const addComparisonMutation = useAddComparisonBoardItem();
@@ -167,13 +173,15 @@ export const ScholarshipsPage: React.FC = () => {
     (studyLevelFilter !== "ALL" ? 1 : 0) +
     (freshnessFilter !== "ALL" ? 1 : 0) +
     (eligibilityFilter !== "ALL" ? 1 : 0) +
-    (sortMode !== "default" ? 1 : 0);
+    (sortMode !== "default" ? 1 : 0) +
+    (showClosed ? 1 : 0);
 
   const handleResetFilters = () => {
     handleStudyLevelChange("ALL");
     setFreshnessFilter("ALL");
     setEligibilityFilter("ALL");
     setSortMode("default");
+    setShowClosed(false);
     filterToggleBtnRef.current?.focus();
   };
 
@@ -412,6 +420,28 @@ export const ScholarshipsPage: React.FC = () => {
                 ))}
               </select>
             </div>
+
+            <label
+              className="sp-closed-toggle"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "0.4rem",
+                fontSize: "0.82rem",
+                fontWeight: 600,
+                color: "#2F2B24",
+                cursor: "pointer",
+                whiteSpace: "nowrap",
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={showClosed}
+                onChange={(e) => setShowClosed(e.target.checked)}
+                aria-label="Show closed / past cycles"
+              />
+              <span>Show closed / past cycles</span>
+            </label>
 
             <button
               ref={filterToggleBtnRef}
@@ -718,14 +748,25 @@ export const ScholarshipsPage: React.FC = () => {
             const ringDashOffset =
               ringCircumference - (ringProgress / 100) * ringCircumference;
 
+            const effectiveStatus = resolveEffectiveApplicationStatus(sch);
+            const isClosedListing = effectiveStatus === "closed";
+            const freshnessValue = sch.freshness_status ?? sch.freshness ?? FreshnessStatus.FRESH;
+            const deadlineDisplay = formatDeadlineDisplay(sch);
+            const lastCheckedAt =
+              sch.last_successful_check_at ?? sch.last_checked_at ?? sch.last_verified_at;
+            const lastReviewedAt = sch.last_reviewed_at ?? sch.last_verified_at;
+
             return (
-              <div key={sch.id} className="scholarship-card sp-sch-card">
+              <div
+                key={sch.id}
+                className={`scholarship-card sp-sch-card ${isClosedListing ? "is-closed" : ""}`}
+              >
                 <div className={`sp-sch-banner is-${bannerTheme.variant}`}>
                   <div className="sp-sch-banner-left">
                     <span className="sp-sch-banner-tag">{bannerTheme.label}</span>
-                    {sch.application_cycle && (
-                      <span className="sp-sch-banner-cycle">Cycle {sch.application_cycle}</span>
-                    )}
+                    <span className="sp-sch-banner-cycle">
+                      {sch.application_cycle ? `Cycle ${sch.application_cycle}` : "Cycle unknown"}
+                    </span>
                   </div>
                   <span className="sp-sch-banner-watermark" aria-hidden="true">
                     {bannerTheme.monogram}
@@ -748,6 +789,20 @@ export const ScholarshipsPage: React.FC = () => {
                         ·
                       </span>
                       <span>{formatRelativePosted(postedTimestamp)}</span>
+                    </div>
+
+                    <div
+                      className="sp-sch-status-strip"
+                      style={{
+                        display: "flex",
+                        flexWrap: "wrap",
+                        justifyContent: "center",
+                        gap: "0.35rem",
+                        marginTop: "0.5rem",
+                      }}
+                    >
+                      <ApplicationStatusBadge status={effectiveStatus} />
+                      <FreshnessBadge status={freshnessValue} />
                     </div>
                   </div>
 
@@ -794,8 +849,16 @@ export const ScholarshipsPage: React.FC = () => {
                       <Calendar size={18} className="sp-sch-meta-icon" aria-hidden="true" />
                       <div className="sp-sch-meta-copy">
                         <span className="sp-sch-meta-label">Deadline</span>
+                        <span className="sp-sch-meta-val">{deadlineDisplay}</span>
+                      </div>
+                    </div>
+
+                    <div className="sp-sch-meta-item">
+                      <Clock size={18} className="sp-sch-meta-icon" aria-hidden="true" />
+                      <div className="sp-sch-meta-copy">
+                        <span className="sp-sch-meta-label">Last Checked</span>
                         <span className="sp-sch-meta-val">
-                          {formatScholarshipDate(sch.deadline, "Check official portal")}
+                          {formatScholarshipDate(lastCheckedAt)}
                         </span>
                       </div>
                     </div>
@@ -803,9 +866,9 @@ export const ScholarshipsPage: React.FC = () => {
                     <div className="sp-sch-meta-item">
                       <Clock size={18} className="sp-sch-meta-icon" aria-hidden="true" />
                       <div className="sp-sch-meta-copy">
-                        <span className="sp-sch-meta-label">Last Verified</span>
+                        <span className="sp-sch-meta-label">Last Human Review</span>
                         <span className="sp-sch-meta-val">
-                          {formatScholarshipDate(sch.last_verified_at)}
+                          {formatScholarshipDate(lastReviewedAt)}
                         </span>
                       </div>
                     </div>
@@ -904,8 +967,17 @@ export const ScholarshipsPage: React.FC = () => {
                         target="_blank"
                         rel="noopener noreferrer"
                         className="sp-sch-icon-btn"
-                        title="Visit External Official Application Portal"
-                        aria-label={`Open official portal for ${sch.title}`}
+                        style={isClosedListing ? { opacity: 0.55 } : undefined}
+                        title={
+                          isClosedListing
+                            ? "Application closed: view official portal for archived terms"
+                            : "Visit External Official Application Portal"
+                        }
+                        aria-label={
+                          isClosedListing
+                            ? `Official portal for closed listing ${sch.title}`
+                            : `Open official portal for ${sch.title}`
+                        }
                       >
                         <ExternalLink size={18} aria-hidden="true" />
                       </a>

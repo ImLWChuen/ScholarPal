@@ -850,10 +850,17 @@ class RetrievalRepository(BaseRepository[Retrieval]):
             ):
                 continue
 
+            from app.services.deadline_status import compute_effective_deadline_status
+
+            eff = compute_effective_deadline_status(
+                scholarship, reference_version, now=verified_utc
+            )
             scholarship.freshness = FreshnessStatus.FRESH.value
             scholarship.last_verified_at = verified_utc
             scholarship.last_successful_check_at = verified_utc
             scholarship.last_attempted_check_at = verified_utc
+            scholarship.deadline_type = eff.deadline_type.value
+            scholarship.application_status = eff.application_status.value
             refreshed_ids.append(scholarship.id)
 
         if refreshed_ids:

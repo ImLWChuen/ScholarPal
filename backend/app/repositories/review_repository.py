@@ -47,6 +47,7 @@ from app.domain.shared_enums import EvidenceLabel, FreshnessStatus, RetrievalSta
 from app.repositories.audit_repository import audit_log_repository
 from app.repositories.base import BaseRepository, supports_row_locks, with_row_lock
 from app.repositories.retrieval_repository import _to_utc, retrieval_repository
+from app.services.deadline_status import compute_effective_deadline_status
 
 _DEFAULT_REVIEWABLE_STATUSES = (
     VersionStatus.DRAFT.value,
@@ -207,6 +208,7 @@ def _build_queue_item(
         except ValueError:
             latest_verdict = None
 
+    eff = compute_effective_deadline_status(scholarship, version)
     return AdminReviewQueueItem(
         id=version.id,
         version_id=version.id,
@@ -219,6 +221,11 @@ def _build_queue_item(
         application_cycle=version.application_cycle,
         official_portal_url=scholarship.official_portal_url,
         deadline=version.deadline,
+        deadline_type=eff.deadline_type.value,
+        effective_application_status=eff.application_status.value,
+        deadline_passed=eff.deadline_passed,
+        is_past_cycle=eff.is_past_cycle,
+        deadline_missing=eff.deadline_missing,
         review_status=VersionStatus(version.status),
         freshness=scholarship.freshness,
         retrieved_at=retrieval.retrieved_at if retrieval else None,
@@ -242,6 +249,8 @@ def _build_clarification_queue_item(
         if retrieval is not None
         else (rev.reviewed_at or scholarship.created_at)
     )
+    clar_deadline = _parse_optional_iso_dt(data.get("deadline")) or scholarship.deadline
+    eff = compute_effective_deadline_status(scholarship, None)
     return AdminReviewQueueItem(
         id=rev.id,
         version_id=None,
@@ -253,7 +262,12 @@ def _build_clarification_queue_item(
         provider=str(data.get("provider") or scholarship.provider),
         application_cycle=None,
         official_portal_url=rev.source_url or scholarship.official_portal_url,
-        deadline=_parse_optional_iso_dt(data.get("deadline")) or scholarship.deadline,
+        deadline=clar_deadline,
+        deadline_type=eff.deadline_type.value,
+        effective_application_status=eff.application_status.value,
+        deadline_passed=eff.deadline_passed,
+        is_past_cycle=eff.is_past_cycle,
+        deadline_missing=clar_deadline is None and eff.deadline_missing,
         review_status=rev.review_status,
         freshness=scholarship.freshness,
         retrieved_at=retrieval.retrieved_at if retrieval else None,
@@ -967,9 +981,13 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
                     db, scholarship.id
                 )
                 if latest_approved is None or latest_approved.id == version.id:
+                    eff_approved = compute_effective_deadline_status(
+                        scholarship, version, now=decided_at
+                    )
                     scholarship.title = version.title
                     scholarship.deadline = version.deadline
-                    scholarship.deadline_type = version.deadline_type
+                    scholarship.deadline_type = eff_approved.deadline_type.value
+                    scholarship.application_status = eff_approved.application_status.value
                 scholarship.last_reviewed_at = decided_at
                 scholarship.last_reviewed_by = admin_id
                 retrieval = (

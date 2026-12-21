@@ -21,7 +21,7 @@ import {
 } from "lucide-react";
 import { parseProfileApiError } from "../api/profiles";
 import { ReadinessBar } from "../components/ReadinessBar";
-import { StageBadge } from "../components/StatusBadges";
+import { ApplicationStatusBadge, FreshnessBadge, StageBadge } from "../components/StatusBadges";
 import { Badge, Button, Card, Input, ModalPortal } from "../components/ui";
 import {
   useApplications,
@@ -1044,9 +1044,32 @@ export const ApplicationsPage: React.FC = () => {
                               <span className="card-cycle-badge" style={{ marginBottom: 0 }}>
                                 {app.application_cycle
                                   ? `Cycle: ${app.application_cycle}`
-                                  : "Cycle unavailable"}
+                                  : "Cycle unknown"}
                               </span>
                             </div>
+
+                            {(app.scholarship_application_status === "closed" ||
+                              app.scholarship_application_status === "rolling" ||
+                              app.scholarship_application_status === "unknown" ||
+                              app.scholarship_freshness_status === "uncertain" ||
+                              app.scholarship_freshness === "uncertain") && (
+                              <div
+                                style={{
+                                  display: "flex",
+                                  flexWrap: "wrap",
+                                  gap: "0.3rem",
+                                  marginBottom: "0.45rem",
+                                }}
+                              >
+                                {app.scholarship_application_status && (
+                                  <ApplicationStatusBadge status={app.scholarship_application_status} />
+                                )}
+                                {(app.scholarship_freshness_status === "uncertain" ||
+                                  app.scholarship_freshness === "uncertain") && (
+                                  <FreshnessBadge status="uncertain" />
+                                )}
+                              </div>
+                            )}
 
                             <div
                               style={{
@@ -1063,7 +1086,13 @@ export const ApplicationsPage: React.FC = () => {
                                   size={12}
                                   style={{ verticalAlign: "-1px", marginRight: 4 }}
                                 />
-                                Deadline: <strong>{deadlineLabel || "Not recorded"}</strong>
+                                Deadline:{" "}
+                                <strong>
+                                  {deadlineLabel ||
+                                    (app.scholarship_deadline_type === "rolling"
+                                      ? "Rolling"
+                                      : "Unknown deadline")}
+                                </strong>
                               </span>
                               {updatedLabel && <span>Updated: {updatedLabel}</span>}
                             </div>

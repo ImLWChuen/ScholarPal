@@ -3,15 +3,16 @@ import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useNavigate } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ScholarshipRead } from "../types/api";
 import { ScholarshipsPage } from "./ScholarshipsPage";
 
-const sampleScholarships = [
+const sampleScholarships: ScholarshipRead[] = [
   {
     id: "sch-khazanah-global-2026",
     title: "Yayasan Khazanah Global Scholarship Programme 2026",
     provider: "Yayasan Khazanah",
     official_portal_url: "https://www.yayasankhazanah.com.my/scholarships/global",
-    freshness: "fresh",
+    freshness: "fresh" as ScholarshipRead["freshness"],
     application_cycle: "2026",
     study_levels: ["Undergraduate"],
     fields_of_study: ["Engineering"],
@@ -28,7 +29,7 @@ const sampleScholarships = [
     title: "JPA Program Penajaan Nasional (PPN) 2026",
     provider: "Jabatan Perkhidmatan Awam (JPA)",
     official_portal_url: "https://penajaan.jpa.gov.my",
-    freshness: "fresh",
+    freshness: "fresh" as ScholarshipRead["freshness"],
     application_cycle: "2026",
     study_levels: ["Pre-University", "Undergraduate"],
     fields_of_study: [],
@@ -44,7 +45,7 @@ const sampleScholarships = [
     title: "JPA Program Ijazah Lanjutan (PIL) 2026",
     provider: "Jabatan Perkhidmatan Awam (JPA)",
     official_portal_url: "https://penajaan.jpa.gov.my/pil.html",
-    freshness: "fresh",
+    freshness: "fresh" as ScholarshipRead["freshness"],
     application_cycle: "2026",
     study_levels: ["Postgraduate"],
     fields_of_study: [],
@@ -58,15 +59,18 @@ vi.mock("../features/auth/AuthContext", () => ({
   useAuth: () => ({ isAuthenticated: false }),
 }));
 
+const mockUsePublishedScholarships = vi.fn((_enabled = true, _includeClosed = false) => ({
+  data: sampleScholarships,
+  isLoading: false,
+  isError: false,
+  error: null,
+  refetch: vi.fn(),
+}));
+
 vi.mock("../features/profile/hooks", () => ({
   useMyProfile: () => ({ data: undefined }),
-  usePublishedScholarships: () => ({
-    data: sampleScholarships,
-    isLoading: false,
-    isError: false,
-    error: null,
-    refetch: vi.fn(),
-  }),
+  usePublishedScholarships: (enabled = true, includeClosed = false) =>
+    mockUsePublishedScholarships(enabled, includeClosed),
   usePublishedEligibility: () => ({ data: undefined }),
 }));
 
@@ -185,5 +189,84 @@ describe("ScholarshipsPage study level display and filtering", () => {
     await user.click(screen.getByRole("button", { name: "Submit Navbar Search" }));
     expect(searchInput.value).toBe("Global");
     expect(screen.getByText("Showing 1 of 3 scholarships")).toBeTruthy();
+  });
+
+  it("renders MYT deadline, trust metadata, freshness/status badges, and Show closed toggle", async () => {
+    const user = userEvent.setup();
+    mockUsePublishedScholarships.mockImplementation((_enabled = true, includeClosed = false) => ({
+      data: includeClosed
+        ? [
+            {
+              id: "sch-closed-myt",
+              title: "Closed MYT Boundary Award",
+              provider: "Yayasan Khazanah",
+              official_portal_url: "https://yk.my/closed",
+              deadline: "2026-12-21T15:59:59Z",
+              deadline_type: "fixed",
+              application_status: "closed",
+              freshness: "uncertain" as ScholarshipRead["freshness"],
+              freshness_status: "uncertain",
+              application_cycle: null,
+              study_levels: ["Undergraduate"],
+              fields_of_study: [],
+              coverage_details: null,
+              last_successful_check_at: "2026-12-20T04:00:00Z",
+              last_reviewed_at: "2026-12-19T08:00:00Z",
+              created_at: "2026-01-01T00:00:00Z",
+              updated_at: "2026-01-01T00:00:00Z",
+            },
+          ]
+        : [
+            {
+              id: "sch-rolling-open",
+              title: "Rolling Active Award",
+              provider: "Kuok Foundation Berhad",
+              official_portal_url: "https://kuokfoundation.com/award",
+              deadline: null,
+              deadline_type: "rolling",
+              application_status: "rolling",
+              freshness: "fresh" as ScholarshipRead["freshness"],
+              freshness_status: "verified",
+              application_cycle: "2027",
+              study_levels: ["Undergraduate"],
+              fields_of_study: [],
+              coverage_details: null,
+              last_successful_check_at: "2026-12-20T04:00:00Z",
+              last_reviewed_at: "2026-12-19T08:00:00Z",
+              created_at: "2026-01-01T00:00:00Z",
+              updated_at: "2026-01-01T00:00:00Z",
+            },
+          ],
+      isLoading: false,
+      isError: false,
+      error: null,
+      refetch: vi.fn(),
+    }));
+
+    renderDirectory();
+    expect(screen.getByText("Rolling Active Award")).toBeTruthy();
+    expect(screen.getAllByText("Rolling").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("Last Checked")).toBeTruthy();
+    expect(screen.getByText("Last Human Review")).toBeTruthy();
+
+    const toggle = screen.getByLabelText("Show closed / past cycles") as HTMLInputElement;
+    expect(toggle.checked).toBe(false);
+    await user.click(toggle);
+    expect(toggle.checked).toBe(true);
+    expect(mockUsePublishedScholarships).toHaveBeenLastCalledWith(true, true);
+
+    expect(screen.getByText("Closed MYT Boundary Award")).toBeTruthy();
+    expect(screen.getByText("Closed")).toBeTruthy();
+    expect(screen.getByText("Freshness uncertain")).toBeTruthy();
+    expect(screen.getByText("Cycle unknown")).toBeTruthy();
+    expect(screen.getByText("21 Dec 2026 MYT")).toBeTruthy();
+
+    mockUsePublishedScholarships.mockImplementation(() => ({
+      data: sampleScholarships,
+      isLoading: false,
+      isError: false,
+      error: null,
+      refetch: vi.fn(),
+    }));
   });
 });

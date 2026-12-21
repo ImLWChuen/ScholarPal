@@ -84,6 +84,11 @@ class ApplicationRead(ApplicationBase):
     scholarship_provider: str | None = None
     application_cycle: str | None = None
     scholarship_deadline: datetime | None = None
+    scholarship_deadline_type: str | None = None
+    scholarship_application_status: str | None = None
+    scholarship_freshness: str | None = None
+    scholarship_freshness_status: str | None = None
+    scholarship_last_checked_at: datetime | None = None
     official_portal_url: str | None = None
     readiness: DocumentReadinessRead | None = None
 

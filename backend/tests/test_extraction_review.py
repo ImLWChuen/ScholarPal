@@ -113,7 +113,8 @@ def test_extraction_schema_validation_enforces_types_operators_dates_and_nulls()
         ],
     )
     assert valid.application_cycle == "2026/2027"
-    assert valid.deadline == datetime(2026, 4, 30, 23, 59, 59, tzinfo=UTC)
+    # Date-only deadlines interpret end-of-day in MYT (23:59:59+08:00 == 15:59:59Z)
+    assert valid.deadline == datetime(2026, 4, 30, 15, 59, 59, tzinfo=UTC)
     assert valid.requirements[0].value == 3.5
     assert valid.requirements[2].is_subjective is True
     assert valid.coverage.currency is None

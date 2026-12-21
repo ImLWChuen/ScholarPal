@@ -36,10 +36,16 @@ export const profileKeys = {
 
 export const eligibilityKeys = {
   all: ["eligibility"] as const,
-  publishedList: () => [...eligibilityKeys.all, "published-scholarships"] as const,
+  publishedList: (includeClosed = false) =>
+    includeClosed
+      ? ([...eligibilityKeys.all, "published-scholarships", "with-closed"] as const)
+      : ([...eligibilityKeys.all, "published-scholarships"] as const),
   publishedDetail: (scholarshipId: string) =>
     [...eligibilityKeys.all, "published-scholarship", scholarshipId] as const,
-  publishedBatch: () => [...eligibilityKeys.all, "published-batch"] as const,
+  publishedBatch: (includeClosed = false) =>
+    includeClosed
+      ? ([...eligibilityKeys.all, "published-batch", "with-closed"] as const)
+      : ([...eligibilityKeys.all, "published-batch"] as const),
   savedBatch: () => [...eligibilityKeys.all, "saved-batch"] as const,
   scholarship: (scholarshipId: string) =>
     [...eligibilityKeys.all, "scholarship", scholarshipId] as const,
@@ -63,10 +69,10 @@ export function useScholarshipEligibility(scholarshipId: string | undefined, ena
   });
 }
 
-export function usePublishedScholarships(enabled = true) {
+export function usePublishedScholarships(enabled = true, includeClosed = false) {
   return useQuery({
-    queryKey: eligibilityKeys.publishedList(),
-    queryFn: listPublishedScholarships,
+    queryKey: eligibilityKeys.publishedList(includeClosed),
+    queryFn: () => listPublishedScholarships(includeClosed),
     enabled,
     retry: false,
   });
@@ -81,10 +87,10 @@ export function usePublishedScholarship(scholarshipId: string | undefined, enabl
   });
 }
 
-export function usePublishedEligibility(enabled = true) {
+export function usePublishedEligibility(enabled = true, includeClosed = false) {
   return useQuery({
-    queryKey: eligibilityKeys.publishedBatch(),
-    queryFn: getPublishedEligibility,
+    queryKey: eligibilityKeys.publishedBatch(includeClosed),
+    queryFn: () => getPublishedEligibility(includeClosed),
     enabled,
     retry: false,
   });

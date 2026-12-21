@@ -1,5 +1,6 @@
 import { StudyLevel } from "../types";
 import type { ScholarshipRead } from "../types/api";
+import { formatMytDate } from "./mytDate";
 
 export const CANONICAL_STUDY_LEVELS: readonly StudyLevel[] = [
   StudyLevel.SECONDARY,
@@ -287,14 +288,49 @@ export function parseScholarshipCoverage(
 }
 
 export function formatScholarshipDate(iso: string | null | undefined, fallback = "Not recorded"): string {
-  if (!iso) return fallback;
-  const parsed = new Date(iso);
-  if (Number.isNaN(parsed.getTime())) return fallback;
-  return parsed.toLocaleDateString("en-GB", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-  });
+  return formatMytDate(iso, fallback);
+}
+
+export function resolveEffectiveApplicationStatus(
+  sch: Pick<
+    ScholarshipRead,
+    "application_status" | "status" | "deadline" | "deadline_type" | "deadline_passed"
+  >
+): "open" | "upcoming" | "closed" | "rolling" | "unknown" {
+  const explicit = (sch.application_status ?? "").toLowerCase();
+  if (
+    explicit === "open" ||
+    explicit === "upcoming" ||
+    explicit === "closed" ||
+    explicit === "rolling" ||
+    explicit === "unknown"
+  ) {
+    return explicit;
+  }
+  if (sch.deadline_passed || sch.status === "closed") return "closed";
+  if (sch.deadline_type === "rolling") return "rolling";
+  if (sch.deadline) {
+    const parsed = new Date(sch.deadline);
+    if (!Number.isNaN(parsed.getTime()) && parsed.getTime() < Date.now()) return "closed";
+    return sch.status === "upcoming" ? "upcoming" : "open";
+  }
+  return sch.status === "upcoming" ? "upcoming" : "unknown";
+}
+
+export function formatDeadlineDisplay(
+  sch: Pick<
+    ScholarshipRead,
+    "deadline" | "deadline_type" | "application_status" | "status" | "deadline_passed"
+  >
+): string {
+  const effStatus = resolveEffectiveApplicationStatus(sch);
+  if (sch.deadline) {
+    return formatMytDate(sch.deadline, "Unknown deadline", { includeZone: true });
+  }
+  if (effStatus === "rolling" || sch.deadline_type === "rolling") {
+    return "Rolling";
+  }
+  return "Unknown deadline";
 }
 
 export function getNormalizedStudyLevels(scholarship: ScholarshipRead): StudyLevel[] {

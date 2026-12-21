@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 import re
-from datetime import UTC, date, datetime
+from datetime import datetime
 from enum import Enum
 from typing import Any, Literal
 
@@ -545,26 +545,19 @@ class StructuredScholarshipExtraction(BaseModel):
     @field_validator("deadline", mode="before")
     @classmethod
     def parse_optional_deadline(cls, val: Any) -> datetime | None:
-        if val is None or isinstance(val, datetime):
-            if isinstance(val, datetime):
-                return val.replace(tzinfo=UTC) if val.tzinfo is None else val.astimezone(UTC)
+        from app.services.deadline_status import parse_deadline_myt
+
+        if val is None:
             return None
-        if isinstance(val, date):
-            return datetime(val.year, val.month, val.day, 23, 59, 59, tzinfo=UTC)
-        cleaned = _strip_optional_text(val)
-        if cleaned is None:
-            return None
+        if isinstance(val, str):
+            cleaned = _strip_optional_text(val)
+            if cleaned is None:
+                return None
+            val = cleaned
         try:
-            # Accept date-only YYYY-MM-DD as end of day UTC, or full ISO-8601 timestamp
-            if len(cleaned) == 10 and cleaned[4] == "-" and cleaned[7] == "-":
-                parsed_date = date.fromisoformat(cleaned)
-                return datetime(
-                    parsed_date.year, parsed_date.month, parsed_date.day, 23, 59, 59, tzinfo=UTC
-                )
-            parsed = datetime.fromisoformat(cleaned.replace("Z", "+00:00"))
+            return parse_deadline_myt(val)
         except ValueError as exc:
             raise ValueError(f"Invalid deadline format '{val}'. Expected ISO date.") from exc
-        return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
 
 
 # ---------------------------------------------------------------------------
@@ -623,6 +616,11 @@ class AdminReviewQueueItem(BaseModel):
     application_cycle: str | None = None
     official_portal_url: str
     deadline: datetime | None = None
+    deadline_type: str = "unknown"
+    effective_application_status: str = "unknown"
+    deadline_passed: bool = False
+    is_past_cycle: bool = False
+    deadline_missing: bool = False
     review_status: VersionStatus | str
     freshness: FreshnessStatus | str
     retrieved_at: datetime | None = None
@@ -711,6 +709,20 @@ class AdminReviewDraftUpdateRequest(BaseModel):
     notes: str | None = Field(default=None, max_length=2000)
     expected_status: VersionStatus | None = None
     expected_revision: str | None = Field(default=None, min_length=1, max_length=128)
+
+    @field_validator("deadline", mode="before")
+    @classmethod
+    def normalize_draft_deadline(cls, val: Any) -> datetime | None:
+        from app.services.deadline_status import parse_deadline_myt
+
+        if val is None:
+            return None
+        if isinstance(val, str):
+            cleaned = _strip_optional_text(val)
+            if cleaned is None:
+                return None
+            val = cleaned
+        return parse_deadline_myt(val)
 
     @model_validator(mode="after")
     def validate_patch(self):
