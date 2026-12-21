@@ -42,6 +42,64 @@ from app.services.chat.state import ChatStateStore
 from tests.test_eligibility_impact import JPA_ID, _seed_sample_database
 
 
+@pytest.mark.asyncio
+async def test_discovery_and_explanation_follow_the_latest_check(async_db) -> None:
+    now = [datetime(2026, 12, 21, tzinfo=UTC)]
+    store = ChatStateStore()
+    chat = ChatOrchestrator(ProviderRouter([FakeProvider([])]), store, clock=lambda: now[0])
+    user = "student-no-saved-apps"
+    session = await store.get_or_create(user, None)
+    async with async_db() as db:
+        await _seed_sample_database(db)
+
+        async def ask(message):
+            reply = await chat.handle(
+                db, user_id=user, session=session, message=message, action=None
+            )
+            return reply.blocks
+
+        assert (await ask("May I ask still got any available scholarships?"))[0].text == text(
+            "no_open"
+        )
+        assert (await ask("Can I check or see the scholarship availability?"))[0].text == text(
+            "no_open"
+        )
+        assert (await ask("Ada apa scholarship?"))[0].text == text("no_open_ms")
+        assert (await ask("bantu saya apply scholarship ini"))[0].text == text("apply_which_ms")
+        closed = (await ask("JPA PPN"))[0].text
+        assert "JPA" in closed and "telah ditutup" in closed
+        assert "closed" in (await ask("Help me apply for this scholarship"))[0].text
+        options = (await ask("Bantu saya mohon biasiswa Yayasan"))[0].options
+        assert options
+        assert "telah ditutup" in (await ask(options[0]["label"]))[0].text
+        assert "JPA" in (await ask("How do I apply for JPA PPN?"))[0].text
+        assert (await ask("Check eligibility"))[0].text == text("no_scope")
+        assert (await ask("All scholarship eligibility check"))[0].text == text("no_active")
+        assert (await ask("can please help me explain them"))[0].text == text("explain_all")
+        choice = (await ask("Yayasan"))[0]
+        assert isinstance(choice, ClarificationBlock)
+        assert choice.options and all(o["id"] != JPA_ID for o in choice.options)
+        chosen = choice.options[0]
+        assert (await ask(chosen["label"]))[0].scholarship_id == chosen["id"]
+        assert (await ask("Explain it"))[0].scholarship_id == chosen["id"]
+        now[0] = datetime(2026, 4, 1, tzinfo=UTC)
+        # The baseline is historical even before its deadline. Simulate a live record here only.
+        assert (await ask("Show open scholarships"))[0].text == text("no_open")
+        jpa = await db.get(Scholarship, JPA_ID)
+        jpa.record_origin = "live_crawl"
+        await db.flush()
+        assert "JPA" in (await ask("Ada biasiswa yang masih dibuka?"))[0].text
+        assert (await ask("How do I apply?"))[0].text == text("apply_which")
+        assert "Visit Official Portal" in (await ask("JPA"))[0].text
+        assert (await ask("Check all scholarships"))[0].type == "eligibility_card"
+        assert (await ask("Explain them"))[-1].scholarship_id == JPA_ID
+        jpa.freshness = "uncertain"
+        await db.flush()
+        assert (await ask("Which scholarships are still open?"))[0].text == text("no_open")
+        assert (await ask("Check saved scholarships"))[0].text == text("no_scope")
+        assert await db.scalar(select(func.count()).select_from(ProfileChangeProposal)) == 0
+
+
 def test_mode_cues_override_model_output() -> None:
     model_said_actual = NLUResult(
         intent=Intent.PROPOSE_CHANGE,

@@ -25,6 +25,8 @@ class ChatSession:
     touched_at: float
     messages: deque[str] = field(default_factory=deque)
     versions: dict[str, str | None] = field(default_factory=dict)
+    last_check_scope: str | None = None
+    last_scholarship_id: str | None = None
     last_intent: str | None = None
     last_slots: dict[str, str | None] = field(default_factory=dict)
     pending_clarification: dict[str, Any] | None = None

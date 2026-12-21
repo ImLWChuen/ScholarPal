@@ -30,7 +30,13 @@ from app.domain.scholarship_discovery.models import (
     Scholarship,
     published_scholarship_filter,
 )
-from app.services.chat.nlu import parse_message
+from app.domain.shared_enums import ApplicationStatus, FreshnessStatus
+from app.services.chat.nlu import (
+    application_help_target,
+    asks_for_open_scholarships,
+    parse_fast,
+    parse_message,
+)
 from app.services.chat.parsers import (
     has_explicit_unknown_answer,
     income_has_monthly_period,
@@ -50,10 +56,11 @@ from app.services.chat.renderer import (
     text,
     whatif_block,
 )
-from app.services.chat.resolver import resolve_scholarship
+from app.services.chat.resolver import resolve_scholarship, standalone_name
 from app.services.chat.schemas import (
     ChatAction,
     ChatBlock,
+    ChatCheckAction,
     ChatMessageResponse,
     ClarificationBlock,
     Intent,
@@ -74,6 +81,10 @@ from app.services.profile_change_service import (
     ProfileChangeError,
     create_proposal,
     get_proposal,
+)
+from app.services.scholarship_catalogue import (
+    get_published_catalogue_item,
+    list_published_catalogue,
 )
 
 OUT_OF_SCOPE_PATTERNS = (
@@ -170,7 +181,23 @@ class ChatOrchestrator:
                 [NoticeBlock(code="confirm_button_required", text=text("confirm_hint"))],
             )
 
-        resumed = self._resume_pending(session, message)
+        if not action and asks_for_open_scholarships(message):
+            malay = bool(re.search(r"\b(?:ada|apa|biasiswa|boleh|masih|saya)\b", message, re.I))
+            listings = await self._open_scholarships(db, malay=malay)
+            session.pending_clarification = None
+            session.last_check_scope = "open"
+            session.last_scholarship_id = None
+            session.consecutive_clarifications = 0
+            self._remember(session, message, None)
+            return self._response(session, listings)
+
+        if not action:
+            guidance = await self._application_help(db, session, message)
+            if guidance is not None:
+                self._remember(session, message, None)
+                return self._response(session, self._cap_clarifications(session, guidance))
+
+        resumed = self._resume_pending(session, message) if not action else None
         if action:
             parsed = None
             message_for_turn = message
@@ -190,6 +217,14 @@ class ChatOrchestrator:
             session.pending_clarification = None
         elif resumed:
             message_for_turn, parsed = resumed
+        elif name := standalone_name(message):
+            message_for_turn = message
+            parsed = NLUResult(
+                intent=Intent.CHECK_ELIGIBILITY,
+                scope="named",
+                scholarship_mentions=[name],
+                confidence=1,
+            )
         else:
             session.pending_clarification = None
             message_for_turn = message
@@ -247,6 +282,78 @@ class ChatOrchestrator:
         blocks = self._cap_clarifications(session, blocks)
         return self._response(session, blocks)
 
+    async def _application_help(
+        self, db: AsyncSession, session: ChatSession, message: str
+    ) -> list[ChatBlock] | None:
+        pending = session.pending_clarification or {}
+        requested = application_help_target(message)
+        if requested is not None:
+            malay = bool(
+                re.search(
+                    r"\b(?:bantu|saya|tolong|mohon|memohon|biasiswa|ini|nak|boleh)\b", message, re.I
+                )
+            )
+            # A list or an unresolved choice does not identify a single programme.
+            target = session.last_scholarship_id if not pending and not requested else None
+            name = standalone_name(requested) if requested else None
+            if requested and not name:
+                return None
+        elif (
+            pending.get("kind") == "application"
+            and pending["expires_at"] >= self.clock().timestamp()
+        ):
+            target = next(
+                (
+                    opt["id"]
+                    for opt in pending.get("offered_options", [])
+                    if opt["label"].casefold() == message.strip().casefold()
+                ),
+                None,
+            )
+            name = standalone_name(message)
+            if not name and not target:
+                return None
+            malay = pending["malay"]
+        else:
+            return None
+
+        session.pending_clarification = None
+        options = []
+        if name and not target:
+            match = await resolve_scholarship(db, [name])
+            target = match.scholarship.id if match.scholarship else None
+            options = [{"id": row.id, "label": row.title} for row in match.options]
+        suffix = "_ms" if malay else ""
+        item = await get_published_catalogue_item(db, target, now=self.clock()) if target else None
+        if item is None:
+            session.pending_clarification = {
+                "kind": "application",
+                "offered_options": options,
+                "malay": malay,
+                "expires_at": self.clock().timestamp() + CLARIFICATION_TTL_S,
+            }
+            return [ClarificationBlock(text=text("apply_which" + suffix), options=options)]
+        session.last_scholarship_id = item.id
+        session.last_check_scope = "named"
+        if item.application_status == ApplicationStatus.CLOSED:
+            key = "apply_closed"
+        else:
+            key = "apply_steps"
+        return [TextBlock(text=text(key + suffix, title=item.title))]
+
+    async def _open_scholarships(self, db: AsyncSession, *, malay: bool = False) -> list[ChatBlock]:
+        catalogue = await list_published_catalogue(db, now=self.clock())
+        titles = [
+            item.title
+            for item in catalogue
+            if item.application_status in (ApplicationStatus.OPEN, ApplicationStatus.ROLLING)
+            and item.freshness_status == FreshnessStatus.VERIFIED
+        ]
+        suffix = "_ms" if malay else ""
+        if not titles:
+            return [TextBlock(text=text("no_open" + suffix))]
+        return [TextBlock(text=text("open_list" + suffix, titles=" • ".join(titles[:5])))]
+
     def _resume_pending(self, session: ChatSession, message: str) -> tuple[str, NLUResult] | None:
         pending = session.pending_clarification
         if not pending:
@@ -288,6 +395,8 @@ class ChatOrchestrator:
             return original, parsed
 
         if kind == "scholarship":
+            if parse_fast(message) is not None:
+                return None
             parsed = parsed.model_copy(
                 update={"scholarship_mentions": [message.strip()], "scope": "named"}
             )
@@ -450,7 +559,9 @@ class ChatOrchestrator:
         if match_blocks:
             return match_blocks
         if not scholarship_ids:
-            return await self._evaluate_saved(db, user_id, session)
+            return await self._evaluate_saved(
+                db, user_id, session, scope="all" if action.scope == "all" else "saved"
+            )
         profile = await self._get_profile(db, user_id)
         result = await evaluate_scholarship(
             db, user_id=user_id, profile=profile, scholarship_id=scholarship_ids[0]
@@ -462,6 +573,8 @@ class ChatOrchestrator:
             NoticeBlock(code="version_updated", text=text("updated")) for _ in drift
         ]
         blocks.append(evaluation_card(result, now=self.clock()))
+        session.last_check_scope = "named"
+        session.last_scholarship_id = result.scholarship_id
         self._update_versions(session, [result])
         return blocks
 
@@ -475,13 +588,16 @@ class ChatOrchestrator:
     ) -> list[ChatBlock]:
         if parsed.confidence < 0.45:
             return [ClarificationBlock(text=text("clarify_change"))]
-        if (
-            parsed.intent == Intent.EXPLAIN
-            and not parsed.scholarship_mentions
-            and not session.versions
-            and not session.last_proposal_id
-        ):
-            return [ClarificationBlock(text=text("clarify_no_context"))]
+        if parsed.intent == Intent.EXPLAIN and not parsed.scholarship_mentions:
+            if session.last_check_scope == "open":
+                return [TextBlock(text=text("explain_open")), *await self._open_scholarships(db)]
+            if session.last_check_scope in ("all", "saved"):
+                results = await self._evaluate_saved(
+                    db, user_id, session, scope=session.last_check_scope
+                )
+                return [TextBlock(text=text("explain_" + session.last_check_scope)), *results]
+            if not session.last_scholarship_id:
+                return [ClarificationBlock(text=text("clarify_no_context"))]
         if parsed.intent == Intent.HELP:
             return [TextBlock(text=text("help"))]
         if parsed.intent == Intent.OUT_OF_SCOPE:
@@ -500,14 +616,23 @@ class ChatOrchestrator:
             if match.scholarship:
                 scholarship_ids = [match.scholarship.id]
             else:
+                if not match.options:
+                    return [ClarificationBlock(text=text("no_match"))]
                 return [
                     ClarificationBlock(
                         text=text("clarify_scholarship"),
                         options=[{"id": item.id, "label": item.title} for item in match.options],
                     )
                 ]
-        elif parsed.intent == Intent.EXPLAIN and len(session.versions) == 1:
-            scholarship_ids = list(session.versions)
+        elif parsed.intent == Intent.EXPLAIN and session.last_scholarship_id:
+            scholarship_ids, errors = await self._ids_for_action(
+                db,
+                ChatCheckAction(
+                    kind="choose_scholarship", scholarship_id=session.last_scholarship_id
+                ),
+            )
+            if errors:
+                return errors
 
         if parsed.intent in (Intent.WHAT_IF, Intent.PROPOSE_CHANGE) and parsed.mode == "unclear":
             return [ClarificationBlock(text=text("clarify_mode"))]
@@ -578,6 +703,8 @@ class ChatOrchestrator:
                 if parsed.intent == Intent.LIST_MISSING:
                     blocks.append(TextBlock(text=missing_data_text(result)))
                 blocks.append(evaluation_card(result, now=self.clock()))
+                session.last_check_scope = "named"
+                session.last_scholarship_id = result.scholarship_id
                 self._update_versions(session, [result])
                 return blocks
             return await self._evaluate_saved(
@@ -679,6 +806,8 @@ class ChatOrchestrator:
                     TextBlock(text=f"{item.scholarship_title}: {missing_data_text(item)}")
                 )
         blocks.extend(evaluation_blocks(batch, now=self.clock()))
+        session.last_check_scope = scope
+        session.last_scholarship_id = None
         self._update_versions(session, batch.items)
         return blocks
 
@@ -709,6 +838,8 @@ class ChatOrchestrator:
     def _remember_impact_versions(
         cls, session: ChatSession, result: EligibilityWhatIfResponse
     ) -> None:
+        session.last_check_scope = None
+        session.last_scholarship_id = None
         cls._update_versions(session, [item.after for item in result.items])
         for item in result.unchanged:
             session.versions[item.scholarship_id] = item.version_id
@@ -749,8 +880,14 @@ class ChatOrchestrator:
             session_id=session.id,
             blocks=blocks,
             quick_replies=[
+                {"label": text("quick_open"), "action": "open"},
+                {"label": text("quick_all"), "action": "all"},
                 {"label": text("quick_check"), "action": "check"},
-                {"label": text("quick_what_if"), "action": "what_if"},
+                {
+                    "label": text("quick_what_if"),
+                    "action": "what_if",
+                    "message": text("example_what_if"),
+                },
                 {"label": text("quick_help"), "action": "help"},
             ],
         )

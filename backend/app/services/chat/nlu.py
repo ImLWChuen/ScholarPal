@@ -34,6 +34,64 @@ def build_nlu_messages(message: str, history: list[str]) -> list[dict[str, str]]
     return messages
 
 
+_SCHOLARSHIP_WORDS = {"scholarship", "scholarships", "biasiswa"}
+_AVAILABILITY_WORDS = set(
+    "availability available open active current left dibuka buka terbuka ada lagi tersedia".split()
+)
+_DISCOVERY_WORDS = (
+    _SCHOLARSHIP_WORDS
+    | _AVAILABILITY_WORDS
+    | set(
+        "may i ask can could you please show me list find are is there do have what which "
+        "still got any the all that currently now today right for applications check see or "
+        "view get some tell about where to ah boleh tolong masih senaraikan apa yang "
+        "sekarang tak ke saya nak tengok semak mana kah apakah ni".split()
+    )
+)
+
+
+def asks_for_open_scholarships(message: str) -> bool:
+    """Accept mixed-language word order, leaving named or personal checks to the NLU."""
+    words = set(re.findall(r"\w+", message.casefold()))
+    return (
+        words <= _DISCOVERY_WORDS
+        and bool(words & _SCHOLARSHIP_WORDS)
+        and bool(words & _AVAILABILITY_WORDS)
+    )
+
+
+def application_help_target(message: str) -> str | None:
+    """Return a programme name, an empty contextual reference, or None for another intent."""
+    query = " ".join(message.casefold().split()).strip(" ?!.")
+    match = re.fullmatch(
+        r"(?:(?:can|could|you|please|help|me|i|how|do|to|want|boleh|bantu|"
+        r"tolong|saya|nak|macam|mana|cara|bagaimana|untuk) )+"
+        r"(?:apply|mohon|memohon)(?: for)?(?: (.+))?",
+        query,
+    )
+    if not match:
+        return None
+    return " ".join(
+        word
+        for word in (match[1] or "").split()
+        if word
+        not in {
+            "this",
+            "that",
+            "the",
+            "a",
+            "an",
+            "scholarship",
+            "biasiswa",
+            "ini",
+            "ni",
+            "itu",
+            "tu",
+            "please",
+        }
+    )
+
+
 def parse_fast(message: str) -> NLUResult | None:
     """Handle clear common turns and numeric values without calling an LLM."""
     lowered = message.casefold()
@@ -61,8 +119,23 @@ def parse_fast(message: str) -> NLUResult | None:
             ),
             confidence=1,
         )
-    if normalized in {"why is that", "why was that", "what does that mean"}:
+    if normalized in {"why is that", "why was that", "what does that mean"} or re.fullmatch(
+        r"(?:(?:can|could|would|you|please|help|me|boleh|tolong) )*"
+        r"(?:explain|jelaskan|terangkan)"
+        r"(?: (?:it|them|that|this|these|those|the results|semua|itu))?"
+        r"(?: (?:to me|please))?",
+        normalized,
+    ):
         return NLUResult(intent=Intent.EXPLAIN, language="en", confidence=0.96)
+    if re.fullmatch(
+        r"(?:(?:please|can you|help me|tolong|boleh) )*"
+        r"(?:(?:check|semak) (?:my )?(?:(?:eligibility|kelayakan) (?:for |untuk )?)?"
+        r"(?:all|semua)(?: (?:scholarships?|biasiswa))?|"
+        r"(?:all|semua) (?:scholarships?|biasiswa) (?:eligibility|kelayakan)(?: check)?|"
+        r"(?:am i eligible|do i qualify) for all scholarships?)",
+        normalized,
+    ):
+        return NLUResult(intent=Intent.CHECK_ELIGIBILITY, scope="all", confidence=0.99)
     if re.fullmatch(
         r"(?:what changed after (?:i )?(?:updated|changed|saved) my profile|"
         r"what changed since (?:i )?(?:updated|changed|saved) my profile)",
@@ -108,7 +181,7 @@ def parse_fast(message: str) -> NLUResult | None:
             confidence=0.97,
         )
     if re.fullmatch(
-        r"(?:am i eligible|do i qualify|check my eligibility|layak tak|semak kelayakan)",
+        r"(?:am i eligible|do i qualify|check (?:my )?eligibility|layak tak|semak kelayakan)",
         normalized,
     ):
         is_malay = "layak" in normalized or "semak" in normalized

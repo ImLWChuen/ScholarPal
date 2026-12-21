@@ -109,7 +109,7 @@ def evaluation_blocks(
 ) -> list[ChatBlock]:
     blocks: list[ChatBlock] = [evaluation_card(item, now=now) for item in batch.items]
     if not blocks:
-        blocks.append(TextBlock(text=text("no_scope")))
+        blocks.append(TextBlock(text=text("no_active" if batch.scope == "all" else "no_scope")))
     if batch.truncated:
         blocks.append(NoticeBlock(code="truncated", text=text("truncated_results")))
     return blocks

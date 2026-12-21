@@ -229,6 +229,8 @@ export const ChatAssistantPanel: React.FC<ChatAssistantPanelProps> = ({ profileM
               <ClarificationChips
                 disabled={sendMutation.isPending || profileMissing}
                 options={[
+                  { label: "Show open scholarships" },
+                  { label: "Check all scholarships" },
                   { label: "What if my CGPA increases to 3.85?" },
                   { label: "Check my saved scholarships" },
                   { label: "What if household income is RM 4500?" },

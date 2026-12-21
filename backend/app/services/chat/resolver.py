@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from difflib import SequenceMatcher
+from functools import lru_cache
 
 import yaml
 from sqlalchemy import select
@@ -28,6 +29,24 @@ def _normalize(value: str) -> str:
     return " ".join(re.sub(r"[^\w ]", " ", value.casefold()).split())
 
 
+@lru_cache(maxsize=1)
+def _aliases() -> dict[str, list[str]]:
+    return yaml.safe_load(ALIAS_PATH.read_text(encoding="utf-8")) or {}
+
+
+def standalone_name(message: str) -> str | None:
+    name = re.sub(
+        r"^(?:what about|how about|bagaimana dengan|macam mana dengan) ", "", _normalize(message)
+    )
+    if name == "yayasan" or any(
+        name == _normalize(alias)
+        for group, values in _aliases().items()
+        for alias in [group, *(values or [])]
+    ):
+        return name
+    return None
+
+
 async def resolve_scholarship(db: AsyncSession, mentions: list[str]) -> ScholarshipMatch:
     if not mentions:
         return ScholarshipMatch(None, [], False)
@@ -41,7 +60,12 @@ async def resolve_scholarship(db: AsyncSession, mentions: list[str]) -> Scholars
             )
         ).all()
     )
-    aliases = yaml.safe_load(ALIAS_PATH.read_text(encoding="utf-8")) or {}
+    if len(mentions) == 1 and _normalize(mentions[0]) == "yayasan":
+        options = [
+            row for row in rows if "yayasan" in _normalize(f"{row.title} {row.provider}").split()
+        ]
+        return ScholarshipMatch(None, options[:4], True)
+    aliases = _aliases()
     scored: dict[str, tuple[float, Scholarship]] = {}
     for scholarship in rows:
         candidates = [scholarship.title, scholarship.provider]
