@@ -25,6 +25,7 @@ from app.domain.extraction_review.models import (
 )
 from app.domain.profile_preparation.models import (
     OAuthAccount,
+    RefreshSession,
     StudentProfile,
     User,
     UserRole,
@@ -55,6 +56,7 @@ __all__ = [
     # Models
     "User",
     "OAuthAccount",
+    "RefreshSession",
     "StudentProfile",
     "Source",
     "Retrieval",

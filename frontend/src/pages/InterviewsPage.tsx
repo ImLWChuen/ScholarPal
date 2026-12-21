@@ -27,6 +27,7 @@ import {
 } from "../features/applications/interviewHooks";
 import { useCreateReminder } from "../features/notifications/hooks";
 import type { InterviewRead } from "../types/api";
+import { sanitizeExternalPortalUrl } from "../utils/scholarshipCoverage";
 
 type ViewFilter = "all" | "today" | "upcoming" | "completed" | "history";
 
@@ -62,9 +63,6 @@ function defaultTomorrowMytInput(): string {
   return `${datePart}T10:00`;
 }
 
-function isHttpUrl(value: string): boolean {
-  return /^https?:\/\/\S+$/i.test(value.trim());
-}
 function toUtcIsoFromMytLocal(localValue: string): string | null {
   const trimmed = localValue.trim();
   if (!trimmed) return null;
@@ -716,24 +714,27 @@ export const InterviewsPage: React.FC = () => {
                       </span>
                     </div>
 
-                    {item.location_or_link && (
-                      <div className="meta-item">
-                        <MapPin size={14} />
-                        {isHttpUrl(item.location_or_link) ? (
-                          <a
-                            href={item.location_or_link.trim()}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="portal-link"
-                            style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
-                          >
-                            Join Meeting Link <ExternalLink size={12} />
-                          </a>
-                        ) : (
-                          <span>{item.location_or_link}</span>
-                        )}
-                      </div>
-                    )}
+                    {item.location_or_link && (() => {
+                      const safeMeetingUrl = sanitizeExternalPortalUrl(item.location_or_link);
+                      return (
+                        <div className="meta-item">
+                          <MapPin size={14} />
+                          {safeMeetingUrl ? (
+                            <a
+                              href={safeMeetingUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="portal-link"
+                              style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
+                            >
+                              Join Meeting Link <ExternalLink size={12} />
+                            </a>
+                          ) : (
+                            <span>{item.location_or_link}</span>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   {item.feedback && (

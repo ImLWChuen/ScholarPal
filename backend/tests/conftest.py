@@ -6,19 +6,16 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from app.api.deps import get_db
 from app.core.db import Base
-from app.core.rate_limiter import login_rate_limiter
-from app.core.security import refresh_session_store
+from app.core.rate_limiter import clear_all_rate_limiters
 from app.main import app
 
 
 @pytest.fixture(autouse=True)
 def reset_rate_limiter():
-    """Ensure in-memory login rate limiter and session store are cleared between tests."""
-    login_rate_limiter.clear()
-    refresh_session_store.clear()
+    """Ensure in-memory auth rate limiters are cleared between tests."""
+    clear_all_rate_limiters()
     yield
-    login_rate_limiter.clear()
-    refresh_session_store.clear()
+    clear_all_rate_limiters()
 
 
 @pytest.fixture

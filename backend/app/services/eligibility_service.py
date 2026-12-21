@@ -77,6 +77,7 @@ async def load_scholarship_contexts(
     scholarship_ids: list[str],
     *,
     now: datetime | None = None,
+    published_only: bool = False,
 ) -> dict[str, ScholarshipContext]:
     """Load all scholarship data in three batched queries, independent of batch size.
 
@@ -88,9 +89,10 @@ async def load_scholarship_contexts(
     if not ids:
         return {}
 
-    scholarships = list(
-        (await db.scalars(select(Scholarship).where(Scholarship.id.in_(ids)))).all()
-    )
+    sch_stmt = select(Scholarship).where(Scholarship.id.in_(ids))
+    if published_only:
+        sch_stmt = sch_stmt.where(*published_scholarship_filter(include_demo=False))
+    scholarships = list((await db.scalars(sch_stmt)).all())
     scholarship_by_id = {row.id: row for row in scholarships}
     latest_version = await load_latest_approved_versions(db, list(scholarship_by_id))
 
@@ -174,10 +176,11 @@ async def evaluate_scholarship(
     user_id: str,
     profile: ProfileView,
     scholarship_id: str,
+    published_only: bool = False,
 ) -> EligibilityEvaluationResult | None:
     """Single-scholarship wrapper around the shared batched loader and pure evaluator."""
 
-    contexts = await load_scholarship_contexts(db, [scholarship_id])
+    contexts = await load_scholarship_contexts(db, [scholarship_id], published_only=published_only)
     context = contexts.get(scholarship_id)
     if context is None:
         return None
@@ -235,6 +238,7 @@ async def what_if(
     request: EligibilityWhatIfRequest,
     now: datetime | None = None,
     include_demo: bool = False,
+    published_only: bool = False,
 ) -> EligibilityWhatIfResponse:
     """Evaluate before and after using one immutable set of scholarship contexts.
 
@@ -254,6 +258,7 @@ async def what_if(
         is_simulation=True,
         now=now,
         include_demo=include_demo,
+        published_only=published_only,
     )
 
 
@@ -269,6 +274,7 @@ async def compare_profiles(
     now: datetime | None = None,
     result_limit: int = WHAT_IF_RESULT_LIMIT,
     include_demo: bool = False,
+    published_only: bool = False,
 ) -> EligibilityWhatIfResponse:
     """Compare two profile snapshots using the same loaded scholarship versions."""
 
@@ -281,7 +287,11 @@ async def compare_profiles(
             db, user_id, scope, WHAT_IF_SCOPE_LIMIT, include_demo=include_demo
         )
 
-    contexts = await load_scholarship_contexts(db, scholarship_ids)
+    contexts = await load_scholarship_contexts(
+        db,
+        scholarship_ids,
+        published_only=published_only and scope == "named",
+    )
     if len(contexts) != len(set(scholarship_ids)):
         raise LookupError("Scholarship not found")
 

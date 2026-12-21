@@ -67,7 +67,7 @@ async def create_task(
         )
 
     task_obj = ApplicationTask(
-        id=task_in.id or f"task_{uuid.uuid4().hex[:12]}",
+        id=f"task_{uuid.uuid4().hex[:12]}",
         application_id=task_in.application_id,
         title=task_in.title,
         description=task_in.description,

@@ -28,7 +28,11 @@ from app.domain.applications_interviews.schemas import (
 )
 from app.domain.extraction_review.models import RequiredDocument
 from app.domain.profile_preparation.models import User
-from app.domain.scholarship_discovery.models import Scholarship, ScholarshipVersion
+from app.domain.scholarship_discovery.models import (
+    Scholarship,
+    ScholarshipVersion,
+    published_scholarship_filter,
+)
 from app.repositories import application_repository, checklist_repository
 from app.services.deadline_status import compute_effective_deadline_status
 from app.services.readiness import calculate_document_readiness
@@ -206,7 +210,12 @@ async def create_application(
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """Create a new application for the current student (student_id derived from auth token)."""
-    scholarship = await db.get(Scholarship, app_in.scholarship_id)
+    scholarship = await db.scalar(
+        select(Scholarship).where(
+            Scholarship.id == app_in.scholarship_id,
+            *published_scholarship_filter(include_demo=False),
+        )
+    )
     if scholarship is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -233,7 +242,7 @@ async def create_application(
             )
 
     new_app = Application(
-        id=app_in.id or f"app_{uuid.uuid4().hex[:12]}",
+        id=f"app_{uuid.uuid4().hex[:12]}",
         student_id=current_user.id,
         scholarship_id=app_in.scholarship_id,
         stage=stage_val,
@@ -530,7 +539,7 @@ async def create_checklist_item(
         )
 
     item = DocumentChecklistItem(
-        id=item_in.id or f"chk_{uuid.uuid4().hex[:12]}",
+        id=f"chk_{uuid.uuid4().hex[:12]}",
         application_id=application_id,
         required_document_id=item_in.required_document_id,
         file_path=item_in.file_path,

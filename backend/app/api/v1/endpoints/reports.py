@@ -20,7 +20,8 @@ from app.domain.audit_notifications.schemas import (
     SupportReportRead,
 )
 from app.domain.profile_preparation.models import User
-from app.domain.scholarship_discovery.models import Scholarship
+from app.domain.scholarship_discovery.models import Scholarship, published_scholarship_filter
+from app.domain.shared_enums import UserRole
 from app.repositories.audit_repository import audit_log_repository
 
 router = APIRouter()
@@ -115,7 +116,15 @@ async def create_support_report(
     """Create a persistent support report or scholarship data correction ticket."""
     scholarship_id = payload.scholarship_id.strip() if payload.scholarship_id else None
     if scholarship_id:
-        sch = await db.get(Scholarship, scholarship_id)
+        if current_user.role == UserRole.ADMINISTRATOR.value:
+            sch = await db.get(Scholarship, scholarship_id)
+        else:
+            sch = await db.scalar(
+                select(Scholarship).where(
+                    Scholarship.id == scholarship_id,
+                    *published_scholarship_filter(include_demo=False),
+                )
+            )
         if sch is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,

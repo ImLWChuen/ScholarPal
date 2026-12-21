@@ -54,7 +54,7 @@ async def create_offer(
 
     decision_val = (offer_in.decision or "pending").strip().lower()
     offer_obj = AwardOffer(
-        id=offer_in.id or f"off_{uuid.uuid4().hex[:12]}",
+        id=f"off_{uuid.uuid4().hex[:12]}",
         application_id=offer_in.application_id,
         offer_amount=offer_in.offer_amount,
         currency=offer_in.currency,

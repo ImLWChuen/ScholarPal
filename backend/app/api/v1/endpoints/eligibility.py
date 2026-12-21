@@ -47,6 +47,7 @@ async def evaluate_eligibility(
         user_id=current_user.id,
         profile=profile,
         scholarship_id=request.scholarship_id,
+        published_only=True,
     )
     if result is None:
         raise HTTPException(
@@ -71,6 +72,7 @@ async def evaluate_what_if(
             user_id=current_user.id,
             profile=profile,
             request=request,
+            published_only=True,
         )
     except LookupError as exc:
         raise HTTPException(

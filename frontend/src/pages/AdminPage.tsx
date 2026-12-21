@@ -46,6 +46,7 @@ import { Badge, Button, Card } from "../components/ui";
 import { eligibilityKeys } from "../features/profile/hooks";
 import { useAdminReports } from "../features/reports/hooks";
 import { FreshnessStatus, RetrievalStatus, VersionStatus } from "../types";
+import { sanitizeExternalPortalUrl } from "../utils/scholarshipCoverage";
 
 type AdminTab = "overview" | "reviews" | "retrievals" | "reports";
 type QueueFilter = "reviewable" | VersionStatus | "needs_clarification" | "all";
@@ -125,14 +126,15 @@ function ProvenancePill({
   const shortHash = sourceDocHash ? sourceDocHash.slice(0, 8) : null;
   const text = shortHash ? `${label} · ${shortHash}` : label;
   const typeClass = sourceType ? `is-${sourceType}` : "";
-  if (sourceUrl) {
+  const safeSourceUrl = sanitizeExternalPortalUrl(sourceUrl);
+  if (safeSourceUrl) {
     return (
       <a
-        href={sourceUrl}
+        href={safeSourceUrl}
         target="_blank"
-        rel="noreferrer"
+        rel="noopener noreferrer"
         className={`sp-prov-pill ${typeClass}`}
-        title={`${label}: ${sourceUrl}`}
+        title={`${label}: ${safeSourceUrl}`}
       >
         <span>{text}</span>
         <ExternalLink size={10} aria-hidden="true" />
@@ -1387,19 +1389,25 @@ export const AdminPage: React.FC = () => {
                       </tr>
                     </thead>
                     <tbody>
-                      {filteredRetrievals.slice(0, 6).map((ret) => (
+                      {filteredRetrievals.slice(0, 6).map((ret) => {
+                        const safeRetUrl = sanitizeExternalPortalUrl(ret.url);
+                        return (
                         <tr key={ret.id}>
                           <td>
-                            <a
-                              href={ret.url}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="sp-admin-url-cell"
-                              title={ret.url}
-                            >
-                              {ret.url.replace(/^https?:\/\/(www\.)?/, "")}
-                              <ExternalLink size={11} aria-hidden="true" />
-                            </a>
+                            {safeRetUrl ? (
+                              <a
+                                href={safeRetUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="sp-admin-url-cell"
+                                title={safeRetUrl}
+                              >
+                                {safeRetUrl.replace(/^https?:\/\/(www\.)?/, "")}
+                                <ExternalLink size={11} aria-hidden="true" />
+                              </a>
+                            ) : (
+                              <span className="sp-admin-url-cell text-muted">{ret.url}</span>
+                            )}
                           </td>
                           <td className="font-mono">{ret.http_status_code ?? "-"}</td>
                           <td>{formatDateTime(ret.retrieved_at)}</td>
@@ -1413,7 +1421,8 @@ export const AdminPage: React.FC = () => {
                             )}
                           </td>
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -1445,24 +1454,31 @@ export const AdminPage: React.FC = () => {
           </div>
         )}
 
-        {selectedSource && (
+        {selectedSource && (() => {
+          const safeBaseUrl = sanitizeExternalPortalUrl(selectedSource.base_url);
+          return (
           <div className="review-submeta" style={{ marginBottom: "0.75rem" }}>
             <span>
               Portal:{" "}
-              <a
-                href={selectedSource.base_url}
-                target="_blank"
-                rel="noreferrer"
-                className="text-link text-sm"
-              >
-                {selectedSource.source_name} <ExternalLink size={12} />
-              </a>
+              {safeBaseUrl ? (
+                <a
+                  href={safeBaseUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-link text-sm"
+                >
+                  {selectedSource.source_name} <ExternalLink size={12} />
+                </a>
+              ) : (
+                <span className="text-sm">{selectedSource.source_name}</span>
+              )}
             </span>
             <span>Succeeded: {selectedSource.success_count}</span>
             <span>Failed: {selectedSource.failed_count}</span>
             <span>Last Retrieved: {formatDateTime(selectedSource.latest_retrieved_at)}</span>
           </div>
-        )}
+          );
+        })()}
 
         {sourcesError && (
           <div className="alert-banner warning-banner" style={{ marginBottom: "0.75rem" }}>
@@ -1502,17 +1518,23 @@ export const AdminPage: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody>
-                  {retrievals.map((ret) => (
+                  {retrievals.map((ret) => {
+                    const safeRetUrl = sanitizeExternalPortalUrl(ret.url);
+                    return (
                     <tr key={ret.id}>
                       <td>
-                        <a
-                          href={ret.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="text-link text-sm"
-                        >
-                          {ret.url} <ExternalLink size={12} />
-                        </a>
+                        {safeRetUrl ? (
+                          <a
+                            href={safeRetUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-link text-sm"
+                          >
+                            {safeRetUrl} <ExternalLink size={12} />
+                          </a>
+                        ) : (
+                          <span className="text-sm text-muted">{ret.url}</span>
+                        )}
                       </td>
                       <td>
                         {ret.status === RetrievalStatus.SUCCESS ? (
@@ -1539,7 +1561,8 @@ export const AdminPage: React.FC = () => {
                         </span>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -1672,14 +1695,23 @@ export const AdminPage: React.FC = () => {
                       </div>
                       <h3 className="review-title">{rev.title}</h3>
                       <div className="review-submeta">
-                        <a
-                          href={rev.official_portal_url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="source-url-link"
-                        >
-                          Source URL: {rev.official_portal_url} <ExternalLink size={12} />
-                        </a>
+                        {(() => {
+                          const safePortalUrl = sanitizeExternalPortalUrl(rev.official_portal_url);
+                          return safePortalUrl ? (
+                            <a
+                              href={safePortalUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="source-url-link"
+                            >
+                              Source URL: {safePortalUrl} <ExternalLink size={12} />
+                            </a>
+                          ) : (
+                            <span className="source-url-link text-muted">
+                              Source URL: {rev.official_portal_url}
+                            </span>
+                          );
+                        })()}
                         <span>Deadline: {formatDateTime(rev.deadline)}</span>
                         <span>Retrieved: {formatDateTime(rev.retrieved_at)}</span>
                       </div>
@@ -2090,18 +2122,21 @@ export const AdminPage: React.FC = () => {
                                             <code>{sdoc.content_hash.slice(0, 8)}</code>
                                           )}
                                         </button>
-                                        {sdoc.url && (
-                                          <a
-                                            href={sdoc.url}
-                                            target="_blank"
-                                            rel="noreferrer"
-                                            className="sp-source-doc-ext"
-                                            aria-label={`Open ${formatSourceTypeLabel(sdoc.source_type)} source URL`}
-                                            title={sdoc.url}
-                                          >
-                                            <ExternalLink size={11} aria-hidden="true" />
-                                          </a>
-                                        )}
+                                        {(() => {
+                                          const safeDocUrl = sanitizeExternalPortalUrl(sdoc.url);
+                                          return safeDocUrl ? (
+                                            <a
+                                              href={safeDocUrl}
+                                              target="_blank"
+                                              rel="noopener noreferrer"
+                                              className="sp-source-doc-ext"
+                                              aria-label={`Open ${formatSourceTypeLabel(sdoc.source_type)} source URL`}
+                                              title={safeDocUrl}
+                                            >
+                                              <ExternalLink size={11} aria-hidden="true" />
+                                            </a>
+                                          ) : null;
+                                        })()}
                                       </div>
                                     );
                                   })}

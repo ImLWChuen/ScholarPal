@@ -53,6 +53,22 @@ class Settings(BaseSettings):
         "http://localhost:3000",
         "http://127.0.0.1:5173",
     ]
+    BACKEND_CORS_ALLOW_METHODS: list[str] = [
+        "GET",
+        "POST",
+        "PUT",
+        "PATCH",
+        "DELETE",
+        "OPTIONS",
+    ]
+    BACKEND_CORS_ALLOW_HEADERS: list[str] = [
+        "Authorization",
+        "Content-Type",
+        "Accept",
+        "Origin",
+        "X-Requested-With",
+        "X-Ingestion-Token",
+    ]
 
     # Security & Authentication
     SECRET_KEY: str = "change-this-in-production-super-secret-key-at-least-32-bytes-long"
@@ -86,9 +102,17 @@ class Settings(BaseSettings):
     SMTP_FROM_EMAIL: str = "no-reply@scholarpal.local"
     SMTP_USE_TLS: bool = True
 
-    # Login Rate Limiting
+    # Auth Rate Limiting (in-memory; see rate_limiter.py for single-worker assumption)
     LOGIN_RATE_LIMIT_MAX_ATTEMPTS: int = 5
     LOGIN_RATE_LIMIT_WINDOW_SECONDS: int = 60
+    REGISTER_RATE_LIMIT_MAX_ATTEMPTS: int = 10
+    REGISTER_RATE_LIMIT_WINDOW_SECONDS: int = 300
+    PASSWORD_RESET_RATE_LIMIT_MAX_ATTEMPTS: int = 5
+    PASSWORD_RESET_RATE_LIMIT_WINDOW_SECONDS: int = 300
+    REFRESH_RATE_LIMIT_MAX_ATTEMPTS: int = 30
+    REFRESH_RATE_LIMIT_WINDOW_SECONDS: int = 60
+    CHANGE_PASSWORD_RATE_LIMIT_MAX_ATTEMPTS: int = 5
+    CHANGE_PASSWORD_RATE_LIMIT_WINDOW_SECONDS: int = 300
     TRUSTED_PROXIES: list[str] = [
         "127.0.0.1",
         "::1",
@@ -138,7 +162,18 @@ class Settings(BaseSettings):
     CHAT_REQUEST_TIMEOUT_S: float = Field(default=20.0, gt=0)
     CHAT_SESSION_TTL_S: int = Field(default=1800, ge=60)
 
-    @field_validator("BACKEND_CORS_ORIGINS", "TRUSTED_PROXIES", mode="before")
+    @property
+    def is_dev_or_test(self) -> bool:
+        """True only when ENVIRONMENT explicitly selects a local dev or test runtime."""
+        return self.ENVIRONMENT.strip().lower() in {"development", "dev", "test", "testing"}
+
+    @field_validator(
+        "BACKEND_CORS_ORIGINS",
+        "BACKEND_CORS_ALLOW_METHODS",
+        "BACKEND_CORS_ALLOW_HEADERS",
+        "TRUSTED_PROXIES",
+        mode="before",
+    )
     @classmethod
     def assemble_cors_origins(cls, v: str | list[str]) -> list[str]:
         if isinstance(v, str) and not v.startswith("["):
@@ -147,10 +182,26 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_secret_key(self) -> Settings:
-        dev_environments = {"development", "dev", "test", "testing"}
-        if self.ENVIRONMENT.lower() in dev_environments:
+        samesite_clean = self.REFRESH_COOKIE_SAMESITE.strip().lower()
+        if samesite_clean not in {"lax", "strict", "none"}:
+            raise ValueError("REFRESH_COOKIE_SAMESITE must be one of: lax, strict, none")
+        self.REFRESH_COOKIE_SAMESITE = samesite_clean
+
+        if self.is_dev_or_test:
             return self
 
+        # Always enforce Secure refresh cookies outside dev/test
+        self.REFRESH_COOKIE_SECURE = True
+
+        weak_markers = (
+            "change-this",
+            "placeholder",
+            "example",
+            "dev-internal",
+            "your-secret",
+            "super-secret-key",
+            "changeme",
+        )
         required_secrets = (
             (
                 "SECRET_KEY",
@@ -164,7 +215,14 @@ class Settings(BaseSettings):
             ),
         )
         for name, value, placeholder in required_secrets:
-            if not value or value == placeholder or len(value) < 32:
+            lowered = (value or "").strip().lower()
+            if (
+                not lowered
+                or value == placeholder
+                or len(value) < 32
+                or len(set(value)) < 8
+                or any(marker in lowered for marker in weak_markers)
+            ):
                 raise ValueError(
                     f"{name} must be a deployment-specific secret of at least "
                     "32 characters in non-development environments."

@@ -55,8 +55,9 @@ async def create_my_profile(
         )
 
     data = profile_in.model_dump(exclude_unset=True)
+    data.pop("id", None)
     profile = StudentProfile(
-        id=data.pop("id", None) or f"prof_{uuid.uuid4().hex[:12]}",
+        id=f"prof_{uuid.uuid4().hex[:12]}",
         user_id=current_user.id,
         **data,
     )

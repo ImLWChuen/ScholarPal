@@ -90,7 +90,7 @@ class NotificationBase(BaseModel):
 
 
 class NotificationCreate(NotificationBase):
-    id: str | None = None
+    """Server generates notification primary key."""
 
 
 class NotificationUpdate(BaseModel):

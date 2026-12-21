@@ -40,7 +40,7 @@ async def create_notification(
 ) -> Any:
     """Create a new notification for the current student."""
     notif_obj = Notification(
-        id=notif_in.id or f"notif_{uuid.uuid4().hex[:12]}",
+        id=f"notif_{uuid.uuid4().hex[:12]}",
         user_id=current_user.id,
         title=notif_in.title,
         content=notif_in.content,

@@ -54,6 +54,7 @@ import {
   loadSupplementaryProfile,
   subscribeProfileMediaChanges,
 } from "../utils/profileMedia";
+import { sanitizeExternalPortalUrl } from "../utils/scholarshipCoverage";
 
 const STAGES: ApplicationStage[] = [
   ApplicationStage.SAVED,
@@ -1330,19 +1331,24 @@ export const ApplicationsPage: React.FC = () => {
                   </div>
                 </div>
 
-                {pendingSubmitApp.official_portal_url && (
-                  <p style={{ marginBottom: "1rem" }}>
-                    <a
-                      href={pendingSubmitApp.official_portal_url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="signin-register-link"
-                    >
-                      Open Official Provider Portal{" "}
-                      <ExternalLink size={13} style={{ verticalAlign: "-1px" }} />
-                    </a>
-                  </p>
-                )}
+                {(() => {
+                  const safePortalUrl = sanitizeExternalPortalUrl(
+                    pendingSubmitApp.official_portal_url
+                  );
+                  return safePortalUrl ? (
+                    <p style={{ marginBottom: "1rem" }}>
+                      <a
+                        href={safePortalUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="signin-register-link"
+                      >
+                        Open Official Provider Portal{" "}
+                        <ExternalLink size={13} style={{ verticalAlign: "-1px" }} />
+                      </a>
+                    </p>
+                  ) : null;
+                })()}
 
                 <div className="form-group" style={{ marginBottom: 0 }}>
                   <label htmlFor="portal-submission-ref" className="form-label">
