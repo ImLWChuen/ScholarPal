@@ -23,12 +23,21 @@ async def list_published_scholarships(
             "Optional study level filter (Secondary, Pre-University, Undergraduate, Postgraduate)."
         ),
     ),
+    include_closed: bool = Query(
+        default=False,
+        description="Include expired, closed, and historical past-cycle scholarships.",
+    ),
     db: AsyncSession = Depends(get_db),
 ) -> list[ScholarshipRead]:
     """List published, non-demo scholarships with their latest approved specification."""
 
     try:
-        return await list_published_catalogue(db, limit=limit, study_level=study_level)
+        return await list_published_catalogue(
+            db,
+            limit=limit,
+            study_level=study_level,
+            include_closed=include_closed,
+        )
     except ValueError as exc:
         raise RequestValidationError(
             [

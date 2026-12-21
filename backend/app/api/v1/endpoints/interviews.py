@@ -134,7 +134,7 @@ async def create_interview(
         )
 
     interview_obj = Interview(
-        id=interview_in.id or f"int_{uuid.uuid4().hex[:12]}",
+        id=f"int_{uuid.uuid4().hex[:12]}",
         application_id=interview_in.application_id,
         round_name=interview_in.round_name,
         scheduled_at=interview_in.scheduled_at,

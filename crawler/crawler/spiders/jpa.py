@@ -95,6 +95,8 @@ class JpaSpider(BaseScholarshipSpider):
                 continue
 
             normalized_path = parsed.path.rstrip("/")
+            if normalized_path.lower().endswith("-menu.html"):
+                continue
             if normalized_path.startswith(_PROGRAMME_DETAIL_PREFIXES) and (
                 normalized_path not in _HUB_PATHS
             ):

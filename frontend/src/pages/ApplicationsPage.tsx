@@ -21,7 +21,7 @@ import {
 } from "lucide-react";
 import { parseProfileApiError } from "../api/profiles";
 import { ReadinessBar } from "../components/ReadinessBar";
-import { StageBadge } from "../components/StatusBadges";
+import { ApplicationStatusBadge, FreshnessBadge, StageBadge } from "../components/StatusBadges";
 import { Badge, Button, Card, Input, ModalPortal } from "../components/ui";
 import {
   useApplications,
@@ -54,6 +54,7 @@ import {
   loadSupplementaryProfile,
   subscribeProfileMediaChanges,
 } from "../utils/profileMedia";
+import { sanitizeExternalPortalUrl } from "../utils/scholarshipCoverage";
 
 const STAGES: ApplicationStage[] = [
   ApplicationStage.SAVED,
@@ -1044,9 +1045,32 @@ export const ApplicationsPage: React.FC = () => {
                               <span className="card-cycle-badge" style={{ marginBottom: 0 }}>
                                 {app.application_cycle
                                   ? `Cycle: ${app.application_cycle}`
-                                  : "Cycle unavailable"}
+                                  : "Cycle unknown"}
                               </span>
                             </div>
+
+                            {(app.scholarship_application_status === "closed" ||
+                              app.scholarship_application_status === "rolling" ||
+                              app.scholarship_application_status === "unknown" ||
+                              app.scholarship_freshness_status === "uncertain" ||
+                              app.scholarship_freshness === "uncertain") && (
+                              <div
+                                style={{
+                                  display: "flex",
+                                  flexWrap: "wrap",
+                                  gap: "0.3rem",
+                                  marginBottom: "0.45rem",
+                                }}
+                              >
+                                {app.scholarship_application_status && (
+                                  <ApplicationStatusBadge status={app.scholarship_application_status} />
+                                )}
+                                {(app.scholarship_freshness_status === "uncertain" ||
+                                  app.scholarship_freshness === "uncertain") && (
+                                  <FreshnessBadge status="uncertain" />
+                                )}
+                              </div>
+                            )}
 
                             <div
                               style={{
@@ -1063,7 +1087,13 @@ export const ApplicationsPage: React.FC = () => {
                                   size={12}
                                   style={{ verticalAlign: "-1px", marginRight: 4 }}
                                 />
-                                Deadline: <strong>{deadlineLabel || "Not recorded"}</strong>
+                                Deadline:{" "}
+                                <strong>
+                                  {deadlineLabel ||
+                                    (app.scholarship_deadline_type === "rolling"
+                                      ? "Rolling"
+                                      : "Unknown deadline")}
+                                </strong>
                               </span>
                               {updatedLabel && <span>Updated: {updatedLabel}</span>}
                             </div>
@@ -1301,19 +1331,24 @@ export const ApplicationsPage: React.FC = () => {
                   </div>
                 </div>
 
-                {pendingSubmitApp.official_portal_url && (
-                  <p style={{ marginBottom: "1rem" }}>
-                    <a
-                      href={pendingSubmitApp.official_portal_url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="signin-register-link"
-                    >
-                      Open Official Provider Portal{" "}
-                      <ExternalLink size={13} style={{ verticalAlign: "-1px" }} />
-                    </a>
-                  </p>
-                )}
+                {(() => {
+                  const safePortalUrl = sanitizeExternalPortalUrl(
+                    pendingSubmitApp.official_portal_url
+                  );
+                  return safePortalUrl ? (
+                    <p style={{ marginBottom: "1rem" }}>
+                      <a
+                        href={safePortalUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="signin-register-link"
+                      >
+                        Open Official Provider Portal{" "}
+                        <ExternalLink size={13} style={{ verticalAlign: "-1px" }} />
+                      </a>
+                    </p>
+                  ) : null;
+                })()}
 
                 <div className="form-group" style={{ marginBottom: 0 }}>
                   <label htmlFor="portal-submission-ref" className="form-label">

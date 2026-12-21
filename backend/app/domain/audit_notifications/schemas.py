@@ -71,6 +71,8 @@ class ReminderRead(ReminderBase):
     task_id: str | None = None
     reminder_type: str = "custom"
     sent_at: datetime | None = None
+    is_cancelled: bool = False
+    suppressed_at: datetime | None = None
     created_at: datetime
 
 
@@ -88,7 +90,7 @@ class NotificationBase(BaseModel):
 
 
 class NotificationCreate(NotificationBase):
-    id: str | None = None
+    """Server generates notification primary key."""
 
 
 class NotificationUpdate(BaseModel):

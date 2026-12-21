@@ -1,46 +1,91 @@
-from app.clients.jev.client import JevClient, normalize_evidence_label
+"""Jev (TypeSafe System One) and deterministic-only Layer 3 evidence verifiers."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+
+from app.clients.jev.client import (
+    JevChoiceQuestion,
+    JevClient,
+    JevClientError,
+    JevUnavailableError,
+    get_shared_jev_client,
+    normalize_evidence_label,
+)
 from app.domain.shared_enums import EvidenceLabel
 
 from .base import (
     EvidenceVerifierError,
     EvidenceVerifierUnavailableError,
-    Judgment,
+    VerificationClaim,
     VerificationOutcome,
+    canonicalize_probabilities,
 )
+
+
+def _build_choice_question(claim: VerificationClaim) -> JevChoiceQuestion:
+    scope_prefix = f"For programme '{claim.programme_scope}', " if claim.programme_scope else ""
+    summary = f"{claim.req_type} {claim.operator} {claim.value}"
+    excerpt_hint = f' Cited excerpt: "{claim.source_excerpt}"' if claim.source_excerpt else ""
+    instructions = (
+        f"{scope_prefix}does the scholarship source text support, contradict, or leave unclear "
+        f"the extracted requirement ({summary}; mandatory={claim.is_mandatory}; "
+        f"subjective={claim.is_subjective})?{excerpt_hint}"
+    )
+    return JevChoiceQuestion(
+        question_id=claim.claim_id,
+        instructions=instructions,
+        claim_summary=summary,
+    )
 
 
 class JevEvidenceVerifier:
     provider_name = "jev"
 
-    def __init__(self, client=None):
-        self.client = client or JevClient()
+    def __init__(self, client: JevClient | None = None) -> None:
+        self.client = client or get_shared_jev_client()
 
-    async def verify_batch(self, *, snapshot, claims):
-        if not self.client.api_key or self.client.api_key == "your-typesafe-ai-jev-key-here":
-            raise EvidenceVerifierUnavailableError("Jev API key is missing")
-        outcomes = {}
+    async def verify_batch(
+        self, *, snapshot: str, claims: Sequence[VerificationClaim]
+    ) -> dict[str, VerificationOutcome]:
+        if not claims:
+            return {}
+        questions = [_build_choice_question(claim) for claim in claims]
         try:
-            for claim in claims:
-                result = await self.client.verify_evidence(
-                    claim.model_dump_json(), snapshot, [label.value for label in EvidenceLabel]
-                )
-                outcomes[claim.claim_id] = Judgment(
-                    claim_id=claim.claim_id,
-                    label=normalize_evidence_label(result.verdict),
-                    confidence=result.confidence_score,
-                    explanation=result.reasoning or "",
-                ).outcome(self.provider_name)
-        except NotImplementedError as exc:
-            raise EvidenceVerifierUnavailableError("Jev verification is unavailable") from exc
+            batch = await self.client.verify_evidence_batch(state=snapshot, questions=questions)
+        except JevUnavailableError as exc:
+            raise EvidenceVerifierUnavailableError(str(exc)) from exc
+        except JevClientError as exc:
+            raise EvidenceVerifierError(str(exc)) from exc
         except Exception as exc:
-            raise EvidenceVerifierError("Jev verification failed") from exc
+            raise EvidenceVerifierError(f"Jev verification failed: {exc}") from exc
+
+        outcomes: dict[str, VerificationOutcome] = {}
+        for claim in claims:
+            res = batch.results.get(claim.claim_id)
+            if res is None:
+                raise EvidenceVerifierError(f"Missing System One result for claim {claim.claim_id}")
+            label = normalize_evidence_label(res.verdict)
+            probs, conf = canonicalize_probabilities(res.probabilities, label, res.confidence_score)
+            outcomes[claim.claim_id] = VerificationOutcome(
+                claim_id=claim.claim_id,
+                label=label,
+                probabilities=probs,
+                confidence=conf,
+                provider_name=self.provider_name,
+                model_id=res.model_id or batch.model_id,
+                layer_used="layer3_semantic",
+                explanation=res.reasoning or "",
+            )
         return outcomes
 
 
 class DeterministicOnlyVerifier:
     provider_name = "deterministic_only"
 
-    async def verify_batch(self, *, snapshot, claims):
+    async def verify_batch(
+        self, *, snapshot: str, claims: Sequence[VerificationClaim]
+    ) -> dict[str, VerificationOutcome]:
         return {
             c.claim_id: VerificationOutcome(
                 claim_id=c.claim_id,

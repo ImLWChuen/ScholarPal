@@ -91,6 +91,9 @@ class EvidenceCheck(Base):
     source_url: Mapped[str | None] = mapped_column(String, nullable=True)
     source_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
     source_doc_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    provider_name: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    model_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    explanation: Mapped[str | None] = mapped_column(Text, nullable=True)
     admin_verdict: Mapped[str | None] = mapped_column(String, nullable=True)
     admin_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(

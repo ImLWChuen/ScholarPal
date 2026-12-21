@@ -21,6 +21,7 @@ import { parseProfileApiError } from "../api/profiles";
 import { ProposalCard } from "../components/ProposalCard";
 import { ReadinessBar } from "../components/ReadinessBar";
 import {
+  ApplicationStatusBadge,
   CoverageTierBadge,
   FreshnessBadge,
   OverallEligibilityBadge,
@@ -59,10 +60,12 @@ import type {
   SimulationOverrides,
 } from "../types/api";
 import {
+  formatDeadlineDisplay,
   formatFieldsOfStudy,
   formatScholarshipDate,
   formatStudyLevels,
   parseScholarshipCoverage,
+  resolveEffectiveApplicationStatus,
   sanitizeExternalPortalUrl,
 } from "../utils/scholarshipCoverage";
 
@@ -505,10 +508,13 @@ export const ScholarshipDetailPage: React.FC = () => {
         <div className="detail-header-main">
           <div className="header-badges">
             <span className="provider-pill">{scholarship.provider}</span>
-            {scholarship.application_cycle && (
-              <span className="cycle-pill">Cycle: {scholarship.application_cycle}</span>
-            )}
-            <FreshnessBadge status={scholarshipFreshness} />
+            <span className="cycle-pill">
+              {scholarship.application_cycle
+                ? `Cycle: ${scholarship.application_cycle}`
+                : "Cycle unknown"}
+            </span>
+            <ApplicationStatusBadge status={resolveEffectiveApplicationStatus(scholarship)} />
+            <FreshnessBadge status={scholarship.freshness_status ?? scholarshipFreshness} />
             {existingApp && (
               <StageBadge
                 stage={(existingApp.stage as ApplicationStage) ?? ApplicationStage.SAVED}
@@ -518,6 +524,18 @@ export const ScholarshipDetailPage: React.FC = () => {
 
           <h2 className="detail-title">{scholarship.title}</h2>
 
+          {resolveEffectiveApplicationStatus(scholarship) === "closed" && (
+            <div className="alert-banner warning-banner" role="status" style={{ marginTop: "0.75rem" }}>
+              <AlertTriangle size={16} aria-hidden="true" />
+              <span>
+                This scholarship intake is <strong>Closed</strong> (deadline passed or past cycle).
+                {existingApp
+                  ? " Your saved application, checklist, and notes remain preserved for reference."
+                  : " Verify the official portal before preparing a new submission."}
+              </span>
+            </div>
+          )}
+
           <div className="detail-header-meta">
             <div className="meta-pill">
               <Clock size={14} />
@@ -525,7 +543,9 @@ export const ScholarshipDetailPage: React.FC = () => {
                 Last checked:{" "}
                 <strong>
                   {formatScholarshipDate(
-                    scholarship.last_checked_at ?? scholarship.last_verified_at
+                    scholarship.last_successful_check_at ??
+                      scholarship.last_checked_at ??
+                      scholarship.last_verified_at
                   )}
                 </strong>
               </span>
@@ -544,9 +564,7 @@ export const ScholarshipDetailPage: React.FC = () => {
             <div className="meta-pill deadline">
               <span>
                 Official Deadline:{" "}
-                <strong>
-                  {scholarship.deadline ? formatScholarshipDate(scholarship.deadline) : "TBA"}
-                </strong>
+                <strong>{formatDeadlineDisplay(scholarship)}</strong>
               </span>
             </div>
           </div>
@@ -559,8 +577,16 @@ export const ScholarshipDetailPage: React.FC = () => {
               target="_blank"
               rel="noopener noreferrer"
               className="btn-portal-official"
+              style={
+                resolveEffectiveApplicationStatus(scholarship) === "closed"
+                  ? { opacity: 0.72 }
+                  : undefined
+              }
             >
-              Visit Official Portal <ExternalLink size={16} style={{ marginLeft: 6 }} />
+              {resolveEffectiveApplicationStatus(scholarship) === "closed"
+                ? "View Official Portal (Closed)"
+                : "Visit Official Portal"}{" "}
+              <ExternalLink size={16} style={{ marginLeft: 6 }} />
             </a>
           )}
           <div className="portal-rule-disclaimer">

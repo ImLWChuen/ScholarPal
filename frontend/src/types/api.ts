@@ -48,6 +48,8 @@ export enum EvidenceLabel {
  */
 export enum FreshnessStatus {
   FRESH = "fresh",
+  VERIFIED = "verified",
+  STALE = "stale",
   UNCERTAIN = "uncertain",
 }
 
@@ -167,6 +169,7 @@ export enum VersionStatus {
   APPROVED = "approved",
   REJECTED = "rejected",
   DEFERRED = "deferred",
+  ARCHIVED = "archived",
 }
 
 // ===========================================================================
@@ -207,6 +210,10 @@ export interface AdminReviewDecisionRequest {
   decision: AdminReviewDecision;
   notes?: string | null;
   expected_status?: VersionStatus | null;
+  expected_revision?: string | null;
+  acknowledge_conflicts?: boolean;
+  allow_past_deadline_publish?: boolean;
+  override_reason?: string | null;
 }
 
 /**
@@ -233,6 +240,7 @@ export interface AdminReviewDetail {
   version_id?: string | null;
   clarification_id?: string | null;
   scholarship_id: string;
+  source_id?: string | null;
   retrieval_id?: string | null;
   version_number?: number | null;
   title: string;
@@ -240,8 +248,16 @@ export interface AdminReviewDetail {
   application_cycle?: string | null;
   official_portal_url: string;
   deadline?: string | null;
+  deadline_type?: string | null;
+  application_status?: string | null;
+  deadline_passed?: boolean;
+  is_past_cycle?: boolean;
+  deadline_missing?: boolean;
   review_status: VersionStatus | string;
   freshness: FreshnessStatus | string;
+  freshness_status?: FreshnessStatus | string;
+  ai_verification_status?: "verified" | "ai_pending" | "deterministic_only" | string;
+  has_conflicts?: boolean;
   retrieved_at?: string | null;
   retrieval_status?: RetrievalStatus | string | null;
   evidence_check_count?: number;
@@ -268,8 +284,10 @@ export interface AdminReviewDraftUpdateRequest {
   description?: string | null;
   application_cycle?: string | null;
   deadline?: string | null;
+  deadline_type?: "fixed" | "rolling" | "unknown" | null;
   clear_deadline?: boolean;
   coverage_details?: ExtractedCoverageDetails | null;
+  field_restrictions?: Record<string, any> | null;
   requirements?: DraftRequirementPatch[] | null;
   required_documents?: DraftRequiredDocumentPatch[] | null;
   notes?: string | null;
@@ -284,6 +302,7 @@ export interface AdminReviewQueueItem {
   version_id?: string | null;
   clarification_id?: string | null;
   scholarship_id: string;
+  source_id?: string | null;
   retrieval_id?: string | null;
   version_number?: number | null;
   title: string;
@@ -291,8 +310,16 @@ export interface AdminReviewQueueItem {
   application_cycle?: string | null;
   official_portal_url: string;
   deadline?: string | null;
+  deadline_type?: string | null;
+  application_status?: string | null;
+  deadline_passed?: boolean;
+  is_past_cycle?: boolean;
+  deadline_missing?: boolean;
   review_status: VersionStatus | string;
   freshness: FreshnessStatus | string;
+  freshness_status?: FreshnessStatus | string;
+  ai_verification_status?: "verified" | "ai_pending" | "deterministic_only" | string;
+  has_conflicts?: boolean;
   retrieved_at?: string | null;
   retrieval_status?: RetrievalStatus | string | null;
   evidence_check_count?: number;
@@ -362,6 +389,11 @@ export interface ApplicationRead {
   scholarship_provider?: string | null;
   application_cycle?: string | null;
   scholarship_deadline?: string | null;
+  scholarship_deadline_type?: string | null;
+  scholarship_application_status?: string | null;
+  scholarship_freshness?: string | null;
+  scholarship_freshness_status?: string | null;
+  scholarship_last_checked_at?: string | null;
   official_portal_url?: string | null;
   readiness?: DocumentReadinessRead | null;
 }
@@ -891,6 +923,9 @@ export interface EvidenceCheckBase {
   probabilities?: Record<string, number>;
   confidence: number;
   evidence_excerpt?: string | null;
+  provider_name?: string | null;
+  model_id?: string | null;
+  explanation?: string | null;
   admin_verdict?: string | null;
   admin_notes?: string | null;
 }
@@ -903,6 +938,9 @@ export interface EvidenceCheckCreate {
   probabilities?: Record<string, number>;
   confidence: number;
   evidence_excerpt?: string | null;
+  provider_name?: string | null;
+  model_id?: string | null;
+  explanation?: string | null;
   admin_verdict?: string | null;
   admin_notes?: string | null;
   id?: string | null;
@@ -916,6 +954,9 @@ export interface EvidenceCheckRead {
   probabilities?: Record<string, number>;
   confidence: number;
   evidence_excerpt?: string | null;
+  provider_name?: string | null;
+  model_id?: string | null;
+  explanation?: string | null;
   admin_verdict?: string | null;
   admin_notes?: string | null;
   id: string;
@@ -1413,11 +1454,15 @@ export interface RequirementUpdate {
 }
 
 export interface RequirementVerificationInsight {
+  check_id?: string | null;
   requirement_id: string;
   jev_label?: EvidenceLabel | null;
   confidence?: number | null;
   probabilities?: Record<string, number> | null;
   evidence_excerpt?: string | null;
+  provider_name?: string | null;
+  model_id?: string | null;
+  explanation?: string | null;
   admin_verdict?: EvidenceLabel | null;
   admin_notes?: string | null;
   excerpt_location?: ExcerptLocationRead | null;
@@ -1567,9 +1612,18 @@ export interface ScholarshipRead {
   programme_key?: string | null;
   official_portal_url: string;
   deadline?: string | null;
+  deadline_type?: "fixed" | "rolling" | "unknown" | string;
   status?: ScholarshipStatus;
+  application_status?: "open" | "upcoming" | "closed" | "rolling" | "unknown" | string;
+  record_origin?: "live_crawl" | "manual_admin" | "historical" | "demo" | string;
   freshness?: FreshnessStatus;
+  freshness_status?: "fresh" | "verified" | "stale" | "uncertain" | string;
+  deadline_passed?: boolean;
+  is_past_cycle?: boolean;
+  deadline_missing?: boolean;
   last_verified_at?: string | null;
+  last_successful_check_at?: string | null;
+  last_attempted_check_at?: string | null;
   id: string;
   source_id?: string | null;
   created_at: string;
@@ -1582,6 +1636,7 @@ export interface ScholarshipRead {
   fields_of_study?: string[];
   last_checked_at?: string | null;
   last_reviewed_at?: string | null;
+  last_reviewed_by?: string | null;
 }
 
 export interface ScholarshipUpdate {

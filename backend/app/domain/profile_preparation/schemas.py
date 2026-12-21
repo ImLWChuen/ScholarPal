@@ -150,9 +150,8 @@ class StudentProfileCreate(StudentProfileBase):
 
 
 class StudentProfileCreateRequest(BaseModel):
-    """Request schema for creating a student profile (user_id derived from auth token)."""
+    """Request schema for creating a student profile (user_id and id generated server-side)."""
 
-    id: str | None = None
     study_level: str | None = None
     education_level: str | None = None
     nationality: str | None = None

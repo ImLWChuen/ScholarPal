@@ -16,6 +16,7 @@ import {
   getMyProfile,
 } from "../api/profiles";
 import { Badge, Button, Card, Input } from "../components/ui";
+import { formatMytDate } from "../utils/mytDate";
 import { applicationKeys } from "../features/applications/hooks";
 import { taskKeys } from "../features/applications/taskHooks";
 import { comparisonKeys } from "../features/comparison/hooks";
@@ -84,8 +85,8 @@ function ResultCard({ result }: { result: EligibilityEvaluationResult }) {
       </ul>
       <div className="eligibility-meta">
         <span>{result.freshness ?? "Freshness unknown"}</span>
-        <span>{result.last_verified_at ? `Verified ${new Date(result.last_verified_at).toLocaleDateString()}` : "Not verified"}</span>
-        <span>{result.deadline ? `Deadline ${new Date(result.deadline).toLocaleDateString()}` : "No deadline listed"}</span>
+        <span>{result.last_verified_at ? `Verified ${formatMytDate(result.last_verified_at, "Not verified", { includeZone: true })}` : "Not verified"}</span>
+        <span>{result.deadline ? `Deadline ${formatMytDate(result.deadline, "Unknown deadline", { includeZone: true })}` : "Unknown deadline"}</span>
       </div>
       <p className="eligibility-disclaimer">This result reflects recorded requirements and does not guarantee selection.</p>
     </Card>
@@ -135,7 +136,10 @@ export function EligibilityPage() {
   const [studyLevel, setStudyLevel] = useState("");
   const [proposal, setProposal] = useState<ProfileChangeProposalResponse | null>(null);
   const [confirmationMessage, setConfirmationMessage] = useState("");
-  const scholarships = useQuery({ queryKey: eligibilityKeys.publishedList(), queryFn: listPublishedScholarships });
+  const scholarships = useQuery({
+    queryKey: eligibilityKeys.publishedList(),
+    queryFn: () => listPublishedScholarships(),
+  });
   const profile = useQuery({ queryKey: profileKeys.me(), queryFn: getMyProfile, retry: false });
   const profileMissing =
     (profile.isSuccess && profile.data === null) ||

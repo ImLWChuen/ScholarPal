@@ -18,7 +18,15 @@ async def test_public_catalogue_lists_approved_non_demo_scholarships(
             (await db.scalars(select(Scholarship.id).where(Scholarship.is_demo.is_(True)))).all()
         )
 
-    response = await async_client.get("/api/v1/scholarships")
+    default_response = await async_client.get("/api/v1/scholarships")
+    assert default_response.status_code == 200
+    default_ids = {item["id"] for item in default_response.json()}
+    # Seeded historical/past-deadline 2026 samples and demos are hidden by default
+    assert JPA_ID not in default_ids
+    assert "sch-petronas-pesp-2026" not in default_ids
+    assert not default_ids.intersection(demo_ids)
+
+    response = await async_client.get("/api/v1/scholarships?include_closed=true")
     assert response.status_code == 200
     ids = {item["id"] for item in response.json()}
     assert JPA_ID in ids
@@ -56,7 +64,7 @@ async def test_public_catalogue_hydrates_approved_coverage_bond_and_hides_draft_
         await _seed_sample_database(db)
         ret = Retrieval(
             id="ret-bnm-live-1",
-            source_id="src-bank-negara-malaysia",
+            source_id="src-kuok-foundation",
             url="https://www.bnm.gov.my/careers/scholarships",
             status=RetrievalStatus.SUCCESS.value,
             http_status_code=200,
@@ -64,7 +72,7 @@ async def test_public_catalogue_hydrates_approved_coverage_bond_and_hides_draft_
         )
         sch = Scholarship(
             id="sch-bnm-kijang-live",
-            source_id="src-bank-negara-malaysia",
+            source_id="src-kuok-foundation",
             title="BNM Kijang Scholarship",
             provider="Bank Negara Malaysia",
             programme_key="bnm-kijang-live",
@@ -103,7 +111,7 @@ async def test_public_catalogue_hydrates_approved_coverage_bond_and_hides_draft_
         )
         draft_only_sch = Scholarship(
             id="sch-unapproved-draft-only",
-            source_id="src-bank-negara-malaysia",
+            source_id="src-kuok-foundation",
             title="Draft Only Scholarship",
             provider="Bank Negara Malaysia",
             programme_key="bnm-draft-only",
@@ -243,7 +251,7 @@ async def test_catalogue_recognizes_prefixed_cycle_and_preserves_null_version_de
         old_deadline = datetime(2026, 8, 31, 23, 59, tzinfo=UTC)
         sch = Scholarship(
             id="sch-fy-prefixed-null-deadline",
-            source_id="src-bank-negara-malaysia",
+            source_id="src-kuok-foundation",
             title="BNM Prefixed Cycle Scholarship",
             provider="Bank Negara Malaysia",
             programme_key="bnm-prefixed-cycle",
@@ -374,7 +382,7 @@ async def test_catalogue_resolves_and_filters_study_levels(async_client, async_d
         db.add_all([pg_ret, pg_sch, pg_ver, alias_sch, alias_ver, alias_req])
         await db.commit()
 
-    all_res = await async_client.get("/api/v1/scholarships")
+    all_res = await async_client.get("/api/v1/scholarships?include_closed=true")
     assert all_res.status_code == 200
     by_id = {item["id"]: item for item in all_res.json()}
     assert by_id["sch-khazanah-global-2026"]["study_levels"] == ["Undergraduate"]
@@ -383,11 +391,15 @@ async def test_catalogue_resolves_and_filters_study_levels(async_client, async_d
     assert by_id["sch-jpa-pil-2026"]["study_levels"] == ["Postgraduate"]
     assert by_id["sch-alias-levels-2026"]["study_levels"] == ["Pre-University", "Undergraduate"]
 
-    pg_res = await async_client.get("/api/v1/scholarships?study_level=Postgraduate")
+    pg_res = await async_client.get(
+        "/api/v1/scholarships?study_level=Postgraduate&include_closed=true"
+    )
     assert pg_res.status_code == 200
     assert [item["id"] for item in pg_res.json()] == ["sch-jpa-pil-2026"]
 
-    preu_res = await async_client.get("/api/v1/scholarships?study_level=Pre-University")
+    preu_res = await async_client.get(
+        "/api/v1/scholarships?study_level=Pre-University&include_closed=true"
+    )
     assert preu_res.status_code == 200
     preu_ids = {item["id"] for item in preu_res.json()}
     assert {"sch-jpa-ppn-2026", "sch-petronas-pesp-2026", "sch-alias-levels-2026"} <= preu_ids
@@ -518,7 +530,7 @@ async def test_catalogue_extracts_verbatim_coverage_without_synthesis(
             )
         await db.commit()
 
-    res = await async_client.get("/api/v1/scholarships")
+    res = await async_client.get("/api/v1/scholarships?include_closed=true")
     assert res.status_code == 200
     by_id = {item["id"]: item for item in res.json()}
 
@@ -702,7 +714,7 @@ async def test_catalogue_url_fallback_and_structured_study_levels(async_client, 
         db.add(
             Retrieval(
                 id="ret-bnm-hub",
-                source_id="src-bank-negara-malaysia",
+                source_id="src-kuok-foundation",
                 url=shared_url,
                 status=RetrievalStatus.SUCCESS.value,
                 http_status_code=200,
@@ -717,7 +729,7 @@ async def test_catalogue_url_fallback_and_structured_study_levels(async_client, 
             [
                 Scholarship(
                     id="sch-bnm-preu-raw",
-                    source_id="src-bank-negara-malaysia",
+                    source_id="src-kuok-foundation",
                     title="Kijang Pre-University Scholarship",
                     provider="Bank Negara Malaysia",
                     programme_key="bnm-kijang-preu",
@@ -728,7 +740,7 @@ async def test_catalogue_url_fallback_and_structured_study_levels(async_client, 
                 ),
                 Scholarship(
                     id="sch-bnm-ug-raw",
-                    source_id="src-bank-negara-malaysia",
+                    source_id="src-kuok-foundation",
                     title="Kijang Undergraduate Scholarship",
                     provider="Bank Negara Malaysia",
                     programme_key="bnm-kijang-ug",
@@ -938,7 +950,7 @@ async def test_catalogue_edge_cases_negation_hub_isolation_and_colon_fields(
         db.add(
             Retrieval(
                 id="ret-mixed-hub",
-                source_id="src-bank-negara-malaysia",
+                source_id="src-kuok-foundation",
                 url=mixed_url,
                 status=RetrievalStatus.SUCCESS.value,
                 http_status_code=200,
@@ -949,7 +961,7 @@ async def test_catalogue_edge_cases_negation_hub_isolation_and_colon_fields(
             [
                 Scholarship(
                     id="sch-mixed-keyed",
-                    source_id="src-bank-negara-malaysia",
+                    source_id="src-kuok-foundation",
                     title="BNM Mixed Programme A",
                     provider="Bank Negara Malaysia",
                     programme_key="bnm-mixed-a",
@@ -960,7 +972,7 @@ async def test_catalogue_edge_cases_negation_hub_isolation_and_colon_fields(
                 ),
                 Scholarship(
                     id="sch-mixed-unkeyed",
-                    source_id="src-bank-negara-malaysia",
+                    source_id="src-kuok-foundation",
                     title="BNM Mixed Programme B",
                     provider="Bank Negara Malaysia",
                     programme_key=None,
@@ -976,7 +988,7 @@ async def test_catalogue_edge_cases_negation_hub_isolation_and_colon_fields(
         # inference while preserving their own approved coverage fields.
         hub_ret = Retrieval(
             id="ret-shared-linked-hub",
-            source_id="src-bank-negara-malaysia",
+            source_id="src-kuok-foundation",
             url="https://www.bnm.gov.my/careers/linked-hub",
             status=RetrievalStatus.SUCCESS.value,
             http_status_code=200,
@@ -984,7 +996,7 @@ async def test_catalogue_edge_cases_negation_hub_isolation_and_colon_fields(
         )
         sch_hub_a = Scholarship(
             id="sch-linked-hub-a",
-            source_id="src-bank-negara-malaysia",
+            source_id="src-kuok-foundation",
             title="Linked Hub Programme A",
             provider="Bank Negara Malaysia",
             programme_key="linked-hub-a",
@@ -995,7 +1007,7 @@ async def test_catalogue_edge_cases_negation_hub_isolation_and_colon_fields(
         )
         sch_hub_b = Scholarship(
             id="sch-linked-hub-b",
-            source_id="src-bank-negara-malaysia",
+            source_id="src-kuok-foundation",
             title="Linked Hub Programme B",
             provider="Bank Negara Malaysia",
             programme_key="linked-hub-b",
@@ -1026,7 +1038,7 @@ async def test_catalogue_edge_cases_negation_hub_isolation_and_colon_fields(
         db.add_all([hub_ret, sch_hub_a, sch_hub_b, ver_hub_a, ver_hub_b])
         await db.commit()
 
-    res = await async_client.get("/api/v1/scholarships")
+    res = await async_client.get("/api/v1/scholarships?include_closed=true")
     assert res.status_code == 200
     by_id = {item["id"]: item for item in res.json()}
 
@@ -1059,7 +1071,7 @@ async def test_list_published_catalogue_caps_study_level_scan_budget(async_db, m
             rows.append(
                 Scholarship(
                     id=f"sch-scan-{idx}",
-                    source_id="src-bank-negara-malaysia",
+                    source_id="src-kuok-foundation",
                     title=title,
                     provider="Bank Negara Malaysia",
                     programme_key=f"scan-{idx}",

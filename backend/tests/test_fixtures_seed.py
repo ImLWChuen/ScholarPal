@@ -55,7 +55,7 @@ def sync_session() -> Session:
 
 def test_fixture_source_counts():
     """Verify source fixtures count and demo configurations."""
-    assert len(FIXTURE_SOURCES) == 5
+    assert len(FIXTURE_SOURCES) == 4
     for src in FIXTURE_SOURCES:
         assert src["config"].get("is_demo") is True
         assert src["is_active"] is True

@@ -15,6 +15,7 @@ from sqlalchemy import (
     Index,
     String,
     Text,
+    event,
     func,
     text,
 )
@@ -49,6 +50,10 @@ class Reminder(Base):
     message: Mapped[str] = mapped_column(String, nullable=False)
     is_sent: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, index=True)
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    is_cancelled: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False, index=True
+    )
+    suppressed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -119,6 +124,16 @@ class AuditLog(Base):
     timestamp: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
     )
+
+
+@event.listens_for(AuditLog, "before_update")
+def _prevent_audit_log_update(mapper: Any, connection: Any, target: AuditLog) -> None:
+    raise ValueError("AuditLog is strictly append-only; updates are forbidden.")
+
+
+@event.listens_for(AuditLog, "before_delete")
+def _prevent_audit_log_delete(mapper: Any, connection: Any, target: AuditLog) -> None:
+    raise ValueError("AuditLog is strictly append-only; deletions are forbidden.")
 
 
 class SupportReport(Base):

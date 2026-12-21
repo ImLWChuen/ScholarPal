@@ -2,6 +2,7 @@ import React from "react";
 import { Clock3 } from "lucide-react";
 import { Button } from "../../components/ui";
 import type { ProposalCardBlock } from "../../types/api";
+import { formatMytTime } from "../../utils/mytDate";
 import { WhatIfDiffCard } from "./WhatIfDiffCard";
 
 interface ChatProposalCardProps {
@@ -28,7 +29,7 @@ export const ProposalCard: React.FC<ChatProposalCardProps> = ({
         </div>
         <span className="eligibility-countdown">
           <Clock3 size={14} aria-hidden="true" />
-          Expires {new Date(block.expires_at).toLocaleTimeString()}
+          Expires {formatMytTime(block.expires_at)}
         </span>
       </div>
 

@@ -109,16 +109,3 @@ class Requirement(Base):
     __table_args__ = (
         UniqueConstraint("scholarship_version_id", "id", name="uq_requirements_version_id"),
     )
-
-
-class EligibilityRule(Base):
-    """Legacy compatibility model for existing prototype rules."""
-
-    __tablename__ = "eligibility_rules"
-
-    id: Mapped[str] = mapped_column(String, primary_key=True)
-    scholarship_id: Mapped[str] = mapped_column(String, index=True, nullable=False)
-    criterion_code: Mapped[str] = mapped_column(String, nullable=False)
-    rule_type: Mapped[str] = mapped_column(String, nullable=False)
-    rule_parameters: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
-    is_mandatory: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)

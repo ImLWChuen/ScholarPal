@@ -9,12 +9,12 @@ from collections import Counter, defaultdict
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.db import AsyncSessionLocal
 from app.domain.applications_interviews.models import Application, ApplicationStage, ApplicationTask
-from app.domain.audit_notifications.models import AuditLog, Notification, Reminder
+from app.domain.audit_notifications.models import AuditLog, Notification
 from app.domain.eligibility_impact.engine import evaluate_requirements
 from app.domain.eligibility_impact.models import Requirement
 from app.domain.eligibility_impact.registry import ProfileView, RequirementView
@@ -23,6 +23,7 @@ from app.domain.profile_preparation.models import StudentProfile
 from app.domain.scholarship_discovery.models import ScholarshipVersion, VersionStatus
 from app.repositories.audit_repository import audit_log_repository
 from app.services.eligibility_service import compare_profiles
+from app.services.reminder_service import suppress_pending_deadline_reminders
 
 logger = logging.getLogger(__name__)
 REASSESSMENT_NOTIFICATION_TYPE = "scholarship_reassessment"
@@ -287,15 +288,12 @@ async def reassess_after_publish(
                     )
                     if existing is None:
                         if deadline_changed:
-                            await db.execute(
-                                delete(Reminder).where(
-                                    Reminder.application_id == app.id,
-                                    Reminder.reminder_type == "deadline",
-                                    Reminder.is_sent.is_(False),
-                                    Reminder.reminder_key.is_not(None),
-                                    Reminder.reminder_key.like(f"deadline:{app.id}:%"),
-                                    Reminder.created_at <= published_cutoff,
-                                )
+                            await suppress_pending_deadline_reminders(
+                                db,
+                                application_id=app.id,
+                                user_id=user_id,
+                                reason="deadline_changed",
+                                created_at_cutoff=published_cutoff,
                             )
                         db.add(
                             ApplicationTask(

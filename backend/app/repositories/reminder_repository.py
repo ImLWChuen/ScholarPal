@@ -21,9 +21,12 @@ class ReminderRepository(ScopedRepository[Reminder]):
         limit: int = 100,
         *,
         include_sent: bool = True,
+        include_cancelled: bool = False,
     ) -> list[Reminder]:
         stmt = select(self.model).order_by(self.model.remind_at.asc())
         stmt = self.apply_ownership_scope(stmt, user_id)
+        if not include_cancelled:
+            stmt = stmt.where(self.model.is_cancelled.is_(False))
         if not include_sent:
             stmt = stmt.where(self.model.is_sent.is_(False))
         stmt = stmt.offset(skip).limit(limit)

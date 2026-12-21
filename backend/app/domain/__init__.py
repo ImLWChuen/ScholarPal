@@ -15,7 +15,6 @@ from app.domain.audit_notifications.models import (
 )
 from app.domain.comparison.models import ComparisonSet
 from app.domain.eligibility_impact.models import (
-    EligibilityRule,
     ProfileChangeProposal,
     Requirement,
 )
@@ -26,6 +25,7 @@ from app.domain.extraction_review.models import (
 )
 from app.domain.profile_preparation.models import (
     OAuthAccount,
+    RefreshSession,
     StudentProfile,
     User,
     UserRole,
@@ -39,9 +39,14 @@ from app.domain.scholarship_discovery.models import (
     VersionStatus,
 )
 from app.domain.shared_enums import (
+    ApplicationStatus,
+    CrawlMode,
+    CrawlOutcome,
+    DeadlineType,
     EvidenceLabel,
     FreshnessStatus,
     OverallEligibility,
+    RecordOrigin,
     RequirementOutcome,
     RetrievalStatus,
     ScholarshipStatus,
@@ -53,6 +58,7 @@ __all__ = [
     # Models
     "User",
     "OAuthAccount",
+    "RefreshSession",
     "StudentProfile",
     "Source",
     "Retrieval",
@@ -60,7 +66,6 @@ __all__ = [
     "Scholarship",
     "ScholarshipVersion",
     "Requirement",
-    "EligibilityRule",
     "ProfileChangeProposal",
     "RequiredDocument",
     "EvidenceCheck",
@@ -87,5 +92,10 @@ __all__ = [
     "StudyLevel",
     "FreshnessStatus",
     "ScholarshipStatus",
+    "DeadlineType",
+    "ApplicationStatus",
+    "RecordOrigin",
     "RetrievalStatus",
+    "CrawlMode",
+    "CrawlOutcome",
 ]

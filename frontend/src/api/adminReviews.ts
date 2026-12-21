@@ -2,6 +2,22 @@ import { apiClient } from "./client";
 import { EvidenceLabel, FreshnessStatus, RetrievalStatus, VersionStatus } from "../types";
 
 export type AdminReviewDecision = "approve" | "reject" | "defer";
+export type ReextractProvider = "auto" | "gemini" | "ollama" | "offline";
+export type AdminTriageStatus =
+  | "pending_review"
+  | "ai_pending"
+  | "conflicts"
+  | "deferred"
+  | "published"
+  | "approved"
+  | "rejected"
+  | "archived"
+  | "freshness_uncertain"
+  | "deadline_passed"
+  | "needs_clarification"
+  | "draft"
+  | "pending"
+  | "all";
 
 export interface AdminReviewAuditEntryDto {
   id: string;
@@ -124,6 +140,9 @@ export interface AdminReviewEvidenceCheckDto {
   source_url?: string | null;
   source_type?: string | null;
   source_doc_hash?: string | null;
+  provider_name?: string | null;
+  model_id?: string | null;
+  explanation?: string | null;
   admin_verdict: string | null;
   admin_notes: string | null;
   created_at: string;
@@ -134,6 +153,7 @@ export interface AdminReviewQueueItemDto {
   version_id: string | null;
   clarification_id?: string | null;
   scholarship_id: string;
+  source_id?: string | null;
   retrieval_id: string | null;
   version_number: number | null;
   title: string;
@@ -141,7 +161,14 @@ export interface AdminReviewQueueItemDto {
   application_cycle: string | null;
   official_portal_url: string;
   deadline: string | null;
+  deadline_type?: string;
+  effective_application_status?: string;
+  deadline_passed?: boolean;
+  is_past_cycle?: boolean;
+  deadline_missing?: boolean;
   review_status: VersionStatus | string;
+  ai_verification_status?: "verified" | "ai_pending" | "deterministic_only" | string;
+  has_conflicts?: boolean;
   freshness: FreshnessStatus | string;
   retrieved_at: string | null;
   retrieval_status: RetrievalStatus | string | null;
@@ -171,12 +198,23 @@ export interface NumericPrecheckDto {
   explanation: string;
 }
 
-export type RequirementVerificationInsightDto = Pick<AdminReviewEvidenceCheckDto,
-  "evidence_excerpt" | "admin_notes" | "source_doc_id" | "source_url" | "source_type" | "source_doc_hash"> & {
+export type RequirementVerificationInsightDto = Pick<
+  AdminReviewEvidenceCheckDto,
+  | "evidence_excerpt"
+  | "admin_notes"
+  | "source_doc_id"
+  | "source_url"
+  | "source_type"
+  | "source_doc_hash"
+  | "provider_name"
+  | "model_id"
+  | "explanation"
+> & {
   requirement_id: string;
+  check_id?: string | null;
   admin_verdict: EvidenceLabel | null;
   jev_label: EvidenceLabel | null;
-  probabilities: Record<string,number> | null;
+  probabilities: Record<string, number> | null;
   confidence: number | null;
   excerpt_location: ExcerptLocationDto | null;
   numeric_precheck: NumericPrecheckDto | null;
@@ -211,10 +249,104 @@ export function reverifyAdminReview(versionId: string) {
     {method:"POST"});
 }
 
-export function reextractAdminRetrieval(retrievalId: string, force = true) {
+export function reextractAdminRetrieval(
+  retrievalId: string,
+  force = true,
+  provider: ReextractProvider = "auto"
+) {
   return apiClient<RetrievalReextractResponseDto>(
-    `/api/v1/admin/retrievals/${encodeURIComponent(retrievalId)}/reextract?force=${force ? "true" : "false"}`,
+    `/api/v1/admin/retrievals/${encodeURIComponent(retrievalId)}/reextract?force=${
+      force ? "true" : "false"
+    }&provider=${encodeURIComponent(provider)}`,
     { method: "POST" }
+  );
+}
+
+export interface AdminEvidenceOverrideRequestDto {
+  admin_verdict: EvidenceLabel;
+  admin_notes: string;
+}
+
+export interface AdminVersionDiffFieldChangeDto {
+  field: string;
+  before: unknown;
+  after: unknown;
+}
+
+export interface AdminVersionDiffDto {
+  candidate_version_id: string;
+  scholarship_id: string;
+  baseline_version_id: string | null;
+  baseline_cycle: string | null;
+  baseline_version_number: number | null;
+  field_changes: AdminVersionDiffFieldChangeDto[];
+  requirements_added: Record<string, unknown>[];
+  requirements_removed: Record<string, unknown>[];
+  requirements_changed: { before: Record<string, unknown>; after: Record<string, unknown> }[];
+  documents_added: Record<string, unknown>[];
+  documents_removed: Record<string, unknown>[];
+  documents_changed: { before: Record<string, unknown>; after: Record<string, unknown> }[];
+  conflict_warnings: ExtractionWarningDto[];
+}
+
+export interface AdminVersionHistoryItemDto {
+  version_id: string;
+  scholarship_id: string;
+  application_cycle: string;
+  version_number: number;
+  title: string;
+  status: VersionStatus;
+  ai_verification_status?: string;
+  deadline: string | null;
+  approved_by: string | null;
+  approved_at: string | null;
+  parent_version_id: string | null;
+  created_at: string;
+}
+
+export function overrideEvidenceCheck(
+  versionId: string,
+  checkId: string,
+  payload: AdminEvidenceOverrideRequestDto
+) {
+  return apiClient<AdminReviewDetailDto>(
+    `/api/v1/admin/reviews/${encodeURIComponent(versionId)}/evidence-checks/${encodeURIComponent(
+      checkId
+    )}/override`,
+    { method: "POST", body: JSON.stringify(payload) }
+  );
+}
+
+export function getAdminVersionDiff(versionId: string) {
+  return apiClient<AdminVersionDiffDto>(
+    `/api/v1/admin/reviews/${encodeURIComponent(versionId)}/diff`
+  );
+}
+
+export function cloneAdminVersionToDraft(versionId: string, notes?: string) {
+  return apiClient<AdminReviewDetailDto>(
+    `/api/v1/admin/reviews/${encodeURIComponent(versionId)}/clone-draft`,
+    { method: "POST", body: JSON.stringify({ notes: notes || null }) }
+  );
+}
+
+export function archiveAdminVersion(versionId: string, notes?: string) {
+  return apiClient<AdminReviewDetailDto>(
+    `/api/v1/admin/reviews/${encodeURIComponent(versionId)}/archive`,
+    { method: "POST", body: JSON.stringify({ notes: notes || null }) }
+  );
+}
+
+export function listScholarshipVersionHistory(scholarshipId: string) {
+  return apiClient<AdminVersionHistoryItemDto[]>(
+    `/api/v1/admin/reviews/scholarships/${encodeURIComponent(scholarshipId)}/versions`
+  );
+}
+
+export function rollbackAdminVersion(versionId: string, notes?: string) {
+  return apiClient<AdminReviewDetailDto>(
+    `/api/v1/admin/reviews/${encodeURIComponent(versionId)}/rollback`,
+    { method: "POST", body: JSON.stringify({ notes: notes || null }) }
   );
 }
 
@@ -245,6 +377,8 @@ export interface AdminReviewDecisionRequestDto {
   decision: AdminReviewDecision;
   notes?: string | null;
   acknowledge_conflicts?: boolean;
+  allow_past_deadline_publish?: boolean;
+  override_reason?: string | null;
   expected_revision?: string;
   expected_status?: VersionStatus | null;
 }
@@ -262,11 +396,25 @@ export interface AdminReviewDecisionResponseDto {
   notes: string | null;
 }
 
+export type CrawlModeDto = "automated" | "manual_import_only";
+
+export type CrawlOutcomeDto =
+  | "success_with_items"
+  | "success_no_change"
+  | "empty_unexpected"
+  | "blocked_403"
+  | "timeout"
+  | "parse_error"
+  | "network_error";
+
 export interface RetrievalHistoryItemDto {
   id: string;
   source_id: string;
   url: string;
   status: RetrievalStatus | string;
+  outcome?: CrawlOutcomeDto | string | null;
+  retrieval_origin?: string | null;
+  item_count?: number | null;
   http_status_code: number | null;
   error: string | null;
   content_hash: string | null;
@@ -276,18 +424,77 @@ export interface RetrievalHistoryItemDto {
 
 export interface RetrievalSourceSummaryDto {
   source_id: string;
+  portal_key?: string | null;
   source_name: string;
   base_url: string;
+  seed_urls?: string[];
+  spider_name?: string | null;
+  crawl_mode?: CrawlModeDto;
+  schedule?: string;
   is_active: boolean;
+  consecutive_failures?: number;
+  last_attempted_at?: string | null;
+  last_successful_at?: string | null;
+  last_outcome?: CrawlOutcomeDto | null;
+  last_http_status?: number | null;
+  last_error_summary?: string | null;
+  last_item_count?: number | null;
+  admin_notes?: string | null;
+  is_running?: boolean;
+  locked_until?: string | null;
+  active_run_id?: string | null;
   total_retrievals: number;
   success_count: number;
   failed_count: number;
   latest_retrieved_at: string | null;
 }
 
+export interface AdminSourceUpdateRequestDto {
+  is_active?: boolean;
+  schedule?: string;
+  crawl_mode?: CrawlModeDto;
+  admin_notes?: string | null;
+  seed_urls?: string[];
+}
+
+export interface AdminCrawlTriggerResponseDto {
+  run_id: string;
+  source_id: string;
+  portal_key?: string | null;
+  spider_name: string;
+  status: string;
+  started_at: string;
+}
+
+export interface AdminCrawlRunStatusDto {
+  run_id: string;
+  source_id: string;
+  portal_key?: string | null;
+  spider_name?: string | null;
+  status: "running" | "completed" | "failed" | string;
+  outcome?: CrawlOutcomeDto | null;
+  error?: string | null;
+  started_at?: string | null;
+  finished_at?: string | null;
+}
+
+export interface ManualImportResponseDto {
+  retrieval_id: string;
+  source_id: string;
+  url: string;
+  outcome: CrawlOutcomeDto | string;
+  content_hash: string;
+  claim_status: string;
+  created_version_ids: string[];
+  clarification_ids: string[];
+  extracted_chars: number;
+}
+
 export async function listAdminReviews(params?: {
-  status?: VersionStatus | "needs_clarification" | "all";
+  status?: VersionStatus | AdminTriageStatus | string;
   provider?: string;
+  source_id?: string;
+  q?: string;
   skip?: number;
   limit?: number;
 }): Promise<AdminReviewQueueItemDto[]> {
@@ -299,6 +506,12 @@ export async function listAdminReviews(params?: {
   }
   if (params?.provider) {
     search.set("provider", params.provider);
+  }
+  if (params?.source_id) {
+    search.set("source_id", params.source_id);
+  }
+  if (params?.q && params.q.trim()) {
+    search.set("q", params.q.trim());
   }
   if (params?.skip !== undefined) {
     search.set("skip", String(params.skip));
@@ -335,6 +548,97 @@ export async function submitAdminReviewDecision(
 
 export async function listRetrievalSources(): Promise<RetrievalSourceSummaryDto[]> {
   return apiClient<RetrievalSourceSummaryDto[]>("/api/v1/ingestion/sources");
+}
+
+export async function listAdminSources(): Promise<RetrievalSourceSummaryDto[]> {
+  return apiClient<RetrievalSourceSummaryDto[]>("/api/v1/admin/sources");
+}
+
+export async function syncAdminSources(): Promise<{ inserted: number; preserved: number }> {
+  return apiClient<{ inserted: number; preserved: number }>("/api/v1/admin/sources/sync", {
+    method: "POST",
+  });
+}
+
+export async function updateAdminSource(
+  sourceId: string,
+  payload: AdminSourceUpdateRequestDto
+): Promise<RetrievalSourceSummaryDto> {
+  return apiClient<RetrievalSourceSummaryDto>(
+    `/api/v1/admin/sources/${encodeURIComponent(sourceId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export async function triggerAdminSourceCrawl(
+  sourceId: string
+): Promise<AdminCrawlTriggerResponseDto> {
+  return apiClient<AdminCrawlTriggerResponseDto>(
+    `/api/v1/admin/sources/${encodeURIComponent(sourceId)}/crawl`,
+    { method: "POST" }
+  );
+}
+
+export async function getAdminCrawlRunStatus(
+  sourceId: string,
+  runId: string
+): Promise<AdminCrawlRunStatusDto> {
+  return apiClient<AdminCrawlRunStatusDto>(
+    `/api/v1/admin/sources/${encodeURIComponent(sourceId)}/runs/${encodeURIComponent(runId)}`
+  );
+}
+
+export async function manualImportUrl(
+  sourceId: string,
+  payload: { url: string; title?: string; application_cycle?: string }
+): Promise<ManualImportResponseDto> {
+  return apiClient<ManualImportResponseDto>(
+    `/api/v1/admin/sources/${encodeURIComponent(sourceId)}/import/url`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export async function manualImportSnapshot(
+  sourceId: string,
+  payload: {
+    url: string;
+    content: string;
+    content_format: "html" | "text";
+    title?: string;
+    application_cycle?: string;
+  }
+): Promise<ManualImportResponseDto> {
+  return apiClient<ManualImportResponseDto>(
+    `/api/v1/admin/sources/${encodeURIComponent(sourceId)}/import/snapshot`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export async function manualImportPdf(
+  sourceId: string,
+  payload: { file: File; url: string; title?: string; application_cycle?: string }
+): Promise<ManualImportResponseDto> {
+  const form = new FormData();
+  form.append("file", payload.file);
+  form.append("url", payload.url);
+  if (payload.title) form.append("title", payload.title);
+  if (payload.application_cycle) form.append("application_cycle", payload.application_cycle);
+  return apiClient<ManualImportResponseDto>(
+    `/api/v1/admin/sources/${encodeURIComponent(sourceId)}/import/pdf`,
+    {
+      method: "POST",
+      body: form,
+    }
+  );
 }
 
 export async function listRetrievalHistory(params?: {

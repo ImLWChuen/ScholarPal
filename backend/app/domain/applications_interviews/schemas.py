@@ -53,9 +53,8 @@ class ApplicationCreate(ApplicationBase):
 
 
 class ApplicationCreateRequest(BaseModel):
-    """Request schema for creating an application (student_id derived from auth token)."""
+    """Request schema for creating an application (student_id and id generated server-side)."""
 
-    id: str | None = None
     scholarship_id: str
     stage: ApplicationStage = ApplicationStage.SAVED
     submitted_at: datetime | None = None
@@ -84,6 +83,11 @@ class ApplicationRead(ApplicationBase):
     scholarship_provider: str | None = None
     application_cycle: str | None = None
     scholarship_deadline: datetime | None = None
+    scholarship_deadline_type: str | None = None
+    scholarship_application_status: str | None = None
+    scholarship_freshness: str | None = None
+    scholarship_freshness_status: str | None = None
+    scholarship_last_checked_at: datetime | None = None
     official_portal_url: str | None = None
     readiness: DocumentReadinessRead | None = None
 
@@ -107,7 +111,7 @@ class ApplicationTaskBase(BaseModel):
 
 
 class ApplicationTaskCreate(ApplicationTaskBase):
-    id: str | None = None
+    """Server generates task primary key."""
 
 
 class ApplicationTaskUpdate(BaseModel):
@@ -149,7 +153,6 @@ class DocumentChecklistItemCreate(DocumentChecklistItemBase):
 class DocumentChecklistItemCreateRequest(BaseModel):
     """Request schema for creating a checklist item under an application."""
 
-    id: str | None = None
     required_document_id: str
     file_path: str | None = None
     file_name: str | None = None
@@ -237,7 +240,7 @@ class InterviewBase(BaseModel):
 
 
 class InterviewCreate(InterviewBase):
-    id: str | None = None
+    """Server generates interview primary key."""
 
 
 class InterviewUpdate(BaseModel):
@@ -299,7 +302,6 @@ class AwardOfferBase(BaseModel):
 
 
 class AwardOfferCreate(AwardOfferBase):
-    id: str | None = None
     currency: str = Field(default="MYR", min_length=3, max_length=3)
 
     @field_validator("currency", mode="before")

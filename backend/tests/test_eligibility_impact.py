@@ -425,7 +425,13 @@ async def test_what_if_counts_empty_unchanged_and_excludes_demo_but_includes_ope
         all_results = await evaluate_many(db, STUDENT_ID, profile, "all")
         ids = {item.scholarship_id for item in all_results.items}
         assert "sch-demo-hidden" not in ids
-        assert PETRONAS_ID in ids
+        # Historical / expired seeded 2026 samples are excluded by default discovery
+        assert PETRONAS_ID not in ids
+
+        all_with_closed = await evaluate_many(db, STUDENT_ID, profile, "all", include_closed=True)
+        closed_ids = {item.scholarship_id for item in all_with_closed.items}
+        assert "sch-demo-hidden" not in closed_ids
+        assert PETRONAS_ID in closed_ids
 
         empty_version = await evaluate_scholarship(
             db,

@@ -8,8 +8,11 @@ import type {
   ScholarshipRead,
 } from "../types/api";
 
-export async function listPublishedScholarships(): Promise<ScholarshipRead[]> {
-  return apiClient<ScholarshipRead[]>("/api/v1/scholarships?limit=200");
+export async function listPublishedScholarships(
+  includeClosed = false
+): Promise<ScholarshipRead[]> {
+  const suffix = includeClosed ? "&include_closed=true" : "";
+  return apiClient<ScholarshipRead[]>(`/api/v1/scholarships?limit=200${suffix}`);
 }
 
 export async function getPublishedScholarship(scholarshipId: string): Promise<ScholarshipRead> {
@@ -39,6 +42,9 @@ export async function getSavedEligibility(): Promise<EligibilityEvaluationBatch>
   return apiClient<EligibilityEvaluationBatch>("/api/v1/eligibility/saved");
 }
 
-export async function getPublishedEligibility(): Promise<EligibilityEvaluationBatch> {
-  return apiClient<EligibilityEvaluationBatch>("/api/v1/eligibility/published?limit=100");
+export async function getPublishedEligibility(
+  includeClosed = false
+): Promise<EligibilityEvaluationBatch> {
+  const suffix = includeClosed ? "&include_closed=true" : "";
+  return apiClient<EligibilityEvaluationBatch>(`/api/v1/eligibility/published?limit=100${suffix}`);
 }

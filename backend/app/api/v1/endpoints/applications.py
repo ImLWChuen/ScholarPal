@@ -28,13 +28,21 @@ from app.domain.applications_interviews.schemas import (
 )
 from app.domain.extraction_review.models import RequiredDocument
 from app.domain.profile_preparation.models import User
-from app.domain.scholarship_discovery.models import Scholarship, ScholarshipVersion
+from app.domain.scholarship_discovery.models import (
+    Scholarship,
+    ScholarshipVersion,
+    published_scholarship_filter,
+)
 from app.repositories import application_repository, checklist_repository
+from app.services.deadline_status import compute_effective_deadline_status
 from app.services.readiness import calculate_document_readiness
+from app.services.reminder_service import (
+    TERMINAL_OR_SUBMITTED_STAGES,
+    suppress_pending_deadline_reminders,
+)
 from app.services.scholarship_catalogue import (
     get_latest_approved_version,
     load_latest_approved_versions,
-    resolve_effective_deadline,
     resolve_effective_title,
 )
 
@@ -130,6 +138,11 @@ async def _serialize_applications_batch(
             db, application_id=app_obj.id, user_id=user_id
         )
         readiness = calculate_document_readiness(_mandatory_doc_ids(docs), items)
+        eff = (
+            compute_effective_deadline_status(scholarship, approved_version)
+            if scholarship is not None
+            else None
+        )
         serialized.append(
             ApplicationRead(
                 id=app_obj.id,
@@ -147,7 +160,20 @@ async def _serialize_applications_batch(
                 application_cycle=(
                     approved_version.application_cycle if approved_version is not None else None
                 ),
-                scholarship_deadline=resolve_effective_deadline(scholarship, approved_version),
+                scholarship_deadline=eff.deadline if eff is not None else None,
+                scholarship_deadline_type=eff.deadline_type.value if eff is not None else None,
+                scholarship_application_status=(
+                    eff.application_status.value if eff is not None else None
+                ),
+                scholarship_freshness=scholarship.freshness if scholarship is not None else None,
+                scholarship_freshness_status=(
+                    eff.freshness_status.value if eff is not None else None
+                ),
+                scholarship_last_checked_at=(
+                    (scholarship.last_successful_check_at or scholarship.last_verified_at)
+                    if scholarship is not None
+                    else None
+                ),
                 official_portal_url=(
                     scholarship.official_portal_url if scholarship is not None else None
                 ),
@@ -184,7 +210,12 @@ async def create_application(
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """Create a new application for the current student (student_id derived from auth token)."""
-    scholarship = await db.get(Scholarship, app_in.scholarship_id)
+    scholarship = await db.scalar(
+        select(Scholarship).where(
+            Scholarship.id == app_in.scholarship_id,
+            *published_scholarship_filter(include_demo=False),
+        )
+    )
     if scholarship is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -211,7 +242,7 @@ async def create_application(
             )
 
     new_app = Application(
-        id=app_in.id or f"app_{uuid.uuid4().hex[:12]}",
+        id=f"app_{uuid.uuid4().hex[:12]}",
         student_id=current_user.id,
         scholarship_id=app_in.scholarship_id,
         stage=stage_val,
@@ -290,6 +321,15 @@ async def update_application(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Application not found",
         )
+    if updated.stage in TERMINAL_OR_SUBMITTED_STAGES:
+        suppressed = await suppress_pending_deadline_reminders(
+            db,
+            application_id=updated.id,
+            user_id=current_user.id,
+            reason=f"stage_changed:{updated.stage}",
+        )
+        if suppressed:
+            await db.commit()
     return await _serialize_application(db, updated, current_user.id)
 
 
@@ -499,7 +539,7 @@ async def create_checklist_item(
         )
 
     item = DocumentChecklistItem(
-        id=item_in.id or f"chk_{uuid.uuid4().hex[:12]}",
+        id=f"chk_{uuid.uuid4().hex[:12]}",
         application_id=application_id,
         required_document_id=item_in.required_document_id,
         file_path=item_in.file_path,

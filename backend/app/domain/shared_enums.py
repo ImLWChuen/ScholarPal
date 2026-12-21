@@ -62,6 +62,7 @@ class VersionStatus(str, Enum):
     APPROVED = "approved"
     REJECTED = "rejected"
     DEFERRED = "deferred"
+    ARCHIVED = "archived"
 
 
 class EvidenceLabel(str, Enum):
@@ -98,6 +99,8 @@ class FreshnessStatus(str, Enum):
     """
 
     FRESH = "fresh"
+    VERIFIED = "verified"
+    STALE = "stale"
     UNCERTAIN = "uncertain"
 
 
@@ -109,9 +112,55 @@ class ScholarshipStatus(str, Enum):
     UPCOMING = "upcoming"
 
 
+class DeadlineType(str, Enum):
+    """Explicit classification of a scholarship deadline (never fake unknown dates)."""
+
+    FIXED = "fixed"
+    ROLLING = "rolling"
+    UNKNOWN = "unknown"
+
+
+class ApplicationStatus(str, Enum):
+    """Effective application intake lifecycle status computed in Asia/Kuala_Lumpur (MYT)."""
+
+    OPEN = "open"
+    UPCOMING = "upcoming"
+    CLOSED = "closed"
+    ROLLING = "rolling"
+    UNKNOWN = "unknown"
+
+
+class RecordOrigin(str, Enum):
+    """Provenance origin separating live crawled records from manual, historical, or demo data."""
+
+    LIVE_CRAWL = "live_crawl"
+    MANUAL_ADMIN = "manual_admin"
+    HISTORICAL = "historical"
+    DEMO = "demo"
+
+
 class RetrievalStatus(str, Enum):
     """Crawl/retrieval execution status."""
 
     PENDING = "pending"
     SUCCESS = "success"
     FAILED = "failed"
+
+
+class CrawlMode(str, Enum):
+    """Operational crawl mode for a configured scholarship portal source."""
+
+    AUTOMATED = "automated"
+    MANUAL_IMPORT_ONLY = "manual_import_only"
+
+
+class CrawlOutcome(str, Enum):
+    """Granular crawl and retrieval outcome taxonomy for Source Health observability."""
+
+    SUCCESS_WITH_ITEMS = "success_with_items"
+    SUCCESS_NO_CHANGE = "success_no_change"
+    EMPTY_UNEXPECTED = "empty_unexpected"
+    BLOCKED_403 = "blocked_403"
+    TIMEOUT = "timeout"
+    PARSE_ERROR = "parse_error"
+    NETWORK_ERROR = "network_error"

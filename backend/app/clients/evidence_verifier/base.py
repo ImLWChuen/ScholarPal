@@ -42,6 +42,7 @@ class VerificationOutcome(BaseModel):
         "layer1_locator", "layer2_numeric", "layer3_semantic", "fallback_unavailable"
     ]
     provider_name: str
+    model_id: str | None = None
     qualifier_warning: bool = False
     qualifiers: list[str] = Field(default_factory=list)
     explanation: str = ""
