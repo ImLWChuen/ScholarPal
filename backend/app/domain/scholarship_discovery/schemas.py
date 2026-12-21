@@ -14,6 +14,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.domain.shared_enums import (
     ApplicationStatus,
+    CrawlMode,
+    CrawlOutcome,
     DeadlineType,
     FreshnessStatus,
     RecordOrigin,
@@ -78,6 +80,9 @@ class RetrievalBase(BaseModel):
     source_id: str
     url: str
     status: RetrievalStatus = RetrievalStatus.PENDING
+    outcome: CrawlOutcome | None = None
+    retrieval_origin: str = "automated_crawl"
+    item_count: int | None = None
     http_status_code: int | None = None
     error: str | None = None
     content_hash: str | None = Field(default=None, max_length=64)
@@ -114,16 +119,99 @@ class RetrievalRead(RetrievalBase):
 
 
 class RetrievalSourceSummary(BaseModel):
-    """Per-source aggregated retrieval counts for administrator history grouping."""
+    """Per-source aggregated retrieval counts and health metadata for admin views."""
 
     source_id: str
+    portal_key: str | None = None
     source_name: str
     base_url: str
+    seed_urls: list[str] = Field(default_factory=list)
+    spider_name: str | None = None
+    crawl_mode: CrawlMode = CrawlMode.AUTOMATED
+    schedule: str = "0 0 * * *"
     is_active: bool
+    consecutive_failures: int = 0
+    last_attempted_at: datetime | None = None
+    last_successful_at: datetime | None = None
+    last_outcome: CrawlOutcome | None = None
+    last_http_status: int | None = None
+    last_error_summary: str | None = None
+    last_item_count: int | None = None
+    admin_notes: str | None = None
+    is_running: bool = False
+    locked_until: datetime | None = None
+    active_run_id: str | None = None
     total_retrievals: int = 0
     success_count: int = 0
     failed_count: int = 0
     latest_retrieved_at: datetime | None = None
+
+
+class AdminSourceUpdateRequest(BaseModel):
+    """Admin-editable fields for a portal source (persisted across YAML syncs)."""
+
+    is_active: bool | None = None
+    schedule: str | None = Field(default=None, min_length=5, max_length=64)
+    crawl_mode: CrawlMode | None = None
+    admin_notes: str | None = Field(default=None, max_length=2000)
+    seed_urls: list[str] | None = Field(default=None, max_length=20)
+
+
+class AdminCrawlTriggerResponse(BaseModel):
+    """Response returned when an asynchronous single-source crawl is launched."""
+
+    run_id: str
+    source_id: str
+    portal_key: str | None = None
+    spider_name: str
+    status: str = "running"
+    started_at: datetime
+
+
+class AdminCrawlRunStatusRead(BaseModel):
+    """Live status of an asynchronous crawl run."""
+
+    run_id: str
+    source_id: str
+    portal_key: str | None = None
+    spider_name: str | None = None
+    status: str  # running | completed | failed
+    outcome: CrawlOutcome | None = None
+    error: str | None = None
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+
+
+class ManualImportUrlRequest(BaseModel):
+    """Admin request to fetch a single public scholarship page/PDF URL safely."""
+
+    url: str = Field(..., min_length=8, max_length=2048)
+    title: str | None = Field(default=None, max_length=255)
+    application_cycle: str | None = Field(default=None, max_length=64)
+
+
+class ManualImportSnapshotRequest(BaseModel):
+    """Admin request to ingest pasted HTML or plain-text announcement snapshot."""
+
+    url: str = Field(..., min_length=8, max_length=2048)
+    content: str = Field(..., min_length=25, max_length=2_000_000)
+    content_format: str = Field(default="html", pattern="^(html|text)$")
+    title: str | None = Field(default=None, max_length=255)
+    application_cycle: str | None = Field(default=None, max_length=64)
+
+
+class ManualImportResponse(BaseModel):
+    """Result summary for an Admin manual snapshot import."""
+
+    retrieval_id: str
+    source_id: str
+    url: str
+    outcome: CrawlOutcome
+    content_hash: str
+    claim_status: str
+    created_version_ids: list[str] = Field(default_factory=list)
+    clarification_ids: list[str] = Field(default_factory=list)
+    extracted_chars: int = 0
 
 
 class RetrievalProcessingClaimBase(BaseModel):

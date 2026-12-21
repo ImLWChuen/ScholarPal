@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.clients.evidence_verifier import EvidenceVerifier
 from app.clients.llm.client import LLMClient
 from app.core.config import settings
+from app.core.url_safety import canonicalize_url
 from app.domain.eligibility_impact.models import Requirement
 from app.domain.extraction_review.models import EvidenceCheck, ExtractionReview, RequiredDocument
 from app.domain.extraction_review.schemas import (
@@ -461,6 +462,32 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
                     }
                 )
 
+            canon_url = canonicalize_url(retrieval.url) or retrieval.url
+            cross_dup = await self.repository.find_cross_portal_duplicate(
+                db,
+                source_id=retrieval.source_id,
+                canonical_url=canon_url,
+                provider=extracted.provider or scholarship.provider,
+                title=extracted.title or scholarship.title,
+            )
+            if cross_dup is not None and "CROSS_PORTAL_DUPLICATE" not in existing_codes:
+                warnings_payload.append(
+                    {
+                        "code": "CROSS_PORTAL_DUPLICATE",
+                        "severity": "warning",
+                        "field": "official_portal_url",
+                        "message": (
+                            f"Potential duplicate of scholarship '{cross_dup.title}' "
+                            f"(source '{cross_dup.source_id}'). Review before publishing."
+                        ),
+                        "details": {
+                            "matching_scholarship_id": cross_dup.id,
+                            "matching_source_id": cross_dup.source_id,
+                            "matching_url": cross_dup.official_portal_url,
+                        },
+                    }
+                )
+
             version = await self.repository.create_next_version(
                 db,
                 scholarship_id=scholarship.id,
@@ -494,6 +521,15 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
                 deadline=extracted.deadline,
                 raw_extracted_data=_review_payload(extracted, snapshot_text),
             )
+            if cross_dup is None:
+                version.canonical_url = await self.repository.resolve_unique_canonical_url(
+                    db,
+                    canonical_url=canon_url,
+                    application_cycle=cycle,
+                    version_number=version.version_number,
+                    scholarship_id=scholarship.id,
+                    programme_key=scholarship.programme_key,
+                )
 
             for req_item in extracted.requirements:
                 req = Requirement(

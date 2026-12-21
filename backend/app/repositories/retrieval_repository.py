@@ -8,6 +8,7 @@ from sqlalchemy import case, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.url_safety import canonicalize_url
 from app.domain.extraction_review.models import ExtractionReview
 from app.domain.scholarship_discovery.models import (
     Retrieval,
@@ -18,8 +19,62 @@ from app.domain.scholarship_discovery.models import (
     VersionStatus,
 )
 from app.domain.scholarship_discovery.schemas import RetrievalSourceSummary
-from app.domain.shared_enums import FreshnessStatus, RetrievalStatus
+from app.domain.shared_enums import CrawlMode, CrawlOutcome, FreshnessStatus, RetrievalStatus
 from app.repositories.base import BaseRepository, with_row_lock
+
+FAILURE_OUTCOMES = frozenset(
+    {
+        CrawlOutcome.EMPTY_UNEXPECTED.value,
+        CrawlOutcome.BLOCKED_403.value,
+        CrawlOutcome.TIMEOUT.value,
+        CrawlOutcome.PARSE_ERROR.value,
+        CrawlOutcome.NETWORK_ERROR.value,
+    }
+)
+
+
+def classify_retrieval_outcome(
+    *,
+    status: str,
+    http_status_code: int | None = None,
+    error: str | None = None,
+    explicit_outcome: str | CrawlOutcome | None = None,
+    is_duplicate: bool = False,
+) -> str:
+    """Resolve granular `CrawlOutcome` from explicit value or status/HTTP/error signals."""
+    if explicit_outcome is not None:
+        return (
+            explicit_outcome.value
+            if isinstance(explicit_outcome, CrawlOutcome)
+            else str(explicit_outcome)
+        )
+    if status == RetrievalStatus.SUCCESS.value:
+        return (
+            CrawlOutcome.SUCCESS_NO_CHANGE.value
+            if is_duplicate
+            else CrawlOutcome.SUCCESS_WITH_ITEMS.value
+        )
+
+    err_lower = (error or "").lower()
+    if http_status_code in {403, 429} or any(
+        tok in err_lower for tok in ("403", "forbidden", "cloudflare", "captcha", "anti-bot", "waf")
+    ):
+        return CrawlOutcome.BLOCKED_403.value
+    if http_status_code in {408, 504} or any(
+        tok in err_lower for tok in ("timeout", "timed out", "deadline exceeded")
+    ):
+        return CrawlOutcome.TIMEOUT.value
+    if any(
+        tok in err_lower
+        for tok in ("0 items", "zero items", "empty_unexpected", "no scholarship items")
+    ):
+        return CrawlOutcome.EMPTY_UNEXPECTED.value
+    if any(
+        tok in err_lower
+        for tok in ("parse", "selector", "malformed", "corrupt", "json", "empty snapshot", "html")
+    ):
+        return CrawlOutcome.PARSE_ERROR.value
+    return CrawlOutcome.NETWORK_ERROR.value
 
 
 class ClaimLostError(RuntimeError):
@@ -51,10 +106,17 @@ def _programme_key_legacy_variants(programme_key: str) -> tuple[str, ...]:
 
 
 def _url_variants(url: str) -> tuple[str, ...]:
-    stripped = url.rstrip("/")
-    if not stripped:
-        return (url,)
-    return tuple(dict.fromkeys((url, stripped, f"{stripped}/")))
+    canon = canonicalize_url(url)
+    candidates: list[str] = []
+    for candidate in (url, canon):
+        if not candidate:
+            continue
+        stripped = candidate.rstrip("/")
+        candidates.append(candidate)
+        if stripped:
+            candidates.append(stripped)
+            candidates.append(f"{stripped}/")
+    return tuple(dict.fromkeys(candidates)) or (url,)
 
 
 def _source_entry_urls(source: Source) -> set[str]:
@@ -87,11 +149,177 @@ class RetrievalRepository(BaseRepository[Retrieval]):
         result = await db.execute(select(Source).where(Source.id == source_id))
         return result.scalars().first()
 
+    async def get_source_by_portal_key(self, db: AsyncSession, portal_key: str) -> Source | None:
+        result = await db.execute(
+            select(Source).where(Source.portal_key == portal_key.strip().lower())
+        )
+        return result.scalars().first()
+
+    async def get_all_sources(self, db: AsyncSession) -> list[Source]:
+        result = await db.execute(select(Source).order_by(Source.name.asc(), Source.id.asc()))
+        return list(result.scalars().all())
+
     async def get_active_sources(self, db: AsyncSession) -> list[Source]:
         result = await db.execute(
-            select(Source).where(Source.is_active.is_(True)).order_by(Source.id.asc())
+            select(Source)
+            .where(
+                Source.is_active.is_(True),
+                Source.crawl_mode != CrawlMode.MANUAL_IMPORT_ONLY.value,
+            )
+            .order_by(Source.id.asc())
         )
         return list(result.scalars().all())
+
+    async def try_acquire_source_lock(
+        self,
+        db: AsyncSession,
+        source_id: str,
+        *,
+        run_id: str,
+        lease_seconds: int = 900,
+        now: datetime | None = None,
+    ) -> bool:
+        """
+        Atomically acquire a single-run DB lease on `sources` (PostgreSQL & SQLite safe).
+        Reclaims automatically if an existing lease has expired (`locked_until <= now`).
+        """
+        current = _to_utc(now or datetime.now(UTC))
+        lease_until = current + timedelta(seconds=lease_seconds)
+        res = await db.execute(
+            update(Source)
+            .where(
+                Source.id == source_id,
+                or_(Source.locked_until.is_(None), Source.locked_until <= current),
+            )
+            .values(
+                locked_until=lease_until,
+                lock_token=run_id,
+                active_run_id=run_id,
+                last_attempted_at=current,
+            )
+        )
+        if res.rowcount == 1:
+            await db.commit()
+            return True
+        await db.rollback()
+        return False
+
+    async def release_source_lock(
+        self,
+        db: AsyncSession,
+        source_id: str,
+        *,
+        run_id: str,
+    ) -> None:
+        """Release a single-run DB lease only if owned by `run_id`."""
+        await db.execute(
+            update(Source)
+            .where(Source.id == source_id, Source.lock_token == run_id)
+            .values(locked_until=None, lock_token=None, active_run_id=None)
+        )
+        await db.commit()
+
+    async def update_source_health_from_retrieval(
+        self,
+        db: AsyncSession,
+        source: Source,
+        retrieval: Retrieval,
+        *,
+        outcome: str,
+        item_count: int | None = None,
+        commit: bool = False,
+    ) -> None:
+        """Update Source health metrics and consecutive failure counters from a Retrieval."""
+        at = _to_utc(retrieval.retrieved_at)
+        source.last_attempted_at = at
+        source.last_retrieved_at = at
+        source.last_outcome = outcome
+        source.last_http_status = retrieval.http_status_code
+        if item_count is not None:
+            source.last_item_count = item_count
+        elif retrieval.item_count is not None:
+            source.last_item_count = retrieval.item_count
+
+        if outcome in FAILURE_OUTCOMES:
+            source.consecutive_failures = int(source.consecutive_failures or 0) + 1
+            source.last_error_summary = (retrieval.error or outcome)[:500]
+        else:
+            source.consecutive_failures = 0
+            source.last_successful_at = at
+            source.last_error_summary = None
+
+        if commit:
+            await db.commit()
+
+    async def find_cross_portal_duplicate(
+        self,
+        db: AsyncSession,
+        *,
+        source_id: str,
+        canonical_url: str,
+        provider: str,
+        title: str,
+    ) -> Scholarship | None:
+        """Detect a matching Scholarship owned by a *different* Source without overwriting it."""
+        url_variants = _url_variants(canonical_url)
+        by_url = await db.scalar(
+            select(Scholarship)
+            .where(
+                Scholarship.source_id.is_not(None),
+                Scholarship.source_id != source_id,
+                Scholarship.official_portal_url.in_(url_variants),
+            )
+            .limit(1)
+        )
+        if by_url is not None:
+            return by_url
+
+        norm_title = _normalized_title_key(title)
+        if not norm_title:
+            return None
+        candidates = (
+            await db.scalars(
+                select(Scholarship).where(
+                    Scholarship.source_id.is_not(None),
+                    Scholarship.source_id != source_id,
+                    Scholarship.provider == provider,
+                )
+            )
+        ).all()
+        for candidate in candidates:
+            if _normalized_title_key(candidate.title) == norm_title:
+                return candidate
+        return None
+
+    async def resolve_unique_canonical_url(
+        self,
+        db: AsyncSession,
+        *,
+        canonical_url: str,
+        application_cycle: str,
+        version_number: int,
+        scholarship_id: str,
+        programme_key: str | None = None,
+    ) -> str:
+        """
+        Return `canonical_url` if unused by another scholarship for the same
+        (application_cycle, version_number); otherwise append `#<programme_key>` so
+        distinct programmes sharing one official hub URL stay uniquely identifiable.
+        """
+        conflict = await db.scalar(
+            select(ScholarshipVersion.id)
+            .where(
+                ScholarshipVersion.canonical_url == canonical_url,
+                ScholarshipVersion.application_cycle == application_cycle,
+                ScholarshipVersion.version_number == version_number,
+                ScholarshipVersion.scholarship_id != scholarship_id,
+            )
+            .limit(1)
+        )
+        if conflict is None:
+            return canonical_url
+        discriminator = (programme_key or scholarship_id).strip()
+        return f"{canonical_url}#{discriminator}"
 
     async def update_source_last_retrieved_at(
         self, db: AsyncSession, source: Source, retrieved_at: datetime
@@ -127,41 +355,77 @@ class RetrievalRepository(BaseRepository[Retrieval]):
         self,
         db: AsyncSession,
     ) -> list[RetrievalSourceSummary]:
-        """Return per-source retrieval totals and latest crawl timestamp for admin grouping."""
-        stmt = (
-            select(
-                Source.id,
-                Source.name,
-                Source.base_url,
-                Source.is_active,
-                func.count(Retrieval.id).label("total_retrievals"),
-                func.coalesce(
-                    func.sum(case((Retrieval.status == RetrievalStatus.SUCCESS.value, 1), else_=0)),
-                    0,
-                ).label("success_count"),
-                func.coalesce(
-                    func.sum(case((Retrieval.status == RetrievalStatus.FAILED.value, 1), else_=0)),
-                    0,
-                ).label("failed_count"),
-                func.max(Retrieval.retrieved_at).label("latest_retrieved_at"),
+        """Return per-source retrieval totals, health metrics, and active lock status."""
+        sources = await self.get_all_sources(db)
+        if not sources:
+            return []
+
+        counts_stmt = select(
+            Retrieval.source_id,
+            func.count(Retrieval.id).label("total_retrievals"),
+            func.coalesce(
+                func.sum(case((Retrieval.status == RetrievalStatus.SUCCESS.value, 1), else_=0)),
+                0,
+            ).label("success_count"),
+            func.coalesce(
+                func.sum(case((Retrieval.status == RetrievalStatus.FAILED.value, 1), else_=0)),
+                0,
+            ).label("failed_count"),
+            func.max(Retrieval.retrieved_at).label("latest_retrieved_at"),
+        ).group_by(Retrieval.source_id)
+        counts_by_source = {row.source_id: row for row in (await db.execute(counts_stmt)).all()}
+
+        now_utc = datetime.now(UTC)
+        summaries: list[RetrievalSourceSummary] = []
+        for src in sources:
+            row = counts_by_source.get(src.id)
+            locked_until = _to_utc(src.locked_until) if src.locked_until is not None else None
+            is_running = bool(locked_until is not None and locked_until > now_utc)
+            cfg = src.config or {}
+            raw_seeds = src.seed_urls
+            if not raw_seeds:
+                listing = cfg.get("listing_url")
+                raw_seeds = [listing] if isinstance(listing, str) and listing else [src.base_url]
+            try:
+                parsed_mode = CrawlMode(src.crawl_mode)
+            except ValueError:
+                parsed_mode = CrawlMode.AUTOMATED
+            parsed_outcome: CrawlOutcome | None = None
+            if src.last_outcome:
+                try:
+                    parsed_outcome = CrawlOutcome(src.last_outcome)
+                except ValueError:
+                    parsed_outcome = None
+
+            summaries.append(
+                RetrievalSourceSummary(
+                    source_id=src.id,
+                    portal_key=src.portal_key or cfg.get("portal_key"),
+                    source_name=src.name,
+                    base_url=src.base_url,
+                    seed_urls=list(raw_seeds),
+                    spider_name=src.spider_name or cfg.get("spider_name"),
+                    crawl_mode=parsed_mode,
+                    schedule=src.schedule,
+                    is_active=bool(src.is_active),
+                    consecutive_failures=int(src.consecutive_failures or 0),
+                    last_attempted_at=src.last_attempted_at or src.last_retrieved_at,
+                    last_successful_at=src.last_successful_at,
+                    last_outcome=parsed_outcome,
+                    last_http_status=src.last_http_status,
+                    last_error_summary=src.last_error_summary,
+                    last_item_count=src.last_item_count,
+                    admin_notes=src.admin_notes,
+                    is_running=is_running,
+                    locked_until=locked_until if is_running else None,
+                    active_run_id=src.active_run_id if is_running else None,
+                    total_retrievals=int(row.total_retrievals or 0) if row else 0,
+                    success_count=int(row.success_count or 0) if row else 0,
+                    failed_count=int(row.failed_count or 0) if row else 0,
+                    latest_retrieved_at=row.latest_retrieved_at if row else src.last_retrieved_at,
+                )
             )
-            .outerjoin(Retrieval, Retrieval.source_id == Source.id)
-            .group_by(Source.id, Source.name, Source.base_url, Source.is_active)
-        )
-        rows = (await db.execute(stmt)).all()
-        summaries = [
-            RetrievalSourceSummary(
-                source_id=row.id,
-                source_name=row.name,
-                base_url=row.base_url,
-                is_active=bool(row.is_active),
-                total_retrievals=int(row.total_retrievals or 0),
-                success_count=int(row.success_count or 0),
-                failed_count=int(row.failed_count or 0),
-                latest_retrieved_at=row.latest_retrieved_at,
-            )
-            for row in rows
-        ]
+
         summaries.sort(
             key=lambda item: (
                 0 if item.total_retrievals > 0 else 1,
@@ -720,6 +984,7 @@ class RetrievalRepository(BaseRepository[Retrieval]):
         source: Source,
         url: str,
         *,
+        attempted_at: datetime | None = None,
         commit: bool = True,
     ) -> list[str]:
         """
@@ -728,11 +993,13 @@ class RetrievalRepository(BaseRepository[Retrieval]):
         """
         affected = await self.get_scholarships_for_retrieval(db, source, url, lock_rows=True)
         marked_ids: list[str] = []
+        ts = _to_utc(attempted_at or datetime.now(UTC))
         for scholarship in affected:
+            scholarship.last_attempted_check_at = ts
             if scholarship.freshness != FreshnessStatus.UNCERTAIN.value:
                 scholarship.freshness = FreshnessStatus.UNCERTAIN.value
                 marked_ids.append(scholarship.id)
-        if commit and marked_ids:
+        if commit and affected:
             await db.commit()
         return marked_ids
 

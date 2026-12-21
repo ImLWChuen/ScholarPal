@@ -3,11 +3,28 @@
 from __future__ import annotations
 
 import ipaddress
+import re
 import socket
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 MAX_URL_LENGTH = 2048
 _ALLOWED_SCHEMES = frozenset({"http", "https"})
+_MULTI_SLASH_RE = re.compile(r"/{2,}")
+_TRACKING_QUERY_EXACT = frozenset(
+    {
+        "fbclid",
+        "gclid",
+        "dclid",
+        "msclkid",
+        "mc_cid",
+        "mc_eid",
+        "ref",
+        "source",
+        "_ga",
+        "_gl",
+        "igshid",
+    }
+)
 _BLOCKED_HOSTNAMES = frozenset(
     {
         "localhost",
@@ -160,3 +177,55 @@ def is_safe_public_http_url(raw_url: str, *, resolve_dns: bool = True) -> bool:
         return True
     except UnsafeURLError:
         return False
+
+
+def canonicalize_url(raw_url: str) -> str:
+    """
+    Canonicalize an HTTP(S) URL for deduplication and ingestion:
+    - Lowercase scheme and hostname
+    - Strip default ports (:80 for http, :443 for https)
+    - Strip tracking query parameters (utm_*, fbclid, gclid, etc.) and sort remaining params
+    - Collapse duplicate slashes, strip non-root trailing slashes, drop fragments
+    """
+    cleaned = (raw_url or "").strip()
+    if not cleaned:
+        return ""
+    try:
+        parsed = urlsplit(cleaned)
+    except ValueError:
+        return cleaned
+
+    scheme = parsed.scheme.lower()
+    if scheme not in _ALLOWED_SCHEMES or not parsed.hostname:
+        return cleaned
+
+    host = parsed.hostname.lower().rstrip(".")
+    try:
+        port = parsed.port
+    except ValueError:
+        return cleaned
+
+    if ":" in host and not host.startswith("["):
+        netloc = f"[{host}]"
+    else:
+        netloc = host
+    if port is not None and not (
+        (scheme == "http" and port == 80) or (scheme == "https" and port == 443)
+    ):
+        netloc = f"{netloc}:{port}"
+
+    path = _MULTI_SLASH_RE.sub("/", parsed.path or "/")
+    if len(path) > 1 and path.endswith("/"):
+        path = path.rstrip("/")
+    elif not path:
+        path = "/"
+
+    filtered_params = [
+        (k, v)
+        for k, v in parse_qsl(parsed.query, keep_blank_values=False)
+        if not k.lower().startswith("utm_") and k.lower() not in _TRACKING_QUERY_EXACT
+    ]
+    filtered_params.sort(key=lambda item: (item[0].lower(), item[1]))
+    query = urlencode(filtered_params, doseq=True)
+
+    return urlunsplit((scheme, netloc, path, query, ""))

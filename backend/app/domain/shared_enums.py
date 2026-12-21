@@ -145,3 +145,22 @@ class RetrievalStatus(str, Enum):
     PENDING = "pending"
     SUCCESS = "success"
     FAILED = "failed"
+
+
+class CrawlMode(str, Enum):
+    """Operational crawl mode for a configured scholarship portal source."""
+
+    AUTOMATED = "automated"
+    MANUAL_IMPORT_ONLY = "manual_import_only"
+
+
+class CrawlOutcome(str, Enum):
+    """Granular crawl and retrieval outcome taxonomy for Source Health observability."""
+
+    SUCCESS_WITH_ITEMS = "success_with_items"
+    SUCCESS_NO_CHANGE = "success_no_change"
+    EMPTY_UNEXPECTED = "empty_unexpected"
+    BLOCKED_403 = "blocked_403"
+    TIMEOUT = "timeout"
+    PARSE_ERROR = "parse_error"
+    NETWORK_ERROR = "network_error"

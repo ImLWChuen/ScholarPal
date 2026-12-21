@@ -3,6 +3,7 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from app.api.v1.endpoints.admin_reviews import router as admin_reviews_router
+from app.api.v1.endpoints.admin_sources import router as admin_sources_router
 from app.api.v1.endpoints.applications import router as applications_router
 from app.api.v1.endpoints.auth import router as auth_router
 from app.api.v1.endpoints.chat import router as chat_router
@@ -44,6 +45,7 @@ api_router.include_router(reminders_router, prefix="/reminders", tags=["Reminder
 api_router.include_router(reports_router, prefix="/reports", tags=["Support Reports"])
 api_router.include_router(ingestion_router, prefix="/ingestion", tags=["Ingestion"])
 api_router.include_router(admin_reviews_router, prefix="/admin/reviews", tags=["Admin Reviews"])
+api_router.include_router(admin_sources_router, prefix="/admin/sources", tags=["Admin Sources"])
 api_router.include_router(
     admin_retrievals_router, prefix="/admin/retrievals", tags=["Admin Retrievals"]
 )

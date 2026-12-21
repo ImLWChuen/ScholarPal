@@ -11,7 +11,9 @@ import signal
 import time
 
 from app.core.config import settings
+from app.core.db import AsyncSessionLocal
 from app.jobs.scheduler import audit_freshness_job, trigger_crawler_sync_job
+from app.services.portal_registry import sync_portal_registry_to_db
 from app.services.reassessment_service import reconcile_unreassessed_versions_job
 from app.services.reminder_service import process_reminders_job
 
@@ -55,6 +57,17 @@ class SchedulerRunner:
     async def run(self) -> None:
         logger.info(f"ScholarPal Scheduler daemon started. Interval: {self.interval} seconds.")
         self.touch_heartbeat()
+
+        try:
+            async with AsyncSessionLocal() as db:
+                sync_summary = await sync_portal_registry_to_db(db)
+            logger.info(
+                "Portal registry synced to DB (preserving admin overrides): %s", sync_summary
+            )
+        except Exception:
+            logger.exception(
+                "Startup portal registry sync failed; continuing with existing DB rows"
+            )
 
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGINT, signal.SIGTERM):

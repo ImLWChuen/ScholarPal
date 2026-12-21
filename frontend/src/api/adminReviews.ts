@@ -267,11 +267,25 @@ export interface AdminReviewDecisionResponseDto {
   notes: string | null;
 }
 
+export type CrawlModeDto = "automated" | "manual_import_only";
+
+export type CrawlOutcomeDto =
+  | "success_with_items"
+  | "success_no_change"
+  | "empty_unexpected"
+  | "blocked_403"
+  | "timeout"
+  | "parse_error"
+  | "network_error";
+
 export interface RetrievalHistoryItemDto {
   id: string;
   source_id: string;
   url: string;
   status: RetrievalStatus | string;
+  outcome?: CrawlOutcomeDto | string | null;
+  retrieval_origin?: string | null;
+  item_count?: number | null;
   http_status_code: number | null;
   error: string | null;
   content_hash: string | null;
@@ -281,13 +295,70 @@ export interface RetrievalHistoryItemDto {
 
 export interface RetrievalSourceSummaryDto {
   source_id: string;
+  portal_key?: string | null;
   source_name: string;
   base_url: string;
+  seed_urls?: string[];
+  spider_name?: string | null;
+  crawl_mode?: CrawlModeDto;
+  schedule?: string;
   is_active: boolean;
+  consecutive_failures?: number;
+  last_attempted_at?: string | null;
+  last_successful_at?: string | null;
+  last_outcome?: CrawlOutcomeDto | null;
+  last_http_status?: number | null;
+  last_error_summary?: string | null;
+  last_item_count?: number | null;
+  admin_notes?: string | null;
+  is_running?: boolean;
+  locked_until?: string | null;
+  active_run_id?: string | null;
   total_retrievals: number;
   success_count: number;
   failed_count: number;
   latest_retrieved_at: string | null;
+}
+
+export interface AdminSourceUpdateRequestDto {
+  is_active?: boolean;
+  schedule?: string;
+  crawl_mode?: CrawlModeDto;
+  admin_notes?: string | null;
+  seed_urls?: string[];
+}
+
+export interface AdminCrawlTriggerResponseDto {
+  run_id: string;
+  source_id: string;
+  portal_key?: string | null;
+  spider_name: string;
+  status: string;
+  started_at: string;
+}
+
+export interface AdminCrawlRunStatusDto {
+  run_id: string;
+  source_id: string;
+  portal_key?: string | null;
+  spider_name?: string | null;
+  status: "running" | "completed" | "failed" | string;
+  outcome?: CrawlOutcomeDto | null;
+  error?: string | null;
+  started_at?: string | null;
+  finished_at?: string | null;
+}
+
+export interface ManualImportResponseDto {
+  retrieval_id: string;
+  source_id: string;
+  url: string;
+  outcome: CrawlOutcomeDto | string;
+  content_hash: string;
+  claim_status: string;
+  created_version_ids: string[];
+  clarification_ids: string[];
+  extracted_chars: number;
 }
 
 export async function listAdminReviews(params?: {
@@ -340,6 +411,97 @@ export async function submitAdminReviewDecision(
 
 export async function listRetrievalSources(): Promise<RetrievalSourceSummaryDto[]> {
   return apiClient<RetrievalSourceSummaryDto[]>("/api/v1/ingestion/sources");
+}
+
+export async function listAdminSources(): Promise<RetrievalSourceSummaryDto[]> {
+  return apiClient<RetrievalSourceSummaryDto[]>("/api/v1/admin/sources");
+}
+
+export async function syncAdminSources(): Promise<{ inserted: number; preserved: number }> {
+  return apiClient<{ inserted: number; preserved: number }>("/api/v1/admin/sources/sync", {
+    method: "POST",
+  });
+}
+
+export async function updateAdminSource(
+  sourceId: string,
+  payload: AdminSourceUpdateRequestDto
+): Promise<RetrievalSourceSummaryDto> {
+  return apiClient<RetrievalSourceSummaryDto>(
+    `/api/v1/admin/sources/${encodeURIComponent(sourceId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export async function triggerAdminSourceCrawl(
+  sourceId: string
+): Promise<AdminCrawlTriggerResponseDto> {
+  return apiClient<AdminCrawlTriggerResponseDto>(
+    `/api/v1/admin/sources/${encodeURIComponent(sourceId)}/crawl`,
+    { method: "POST" }
+  );
+}
+
+export async function getAdminCrawlRunStatus(
+  sourceId: string,
+  runId: string
+): Promise<AdminCrawlRunStatusDto> {
+  return apiClient<AdminCrawlRunStatusDto>(
+    `/api/v1/admin/sources/${encodeURIComponent(sourceId)}/runs/${encodeURIComponent(runId)}`
+  );
+}
+
+export async function manualImportUrl(
+  sourceId: string,
+  payload: { url: string; title?: string; application_cycle?: string }
+): Promise<ManualImportResponseDto> {
+  return apiClient<ManualImportResponseDto>(
+    `/api/v1/admin/sources/${encodeURIComponent(sourceId)}/import/url`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export async function manualImportSnapshot(
+  sourceId: string,
+  payload: {
+    url: string;
+    content: string;
+    content_format: "html" | "text";
+    title?: string;
+    application_cycle?: string;
+  }
+): Promise<ManualImportResponseDto> {
+  return apiClient<ManualImportResponseDto>(
+    `/api/v1/admin/sources/${encodeURIComponent(sourceId)}/import/snapshot`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export async function manualImportPdf(
+  sourceId: string,
+  payload: { file: File; url: string; title?: string; application_cycle?: string }
+): Promise<ManualImportResponseDto> {
+  const form = new FormData();
+  form.append("file", payload.file);
+  form.append("url", payload.url);
+  if (payload.title) form.append("title", payload.title);
+  if (payload.application_cycle) form.append("application_cycle", payload.application_cycle);
+  return apiClient<ManualImportResponseDto>(
+    `/api/v1/admin/sources/${encodeURIComponent(sourceId)}/import/pdf`,
+    {
+      method: "POST",
+      body: form,
+    }
+  );
 }
 
 export async function listRetrievalHistory(params?: {

@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.clients.evidence_verifier import EvidenceVerifier
 from app.clients.llm.client import LLMClient, LLMExtractionError
 from app.core.config import settings
+from app.core.url_safety import canonicalize_url
 from app.domain.extraction_review.models import ExtractionReview
 from app.domain.extraction_review.schemas import CycleStatus
 from app.domain.scholarship_discovery.models import (
@@ -28,8 +29,11 @@ from app.domain.scholarship_discovery.schemas import (
     RetrievalSourceSummary,
     RetrievalStatus,
 )
+from app.domain.shared_enums import CrawlOutcome
 from app.repositories.retrieval_repository import (
+    FAILURE_OUTCOMES,
     RetrievalRepository,
+    classify_retrieval_outcome,
     retrieval_repository,
 )
 from app.services.base import BaseService
@@ -542,13 +546,39 @@ class IngestionService(BaseService[RetrievalRepository]):
                     )
                 content_hash = canonical_hash
 
+        canonical_target_url = canonicalize_url(payload.url) or payload.url
+        explicit_outcome = payload.outcome
+        item_count = payload.item_count
+        if explicit_outcome == CrawlOutcome.EMPTY_UNEXPECTED or (
+            status_value == RetrievalStatus.SUCCESS.value
+            and item_count == 0
+            and cleaned_snapshot is None
+            and int(source.last_item_count or 0) > 0
+        ):
+            status_value = RetrievalStatus.FAILED.value
+            explicit_outcome = CrawlOutcome.EMPTY_UNEXPECTED
+            error_message = (
+                error_message or "Empty unexpected crawl: HTTP 200 returned 0 scholarship items."
+            )
+
+        resolved_outcome = classify_retrieval_outcome(
+            status=status_value,
+            http_status_code=payload.http_status_code,
+            error=error_message,
+            explicit_outcome=explicit_outcome,
+        )
+        if resolved_outcome in FAILURE_OUTCOMES and status_value == RetrievalStatus.SUCCESS.value:
+            status_value = RetrievalStatus.FAILED.value
+
         if payload.idempotency_key:
             key_seed = f"{payload.source_id}:{payload.idempotency_key}"
             retrieval_id = f"ret_{uuid.uuid5(uuid.NAMESPACE_URL, key_seed).hex[:24]}"
             existing = await self.repository.get_by_id(db, retrieval_id)
             if existing is not None:
                 if existing.status == RetrievalStatus.FAILED.value:
-                    await self.repository.mark_scholarships_uncertain(db, source, existing.url)
+                    await self.repository.mark_scholarships_uncertain(
+                        db, source, existing.url, attempted_at=existing.retrieved_at
+                    )
                 return existing
         else:
             retrieval_id = f"ret_{uuid.uuid4().hex[:12]}"
@@ -557,8 +587,17 @@ class IngestionService(BaseService[RetrievalRepository]):
         entry = Retrieval(
             id=retrieval_id,
             source_id=payload.source_id,
-            url=payload.url,
+            url=canonical_target_url,
             status=status_value,
+            outcome=resolved_outcome,
+            retrieval_origin=payload.retrieval_origin or "automated_crawl",
+            item_count=(
+                item_count
+                if item_count is not None
+                else (
+                    1 if status_value == RetrievalStatus.SUCCESS.value and cleaned_snapshot else 0
+                )
+            ),
             http_status_code=payload.http_status_code,
             error=error_message,
             content_hash=content_hash,
@@ -569,9 +608,17 @@ class IngestionService(BaseService[RetrievalRepository]):
         try:
             db.add(entry)
             await db.flush()
+            await self.repository.update_source_health_from_retrieval(
+                db,
+                source,
+                entry,
+                outcome=resolved_outcome,
+                item_count=entry.item_count,
+                commit=False,
+            )
             if entry.status == RetrievalStatus.FAILED.value:
                 await self.repository.mark_scholarships_uncertain(
-                    db, source, entry.url, commit=False
+                    db, source, entry.url, attempted_at=retrieved_at, commit=False
                 )
             await db.commit()
             await db.refresh(entry)
@@ -583,7 +630,9 @@ class IngestionService(BaseService[RetrievalRepository]):
             if existing is None:
                 raise
             if existing.status == RetrievalStatus.FAILED.value:
-                await self.repository.mark_scholarships_uncertain(db, source, existing.url)
+                await self.repository.mark_scholarships_uncertain(
+                    db, source, existing.url, attempted_at=existing.retrieved_at
+                )
             return existing
 
         return entry
@@ -895,6 +944,18 @@ class IngestionService(BaseService[RetrievalRepository]):
         if not acquired or claim is None:
             duplicate_clarifications: list[ExtractionReview] = []
             if claim is not None and claim.processed_at is not None:
+                retrieval.outcome = CrawlOutcome.SUCCESS_NO_CHANGE.value
+                source_obj = await self.repository.get_source_by_id(db, retrieval.source_id)
+                if source_obj is not None:
+                    await self.repository.update_source_health_from_retrieval(
+                        db,
+                        source_obj,
+                        retrieval,
+                        outcome=CrawlOutcome.SUCCESS_NO_CHANGE.value,
+                        item_count=0,
+                        commit=False,
+                    )
+                await db.commit()
                 await self.repository.refresh_verified_scholarships(
                     db,
                     source_id=retrieval.source_id,
@@ -1016,6 +1077,16 @@ class IngestionService(BaseService[RetrievalRepository]):
                     clarifications.append(clarification)
                     continue
 
+                canon_portal_url = (
+                    canonicalize_url(cand.official_portal_url) or cand.official_portal_url
+                )
+                cross_dup = await self.repository.find_cross_portal_duplicate(
+                    db,
+                    source_id=retrieval.source_id,
+                    canonical_url=canon_portal_url,
+                    provider=cand.provider,
+                    title=cand.title,
+                )
                 version = await self.repository.create_next_version(
                     db,
                     scholarship_id=scholarship.id,
@@ -1033,6 +1104,34 @@ class IngestionService(BaseService[RetrievalRepository]):
                     deadline=cand.deadline,
                     raw_extracted_data=cand.raw_extracted_data,
                 )
+                if cross_dup is None:
+                    version.canonical_url = await self.repository.resolve_unique_canonical_url(
+                        db,
+                        canonical_url=canon_portal_url,
+                        application_cycle=cycle,
+                        version_number=version.version_number,
+                        scholarship_id=scholarship.id,
+                        programme_key=scholarship.programme_key,
+                    )
+                else:
+                    existing_warnings = list(version.extraction_warnings or [])
+                    existing_warnings.append(
+                        {
+                            "code": "CROSS_PORTAL_DUPLICATE",
+                            "severity": "warning",
+                            "field": "official_portal_url",
+                            "message": (
+                                f"Potential duplicate of scholarship '{cross_dup.title}' "
+                                f"(source '{cross_dup.source_id}'). Review before publishing."
+                            ),
+                            "details": {
+                                "matching_scholarship_id": cross_dup.id,
+                                "matching_source_id": cross_dup.source_id,
+                                "matching_url": cross_dup.official_portal_url,
+                            },
+                        }
+                    )
+                    version.extraction_warnings = existing_warnings
                 created_versions.append(version)
 
                 if cycle_res.cycle_status == CycleStatus.RECURRING_NO_EXACT_DATE:

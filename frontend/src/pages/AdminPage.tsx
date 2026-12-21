@@ -40,6 +40,7 @@ import {
   submitAdminReviewDecision,
 } from "../api/adminReviews";
 import { ApiError } from "../api/client";
+import { AdminPortalsPanel } from "../components/AdminPortalsPanel";
 import { AdminSupportReportsSection } from "../components/AdminSupportReportsSection";
 import { JevVerdictBadge, VersionStatusBadge } from "../components/StatusBadges";
 import { Badge, Button, Card } from "../components/ui";
@@ -1432,162 +1433,51 @@ export const AdminPage: React.FC = () => {
         </>
       )}
 
-      {/* Tab 2: Full Portal Retrieval History */}
+      {/* Tab 2: Portals & Source Health */}
       {activeTab === "retrievals" && (
-        <Card
-          title="Portal Retrieval History"
-          subtitle="Select a scholarship portal below to inspect its dedicated crawl history"
-        >
-        {retrievalSources.length > 0 && (
-          <div className="review-filter-bar" role="group" aria-label="Scholarship source filter">
-            {retrievalSources.map((src) => (
-              <button
-                key={src.source_id}
-                type="button"
-                aria-pressed={selectedSourceId === src.source_id}
-                className={`review-filter-pill ${selectedSourceId === src.source_id ? "active" : ""}`}
-                onClick={() => handleSelectSource(src.source_id)}
-              >
-                {src.source_name} ({src.total_retrievals})
-              </button>
-            ))}
-          </div>
-        )}
-
-        {selectedSource && (() => {
-          const safeBaseUrl = sanitizeExternalPortalUrl(selectedSource.base_url);
-          return (
-          <div className="review-submeta" style={{ marginBottom: "0.75rem" }}>
-            <span>
-              Portal:{" "}
-              {safeBaseUrl ? (
-                <a
-                  href={safeBaseUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-link text-sm"
-                >
-                  {selectedSource.source_name} <ExternalLink size={12} />
-                </a>
-              ) : (
-                <span className="text-sm">{selectedSource.source_name}</span>
-              )}
-            </span>
-            <span>Succeeded: {selectedSource.success_count}</span>
-            <span>Failed: {selectedSource.failed_count}</span>
-            <span>Last Retrieved: {formatDateTime(selectedSource.latest_retrieved_at)}</span>
-          </div>
-          );
-        })()}
-
-        {sourcesError && (
-          <div className="alert-banner warning-banner" style={{ marginBottom: "0.75rem" }}>
-            <AlertCircle size={18} />
-            <span>{sourcesError}</span>
-          </div>
-        )}
-
-        {retrievalsError ? (
-          <div className="alert-banner danger-banner">
-            <AlertCircle size={18} />
-            <span>{retrievalsError}</span>
-          </div>
-        ) : loadingSources && retrievalSources.length === 0 ? (
-          <p className="text-sm text-muted">Loading retrieval history...</p>
-        ) : loadingRetrievals ? (
-          <p className="text-sm text-muted">Loading retrieval history...</p>
-        ) : retrievalSources.length === 0 ? (
-          sourcesError ? null : (
-            <p className="text-sm text-muted">No scholarship sources configured yet.</p>
-          )
-        ) : retrievals.length === 0 ? (
-          <p className="text-sm text-muted">
-            No crawl retrievals recorded yet for {selectedSource?.source_name ?? "this portal"}.
-          </p>
-        ) : (
-          <>
-            <div className="sources-table-container">
-              <table className="sources-table">
-                <thead>
-                  <tr>
-                    <th>Target URL</th>
-                    <th>Outcome</th>
-                    <th>HTTP</th>
-                    <th>Retrieved At</th>
-                    <th>Details</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {retrievals.map((ret) => {
-                    const safeRetUrl = sanitizeExternalPortalUrl(ret.url);
-                    return (
-                    <tr key={ret.id}>
-                      <td>
-                        {safeRetUrl ? (
-                          <a
-                            href={safeRetUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="text-link text-sm"
-                          >
-                            {safeRetUrl} <ExternalLink size={12} />
-                          </a>
-                        ) : (
-                          <span className="text-sm text-muted">{ret.url}</span>
-                        )}
-                      </td>
-                      <td>
-                        {ret.status === RetrievalStatus.SUCCESS ? (
-                          <Badge variant="success">Success</Badge>
-                        ) : ret.status === RetrievalStatus.FAILED ? (
-                          <Badge variant="danger">Failed</Badge>
-                        ) : (
-                          <Badge variant="warning">{ret.status}</Badge>
-                        )}
-                      </td>
-                      <td>
-                        <span className="text-sm font-mono">{ret.http_status_code ?? "-"}</span>
-                      </td>
-                      <td>
-                        <span className="text-sm">{formatDateTime(ret.retrieved_at)}</span>
-                      </td>
-                      <td>
-                        <span className="text-sm font-mono">
-                          {ret.error
-                            ? ret.error
-                            : ret.content_hash
-                              ? `sha256:${ret.content_hash.slice(0, 12)}...`
-                              : "-"}
-                        </span>
-                      </td>
-                    </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-
-            {(retrievalPage > 0 ||
-              (selectedSource !== null &&
-                (retrievalPage + 1) * RETRIEVAL_PAGE_SIZE < selectedSource.total_retrievals)) && (
-              <PaginationControls
-                page={retrievalPage}
-                totalPages={
-                  selectedSource
-                    ? Math.ceil(selectedSource.total_retrievals / RETRIEVAL_PAGE_SIZE)
-                    : undefined
-                }
-                canNext={
-                  selectedSource === null ||
-                  (retrievalPage + 1) * RETRIEVAL_PAGE_SIZE < selectedSource.total_retrievals
-                }
-                loading={loadingRetrievals}
-                onPageChange={setRetrievalPage}
-              />
-            )}
-          </>
-        )}
-      </Card>
+        <>
+          <AdminPortalsPanel
+            sources={retrievalSources}
+            selectedSourceId={selectedSourceId}
+            retrievals={retrievals}
+            loadingSources={loadingSources}
+            loadingRetrievals={loadingRetrievals}
+            sourcesError={sourcesError}
+            retrievalsError={retrievalsError}
+            onSelectSource={handleSelectSource}
+            onRefreshAll={async () => {
+              await loadRetrievalSources();
+              if (selectedSourceId) {
+                await loadRetrievals(selectedSourceId, retrievalPage);
+              }
+            }}
+            onRefreshReviews={async () => {
+              await loadQueue(
+                statusFilterRef.current,
+                pageRef.current,
+                providerFilterRef.current
+              );
+            }}
+          />
+          {(retrievalPage > 0 ||
+            (selectedSource !== null &&
+              (retrievalPage + 1) * RETRIEVAL_PAGE_SIZE < selectedSource.total_retrievals)) && (
+            <PaginationControls
+              page={retrievalPage}
+              totalPages={
+                selectedSource
+                  ? Math.ceil(selectedSource.total_retrievals / RETRIEVAL_PAGE_SIZE)
+                  : undefined
+              }
+              canNext={
+                selectedSource === null ||
+                (retrievalPage + 1) * RETRIEVAL_PAGE_SIZE < selectedSource.total_retrievals
+              }
+              loading={loadingRetrievals}
+              onPageChange={setRetrievalPage}
+            />
+          )}
+        </>
       )}
 
       {/* Tab 3: Full Scholarship Version Review Queue */}

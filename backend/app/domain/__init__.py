@@ -40,6 +40,8 @@ from app.domain.scholarship_discovery.models import (
 )
 from app.domain.shared_enums import (
     ApplicationStatus,
+    CrawlMode,
+    CrawlOutcome,
     DeadlineType,
     EvidenceLabel,
     FreshnessStatus,
@@ -94,4 +96,6 @@ __all__ = [
     "ApplicationStatus",
     "RecordOrigin",
     "RetrievalStatus",
+    "CrawlMode",
+    "CrawlOutcome",
 ]
