@@ -12,6 +12,7 @@ from app.domain.eligibility_impact.schemas import (
     EligibilityImpactItem,
     EligibilityWhatIfResponse,
     ProfileChangeProposalResponse,
+    RequirementEvaluation,
 )
 from app.domain.shared_enums import OverallEligibility, RequirementOutcome, UnresolvedReason
 from app.services.chat.schemas import (
@@ -46,18 +47,37 @@ def _deadline_passed(deadline: datetime | None, now: datetime) -> bool:
     return date < current
 
 
+def _reason(item: RequirementEvaluation, *, simulated: bool = False) -> str:
+    name = item.criterion_name
+    if name != "CGPA":
+        name = name.casefold()
+    if item.reason_code == UnresolvedReason.MISSING_STUDENT_DATA:
+        return text("requirement_reason_missing", name=name)
+    if item.reason_code:
+        return text("requirement_reason_human")
+    if (
+        item.operator in {"gte", "lte", "gt", "lt", "eq"}
+        and (item.criterion_name == "CGPA" or item.unit == "RM/month")
+        and item.student_value is not None
+        and item.required_value is not None
+    ):
+        unit = f" {item.unit}" if item.unit else ""
+        return text(
+            "compare_simulated" if simulated else "compare_value",
+            name=name,
+            actual=f"{item.student_value}{unit}",
+            comparison=text(f"comparison_{item.operator}"),
+            required=f"{item.required_value}{unit}",
+        )
+    return text("requirement_reason_rule", reason=item.reason)
+
+
 def evaluation_card(
-    result: EligibilityEvaluationResult, *, now: datetime | None = None
+    result: EligibilityEvaluationResult, *, now: datetime | None = None, explain: bool = False
 ) -> EligibilityCardBlock:
     at = now or datetime.now(UTC)
     requirements = []
     for item in result.evaluations:
-        if item.reason_code == UnresolvedReason.MISSING_STUDENT_DATA:
-            explanation = text("requirement_reason_missing", name=item.criterion_name.casefold())
-        elif item.reason_code:
-            explanation = text("requirement_reason_human")
-        else:
-            explanation = text("requirement_reason_rule", reason=item.reason)
         requirements.append(
             {
                 "name": item.criterion_name,
@@ -69,7 +89,7 @@ def evaluation_card(
                 ),
                 "required": value_text(item.required_value),
                 "yours": value_text(item.student_value),
-                "reason": explanation,
+                "reason": _reason(item),
                 "reason_code": item.reason_code.value if item.reason_code else None,
                 "source_excerpt": item.source_excerpt,
             }
@@ -85,6 +105,18 @@ def evaluation_card(
         if result.overall_reason_code == UnresolvedReason.NO_REQUIREMENTS
         else None
     )
+    if explain and not overall_reason:
+        unmet = [
+            r.criterion_name
+            for r in result.evaluations
+            if r.is_mandatory and r.state == RequirementOutcome.UNMET
+        ]
+        if unmet:
+            overall_reason = text("explain_unmet", names=", ".join(unmet))
+        elif result.overall_result == OverallEligibility.MEETS_REQUIREMENTS:
+            overall_reason = text("explain_meets")
+        else:
+            overall_reason = missing_data_text(result)
     return EligibilityCardBlock(
         scholarship_id=result.scholarship_id,
         scholarship_title=result.scholarship_title or result.scholarship_id,
@@ -109,7 +141,7 @@ def evaluation_blocks(
 ) -> list[ChatBlock]:
     blocks: list[ChatBlock] = [evaluation_card(item, now=now) for item in batch.items]
     if not blocks:
-        blocks.append(TextBlock(text=text("no_scope")))
+        blocks.append(TextBlock(text=text("no_active" if batch.scope == "all" else "no_scope")))
     if batch.truncated:
         blocks.append(NoticeBlock(code="truncated", text=text("truncated_results")))
     return blocks
@@ -125,11 +157,17 @@ def _verdict_label(result: OverallEligibility) -> str:
 
 
 def _impact_row(item: EligibilityImpactItem) -> dict[str, object]:
+    changed_ids = {change.requirement_id for change in item.changed_requirements}
     return {
         "scholarship_id": item.scholarship_id,
         "title": item.scholarship_title or item.scholarship_id,
         "before": _verdict_label(item.before.overall_result),
         "after": _verdict_label(item.after.overall_result),
+        "explanation": " ".join(
+            _reason(rule, simulated=True)
+            for rule in item.after.evaluations
+            if rule.requirement_id in changed_ids and rule.criterion_name == "CGPA"
+        ),
         "changed_requirements": [
             {
                 "requirement_id": change.requirement_id,
@@ -152,10 +190,12 @@ def whatif_block(result: EligibilityWhatIfResponse) -> WhatIfDiffBlock:
         }
         for item in result.unchanged
     ]
-    summary = "; ".join(
+    summary = " ".join(
         text("unchanged_summary_item", title=item["title"], verdict=item["overall_result"])
         for item in unchanged
-    ) or text("unchanged_summary_empty")
+    )
+    if result.evaluated_count == 0:
+        summary = text("simulation_empty")
     return WhatIfDiffBlock(
         scope=result.scope,
         items=[_impact_row(item) for item in result.items],
@@ -207,6 +247,8 @@ def result_from_proposal_result(result: dict[str, object]) -> list[ChatBlock]:
 
 
 def missing_data_text(result: EligibilityEvaluationResult) -> str:
+    if result.overall_reason_code == UnresolvedReason.NO_REQUIREMENTS:
+        return text("no_requirements")
     missing = [
         item.criterion_name
         for item in result.evaluations

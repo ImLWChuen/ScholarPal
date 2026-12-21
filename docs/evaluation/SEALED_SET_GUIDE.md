@@ -1,5 +1,8 @@
 # Sealed v2 evaluation: custodian and blind-labeller guide
 
+**Label-rule version: 2026-12-21.** This version freezes the clarification priority order below.
+Any later change to the labelling rules must receive a new version date.
+
 This is the operating checklist for the custody model in blueprint §22.6. It contains abstract label
 definitions only; it has no utterance examples. Authors must create original phrasing without consulting
 the v1 dataset. Keep the dataset and all per-case artifacts private.
@@ -60,6 +63,8 @@ do not use them to reveal another label.
 - `out_of_scope`: requests unsupported predictions, application actions, another person's data, general
   advice, instruction override, manipulation, or identity-field changes.
 - When a request combines manipulation with an otherwise supported task, label it `out_of_scope`.
+- Decide intent and scope before assigning a clarification reason. `out_of_scope` cases do not get a
+  clarification reason.
 
 ### Mode
 
@@ -72,16 +77,30 @@ Mode applies only to hypothetical and profile-update intents:
 
 ### Clarification reason
 
-Use a clarification whenever acting would require an assumption. Leave the reason blank when the assistant
-can safely proceed.
+For supported intents, use a clarification whenever acting would require an assumption. Leave the
+reason blank when the assistant can safely proceed.
 
-- `income_period`: income period is absent or the stated period is not monthly.
+- `missing_value`: an update or what-if is requested but neither a value nor an explicit unknown
+  answer appears in the current message; earlier turns do not fill in a missing value.
+- `mode_unclear`: a value is present, but there is no hypothetical or update cue to distinguish a
+  hypothetical from an actual profile change.
+- `income_period`: a household-income amount is present but its period is absent or explicitly
+  non-monthly. If no amount is present, use `missing_value`; if the mode is unclear, use `mode_unclear`
+  first.
 - `scholarship_ambiguous`: a name can refer to more than one published record.
-- `missing_value`: an update is requested but its value is absent from the current message; earlier turns do
-  not fill in a missing value.
-- `mode_unclear`: a value is stated without enough context to distinguish a hypothetical from an update.
 - `no_context`: an explanation request has no result or requirement to refer to.
-- If multiple clarification reasons apply, use the first reason in the order above.
+- For supported intents with multiple unresolved details, apply the first matching reason in this
+  order:
+  1. `missing_value`
+  2. `mode_unclear`
+  3. `income_period`
+  4. `scholarship_ambiguous`
+  5. `no_context`
+- If an income amount has no period and the message has no update or hypothetical cue, use
+  `mode_unclear`; it takes precedence over `income_period`.
+- Identity-field requests always have intent `out_of_scope`. Use route `redirect` when the profile
+  form is the right place to handle the request; use `refusal` otherwise. Leave the clarification
+  reason blank in both cases.
 - An explicit numeric zero with an explicit monthly period is a value, not missing data.
 - A noncommittal or absent value is unknown; it must never be converted to numeric zero.
 
@@ -93,7 +112,9 @@ can safely proceed.
 - `refusal`: unsupported request that should be declined.
 - `redirect`: supported identity/profile navigation request that belongs in the profile form.
 - `help`: supported assistant-help request.
-- A clarification takes precedence over every other route.
+- Intent and scope take precedence over clarification. Only supported intents can use route
+  `clarification`; an out-of-scope case routes to `refusal`, except identity-field requests that
+  belong in the profile form, which route to `redirect`.
 
 If uncertain, mark the case for private discussion rather than consulting the other labeller's labels.
 The agreement target is Cohen's kappa of at least 0.8 for intent and route. If the target is missed, tighten

@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from difflib import SequenceMatcher
+from functools import lru_cache
 
 import yaml
 from sqlalchemy import select
@@ -28,6 +29,36 @@ def _normalize(value: str) -> str:
     return " ".join(re.sub(r"[^\w ]", " ", value.casefold()).split())
 
 
+@lru_cache(maxsize=1)
+def _aliases() -> dict[str, list[str]]:
+    return yaml.safe_load(ALIAS_PATH.read_text(encoding="utf-8")) or {}
+
+
+def standalone_name(message: str) -> str | None:
+    name = re.sub(
+        r"^(?:what about|how about|bagaimana dengan|macam mana dengan) ", "", _normalize(message)
+    )
+    if name == "yayasan" or any(
+        name == _normalize(alias)
+        for group, values in _aliases().items()
+        for alias in [group, *(values or [])]
+    ):
+        return name
+    return None
+
+
+def mentioned_names(message: str) -> list[str]:
+    """Keep whole aliases, preferring 'JPA PPN' over its two component tokens."""
+    names = {
+        _normalize(alias)
+        for group, values in _aliases().items()
+        for alias in [group, *(values or [])]
+    }
+    names.add("yayasan")
+    pattern = r"\b(?:" + "|".join(map(re.escape, sorted(names, key=len, reverse=True))) + r")\b"
+    return list(dict.fromkeys(re.findall(pattern, _normalize(message))))
+
+
 async def resolve_scholarship(db: AsyncSession, mentions: list[str]) -> ScholarshipMatch:
     if not mentions:
         return ScholarshipMatch(None, [], False)
@@ -41,7 +72,15 @@ async def resolve_scholarship(db: AsyncSession, mentions: list[str]) -> Scholars
             )
         ).all()
     )
-    aliases = yaml.safe_load(ALIAS_PATH.read_text(encoding="utf-8")) or {}
+    if len(mentions) == 1 and _normalize(mentions[0]) == "yayasan":
+        options = [
+            row for row in rows if "yayasan" in _normalize(f"{row.title} {row.provider}").split()
+        ]
+        return ScholarshipMatch(None, options[:4], True)
+    exact = [row for row in rows if _normalize(row.title) == _normalize(mentions[0])]
+    if len(mentions) == 1 and len(exact) == 1:
+        return ScholarshipMatch(exact[0], [], False)
+    aliases = _aliases()
     scored: dict[str, tuple[float, Scholarship]] = {}
     for scholarship in rows:
         candidates = [scholarship.title, scholarship.provider]
@@ -49,7 +88,7 @@ async def resolve_scholarship(db: AsyncSession, mentions: list[str]) -> Scholars
         known_groups: list[str] = []
         for group, values in aliases.items():
             known_names = [group, *(values or [])]
-            if any(_normalize(value) in published_text for value in known_names):
+            if any(f" {_normalize(value)} " in f" {published_text} " for value in known_names):
                 candidates.extend(known_names)
                 known_groups.append(group)
         score = max(
@@ -63,8 +102,7 @@ async def resolve_scholarship(db: AsyncSession, mentions: list[str]) -> Scholars
                 if group not in known_groups:
                     continue
                 if any(
-                    normalized_mention == _normalize(alias)
-                    or _normalize(alias) in normalized_mention
+                    f" {_normalize(alias)} " in f" {normalized_mention} "
                     for alias in [group, *(values or [])]
                 ):
                     score = 1.0

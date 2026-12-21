@@ -1,7 +1,8 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useInRouterContext } from "react-router-dom";
-import { AlertCircle, CheckCircle2, CircleHelp, Clock3, ExternalLink, LoaderCircle, RotateCcw } from "lucide-react";
+import { AlertCircle, CheckCircle2, CircleHelp, Clock3, ExternalLink, LoaderCircle, MessageSquare, RotateCcw } from "lucide-react";
+import { getChatStatus } from "../api/chat";
 import { ApiError } from "../api/client";
 import {
   evaluateScholarshipEligibility as evaluateScholarship,
@@ -127,6 +128,13 @@ function ProposalPreview({ proposal, busy, onConfirm, onCancel }: {
 export function EligibilityPage() {
   const client = useQueryClient();
   const inRouter = useInRouterContext();
+  const chatStatus = useQuery({
+    queryKey: ["chat", "status"],
+    queryFn: getChatStatus,
+    retry: false,
+    staleTime: 60_000,
+    refetchInterval: (query) => query.state.data?.warming_up ? 4_000 : false,
+  });
   const [scholarshipId, setScholarshipId] = useState("");
   const [scope, setScope] = useState<"named" | "saved" | "all">("named");
   const [cgpa, setCgpa] = useState("");
@@ -224,11 +232,21 @@ export function EligibilityPage() {
           <h1>Eligibility &amp; What-If Simulator</h1>
           <p>Check published requirements, explore hypothetical profile changes, and confirm updates before saving.</p>
         </div>
-        {inRouter && (
-          <Link className="btn btn-outline btn-sm" to="/profile/changes">
-            Full Profile-Change Editor
-          </Link>
-        )}
+        <div className="eligibility-actions">
+          {chatStatus.data?.enabled && (
+            <Button type="button" size="sm" onClick={() => {
+              document.getElementById("scholarpal-chat")?.scrollIntoView?.({ block: "center" });
+              document.getElementById("scholarpal-message")?.focus({ preventScroll: true });
+            }}>
+              <MessageSquare size={16} aria-hidden="true" /> Ask ScholarPal
+            </Button>
+          )}
+          {inRouter && (
+            <Link className="btn btn-outline btn-sm" to="/profile/changes">
+              Full Profile-Change Editor
+            </Link>
+          )}
+        </div>
       </div>
     </header>
     {profileMissing && <Card><h2>Create your student profile</h2><p>Add your profile details to evaluate eligibility. Profile creation saves the initial profile; later changes use a proposal and confirmation.</p>{inRouter ? <Link className="btn btn-primary btn-md" to="/profile">Open profile</Link> : <a className="btn btn-primary btn-md" href="/profile">Open profile</a>}</Card>}
@@ -286,8 +304,15 @@ export function EligibilityPage() {
         </Card>
       </section>
     </div>
-    <div style={{ marginTop: "1.25rem" }}>
-      <ChatAssistantPanel profileMissing={profileMissing} />
-    </div>
+    {chatStatus.data?.enabled && (
+      <div style={{ marginTop: "1.25rem" }}>
+        <ChatAssistantPanel profileMissing={profileMissing} status={chatStatus.data} />
+      </div>
+    )}
+    {chatStatus.isError && !chatStatus.data && (
+      <Button type="button" size="sm" variant="outline" onClick={() => void chatStatus.refetch()}>
+        Retry chat connection
+      </Button>
+    )}
   </div>;
 }

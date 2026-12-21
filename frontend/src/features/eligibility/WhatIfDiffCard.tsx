@@ -22,6 +22,9 @@ export const WhatIfDiffCard: React.FC<WhatIfDiffCardProps> = ({ block }) => {
             <span className="text-sm">
               {before} → <strong>{after}</strong>
             </span>
+            {typeof item.explanation === "string" && item.explanation && (
+              <span className="text-sm">{item.explanation}</span>
+            )}
           </div>
         );
       })}
