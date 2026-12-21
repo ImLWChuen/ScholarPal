@@ -49,6 +49,7 @@ ScholarPal/
 │   │   │   ├── evidence_verification.py # Evidence checks supporting admin decisions
 │   │   │   ├── ingestion.py # Crawled-source ingestion and version lifecycle
 │   │   │   └── chat/ # Chat schemas, parser, resolver, state, renderer, and orchestrator
+│   │   │       └── conversation.py # Programme questions, application guidance and follow-ups
 │   │   ├── clients/          # External clients
 │   │   │   ├── chat_llm/     # Ollama/Gemini NLU providers, router, FakeProvider
 │   │   │   ├── evidence_verifier/ # Local and hosted evidence-verification providers

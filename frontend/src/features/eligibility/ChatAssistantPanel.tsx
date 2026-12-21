@@ -1,7 +1,7 @@
-import React, { useRef, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import React, { useEffect, useRef, useState } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Info, MessageSquare, RotateCcw, Send } from "lucide-react";
-import { deleteChatSession, getChatStatus, sendChatMessage } from "../../api/chat";
+import { deleteChatSession, sendChatMessage } from "../../api/chat";
 import { ApiError } from "../../api/client";
 import {
   cancelProfileChangeProposal,
@@ -15,6 +15,7 @@ import { notificationKeys } from "../notifications/hooks";
 import { eligibilityKeys, profileKeys } from "../profile/hooks";
 import type {
   ChatMessageResponse,
+  ChatStatusResponse,
   ClarificationBlock,
   EligibilityCardBlock,
   NoticeBlock,
@@ -37,9 +38,10 @@ interface ChatTurn {
 
 interface ChatAssistantPanelProps {
   profileMissing: boolean;
+  status: ChatStatusResponse;
 }
 
-export const ChatAssistantPanel: React.FC<ChatAssistantPanelProps> = ({ profileMissing }) => {
+export const ChatAssistantPanel: React.FC<ChatAssistantPanelProps> = ({ profileMissing, status }) => {
   const queryClient = useQueryClient();
   const resetGenRef = useRef(0);
   const [sessionId, setSessionId] = useState<string | null>(null);
@@ -50,12 +52,14 @@ export const ChatAssistantPanel: React.FC<ChatAssistantPanelProps> = ({ profileM
     Record<string, "confirmed" | "cancelled">
   >({});
 
-  const statusQuery = useQuery({
-    queryKey: ["chat", "status"],
-    queryFn: getChatStatus,
-    retry: false,
-    staleTime: 60_000,
-  });
+  const messagesRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const log = messagesRef.current;
+    const latest = log?.lastElementChild;
+    if (!log || !latest) return;
+    // Keep the start of a long reply visible without moving the outer page.
+    log.scrollTop += latest.getBoundingClientRect().top - log.getBoundingClientRect().top;
+  }, [turns]);
 
   const sendMutation = useMutation({
     mutationFn: async (vars: {
@@ -118,15 +122,9 @@ export const ChatAssistantPanel: React.FC<ChatAssistantPanelProps> = ({ profileM
     },
   });
 
-  const statusError = statusQuery.isError && !statusQuery.data;
-  const chatEnabled = Boolean(statusQuery.data?.enabled);
-  const assistantAvailable = statusQuery.data?.assistant_available !== false;
-  const warmingUp = Boolean(statusQuery.data?.warming_up);
-  const externalLlmAllowed = Boolean(statusQuery.data?.external_llm_allowed);
-
   const submitMessage = (messageText: string) => {
     const trimmed = messageText.trim();
-    if (!trimmed || sendMutation.isPending || !chatEnabled || profileMissing) return;
+    if (!trimmed || sendMutation.isPending || !status.enabled || profileMissing) return;
     const gen = resetGenRef.current;
     setChatError(null);
     setTurns((prev) => [...prev, { id: `usr-${Date.now()}`, role: "user", text: trimmed }]);
@@ -150,26 +148,20 @@ export const ChatAssistantPanel: React.FC<ChatAssistantPanelProps> = ({ profileM
   };
 
   return (
-    <section className="lg-chat-panel" aria-label="Conversational eligibility assistant">
+    <section id="scholarpal-chat" className="lg-chat-panel" aria-label="Conversational eligibility assistant">
       <div className="eligibility-card-heading" style={{ marginBottom: 0 }}>
         <div>
-          <p className="eligibility-eyebrow">Optional Conversational Assistant</p>
+          <p className="eligibility-eyebrow">ScholarPal Assistant</p>
           <h2 style={{ display: "inline-flex", alignItems: "center", gap: "0.45rem", margin: 0 }}>
             <MessageSquare size={18} aria-hidden="true" />
-            Ask about Eligibility &amp; What-If Scenarios
+            Scholarship chat
           </h2>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: "0.45rem", flexWrap: "wrap" }}>
-          {statusQuery.isLoading ? (
-            <Badge variant="neutral">Checking status…</Badge>
-          ) : statusError ? (
-            <Badge variant="warning">Status unavailable</Badge>
-          ) : !chatEnabled ? (
-            <Badge variant="neutral">Disabled by server config</Badge>
-          ) : warmingUp ? (
-            <Badge variant="warning">Warming up…</Badge>
-          ) : !assistantAvailable ? (
-            <Badge variant="warning">Fast-path only</Badge>
+          {status.warming_up ? (
+            <Badge variant="warning">Starting up</Badge>
+          ) : status.assistant_available === false ? (
+            <Badge variant="warning">Limited availability</Badge>
           ) : (
             <Badge variant="success">Available</Badge>
           )}
@@ -181,7 +173,7 @@ export const ChatAssistantPanel: React.FC<ChatAssistantPanelProps> = ({ profileM
         </div>
       </div>
 
-      {externalLlmAllowed && chatEnabled && (
+      {status.external_llm_allowed && (
         <p className="eligibility-muted" style={{ display: "flex", alignItems: "center", gap: "0.4rem", margin: 0 }}>
           <Info size={14} aria-hidden="true" />
           Messages may be parsed by an external AI service to identify attributes; eligibility
@@ -190,180 +182,151 @@ export const ChatAssistantPanel: React.FC<ChatAssistantPanelProps> = ({ profileM
         </p>
       )}
 
-      {statusError ? (
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: "0.75rem",
-            flexWrap: "wrap",
-          }}
-        >
+      {turns.length === 0 && (
+        <div style={{ display: "flex", flexDirection: "column", gap: "0.45rem" }}>
           <p className="eligibility-muted" style={{ margin: 0 }}>
-            Unable to check conversational assistant availability right now. You can still use the
-            structured What-If builder above.
+            Hi! I can check a scholarship, explain its requirements or try a what-if with you. You can ask in English or Bahasa Melayu.
           </p>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            onClick={() => void statusQuery.refetch()}
-          >
-            <RotateCcw size={13} style={{ marginRight: 4 }} /> Retry
-          </Button>
+          <ClarificationChips
+            disabled={sendMutation.isPending || profileMissing}
+            options={[
+              { label: "Show open scholarships" },
+              { label: "Check all scholarships" },
+              { label: "What if my CGPA increases to 3.85?" },
+              { label: "Check my saved scholarships" },
+              { label: "How do I apply?" },
+            ]}
+            onSelect={(opt) => submitMessage(opt.label)}
+          />
         </div>
-      ) : !chatEnabled && !statusQuery.isLoading ? (
-        <p className="eligibility-muted" style={{ margin: 0 }}>
-          The conversational assistant is currently turned off in this environment
-          (<code>CHAT_ENABLED=false</code>). Use the structured What-If builder above; it runs the
-          exact same deterministic eligibility rules.
-        </p>
-      ) : (
-        <>
-          {turns.length === 0 && (
-            <div style={{ display: "flex", flexDirection: "column", gap: "0.45rem" }}>
-              <p className="eligibility-muted" style={{ margin: 0 }}>
-                Try asking a natural-language question (English or Bahasa Melayu):
-              </p>
-              <ClarificationChips
-                disabled={sendMutation.isPending || profileMissing}
-                options={[
-                  { label: "Show open scholarships" },
-                  { label: "Check all scholarships" },
-                  { label: "What if my CGPA increases to 3.85?" },
-                  { label: "Check my saved scholarships" },
-                  { label: "What if household income is RM 4500?" },
-                ]}
-                onSelect={(opt) => submitMessage(opt.label)}
-              />
-            </div>
-          )}
-
-          {turns.length > 0 && (
-            <div className="lg-chat-messages">
-              {turns.map((turn) =>
-                turn.role === "user" ? (
-                  <div key={turn.id} className="lg-chat-bubble is-user">
-                    {turn.text}
-                  </div>
-                ) : (
-                  <div key={turn.id} className="lg-chat-bubble is-assistant">
-                    {(turn.blocks ?? []).map((rawBlock, idx) => {
-                      const block = rawBlock as
-                        | TextBlock
-                        | NoticeBlock
-                        | ClarificationBlock
-                        | EligibilityCardBlock
-                        | WhatIfDiffBlock
-                        | ProposalCardBlock;
-                      const bType = block.type;
-                      if (bType === "text" && "text" in block) {
-                        return (
-                          <p key={idx} style={{ margin: "0 0 0.4rem" }}>
-                            {block.text}
-                          </p>
-                        );
-                      }
-                      if (bType === "notice" && "text" in block) {
-                        return (
-                          <p key={idx} className="eligibility-muted" style={{ margin: "0.3rem 0" }}>
-                            {block.text}
-                          </p>
-                        );
-                      }
-                      if (bType === "clarification" && "text" in block) {
-                        const cBlock = block as ClarificationBlock;
-                        return (
-                          <div key={idx}>
-                            <p style={{ margin: "0 0 0.35rem" }}>{cBlock.text}</p>
-                            <ClarificationChips
-                              options={cBlock.options ?? []}
-                              disabled={sendMutation.isPending}
-                              onSelect={(opt) =>
-                                submitMessage(opt.message || opt.label || opt.value || "")
-                              }
-                            />
-                          </div>
-                        );
-                      }
-                      if (bType === "eligibility_card") {
-                        return <EligibilityCard key={idx} block={block as EligibilityCardBlock} />;
-                      }
-                      if (bType === "whatif_diff") {
-                        return <WhatIfDiffCard key={idx} block={block as WhatIfDiffBlock} />;
-                      }
-                      if (bType === "proposal_card") {
-                        const pBlock = block as ProposalCardBlock;
-                        return (
-                          <ProposalCard
-                            key={idx}
-                            block={pBlock}
-                            busy={
-                              confirmProposalMutation.isPending || cancelProposalMutation.isPending
-                            }
-                            resolvedStatus={resolvedProposals[pBlock.proposal_id] ?? null}
-                            onConfirm={(pid) => confirmProposalMutation.mutate(pid)}
-                            onCancel={(pid) => cancelProposalMutation.mutate(pid)}
-                          />
-                        );
-                      }
-                      return null;
-                    })}
-
-                    {turn.quickReplies && turn.quickReplies.length > 0 && (
-                      <ClarificationChips
-                        options={turn.quickReplies}
-                        disabled={sendMutation.isPending}
-                        onSelect={(opt) =>
-                          submitMessage(opt.message || opt.label || opt.value || "")
-                        }
-                      />
-                    )}
-                  </div>
-                )
-              )}
-            </div>
-          )}
-
-          {chatError && (
-            <p className="eligibility-muted" style={{ color: "#b91c1c", margin: 0 }}>
-              {chatError}
-            </p>
-          )}
-
-          <form
-            className="lg-chat-composer"
-            onSubmit={(e) => {
-              e.preventDefault();
-              submitMessage(input);
-            }}
-          >
-            <input
-              type="text"
-              className="input-field"
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              disabled={sendMutation.isPending || profileMissing}
-              placeholder={
-                profileMissing
-                  ? "Create your student profile first to use the assistant"
-                  : "Ask e.g. 'What if my CGPA is 3.85?' or 'Update my income to RM 5000'"
-              }
-              aria-label="Message eligibility assistant"
-            />
-            <Button
-              type="submit"
-              size="sm"
-              variant="primary"
-              disabled={!input.trim() || sendMutation.isPending || profileMissing}
-            >
-              <Send size={14} style={{ marginRight: 5 }} />
-              {sendMutation.isPending ? "Sending..." : "Send"}
-            </Button>
-          </form>
-        </>
       )}
+
+      {turns.length > 0 && (
+        <div ref={messagesRef} className="lg-chat-messages" role="log" aria-label="Chat messages">
+          {turns.map((turn, index) =>
+            turn.role === "user" ? (
+              <div key={turn.id} className="lg-chat-bubble is-user">
+                {turn.text}
+              </div>
+            ) : (
+              <div key={turn.id} className="lg-chat-bubble is-assistant">
+                {(turn.blocks ?? []).map((rawBlock, idx) => {
+                  const block = rawBlock as
+                    | TextBlock
+                    | NoticeBlock
+                    | ClarificationBlock
+                    | EligibilityCardBlock
+                    | WhatIfDiffBlock
+                    | ProposalCardBlock;
+                  const bType = block.type;
+                  if (bType === "text" && "text" in block) {
+                    return (
+                      <p key={idx} style={{ margin: "0 0 0.4rem" }}>
+                        {block.text}
+                      </p>
+                    );
+                  }
+                  if (bType === "notice" && "text" in block) {
+                    return (
+                      <p key={idx} className="eligibility-muted" style={{ margin: "0.3rem 0" }}>
+                        {block.text}
+                      </p>
+                    );
+                  }
+                  if (bType === "clarification" && "text" in block) {
+                    const cBlock = block as ClarificationBlock;
+                    return (
+                      <div key={idx}>
+                        <p style={{ margin: "0 0 0.35rem" }}>{cBlock.text}</p>
+                        <ClarificationChips
+                          options={index === turns.length - 1 ? (cBlock.options ?? []) : []}
+                          disabled={sendMutation.isPending}
+                          onSelect={(opt) =>
+                            submitMessage(opt.message || opt.label || opt.value || "")
+                          }
+                        />
+                      </div>
+                    );
+                  }
+                  if (bType === "eligibility_card") {
+                    return <EligibilityCard key={idx} block={block as EligibilityCardBlock} />;
+                  }
+                  if (bType === "whatif_diff") {
+                    return <WhatIfDiffCard key={idx} block={block as WhatIfDiffBlock} />;
+                  }
+                  if (bType === "proposal_card") {
+                    const pBlock = block as ProposalCardBlock;
+                    return (
+                      <ProposalCard
+                        key={idx}
+                        block={pBlock}
+                        busy={
+                          confirmProposalMutation.isPending || cancelProposalMutation.isPending
+                        }
+                        resolvedStatus={resolvedProposals[pBlock.proposal_id] ?? null}
+                        onConfirm={(pid) => confirmProposalMutation.mutate(pid)}
+                        onCancel={(pid) => cancelProposalMutation.mutate(pid)}
+                      />
+                    );
+                  }
+                  return null;
+                })}
+
+                {index === turns.length - 1 && turn.quickReplies && turn.quickReplies.length > 0 && (
+                  <ClarificationChips
+                    options={turn.quickReplies}
+                    disabled={sendMutation.isPending}
+                    onSelect={(opt) =>
+                      submitMessage(opt.message || opt.label || opt.value || "")
+                    }
+                  />
+                )}
+              </div>
+            )
+          )}
+        </div>
+      )}
+
+      {sendMutation.isPending && (
+        <p className="eligibility-muted" role="status">ScholarPal is working on your question...</p>
+      )}
+      {chatError && (
+        <p className="eligibility-muted" style={{ color: "#b91c1c", margin: 0 }}>
+          {chatError}
+        </p>
+      )}
+
+      <form
+        className="lg-chat-composer"
+        onSubmit={(e) => {
+          e.preventDefault();
+          submitMessage(input);
+        }}
+      >
+        <input
+          type="text"
+          id="scholarpal-message"
+          className="input-field"
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          disabled={profileMissing}
+          placeholder={
+            profileMissing
+              ? "Create your student profile first to use the assistant"
+              : "Ask about a scholarship..."
+          }
+          aria-label="Message eligibility assistant"
+        />
+        <Button
+          type="submit"
+          size="sm"
+          variant="primary"
+          disabled={!input.trim() || sendMutation.isPending || profileMissing}
+        >
+          <Send size={14} style={{ marginRight: 5 }} />
+          {sendMutation.isPending ? "Sending..." : "Send"}
+        </Button>
+      </form>
     </section>
   );
 };

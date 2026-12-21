@@ -7,6 +7,8 @@ import { EligibilityPage } from "./EligibilityPage";
 import { ProfileChangePage } from "./ProfileChangePage";
 
 const api = vi.hoisted(() => ({
+  getChatStatus: vi.fn(),
+  sendChatMessage: vi.fn(),
   cancelProfileChange: vi.fn(),
   confirmProfileChange: vi.fn(),
   createMyProfile: vi.fn(),
@@ -18,6 +20,11 @@ const api = vi.hoisted(() => ({
   listPublishedScholarships: vi.fn(),
 }));
 
+vi.mock("../api/chat", () => ({
+  getChatStatus: api.getChatStatus,
+  sendChatMessage: api.sendChatMessage,
+  deleteChatSession: vi.fn(),
+}));
 vi.mock("../api/eligibility", () => ({
   evaluateScholarshipEligibility: api.evaluateScholarship,
   evaluateWhatIfEligibility: api.evaluateWhatIf,
@@ -78,6 +85,7 @@ const proposal = {
 
 describe("Phase 4 eligibility and profile flows", () => {
   beforeEach(() => {
+    api.getChatStatus.mockResolvedValue({ enabled: false });
     api.cancelProfileChange.mockResolvedValue(undefined);
     api.confirmProfileChange.mockResolvedValue({ tasks_created: 1 });
     api.createMyProfile.mockResolvedValue(profile);
@@ -102,6 +110,36 @@ describe("Phase 4 eligibility and profile flows", () => {
     cleanup();
     vi.useRealTimers();
     vi.clearAllMocks();
+  });
+
+  it("keeps chat hidden and sends no messages when disabled", async () => {
+    renderPage(<EligibilityPage />);
+    await waitFor(() => expect(api.getChatStatus).toHaveBeenCalled());
+    await screen.findAllByText(/JPA PPN 2026/, { selector: "option" });
+    expect(screen.queryByRole("button", { name: "Ask ScholarPal" })).toBeNull();
+    expect(screen.queryByLabelText("Message eligibility assistant")).toBeNull();
+    expect(api.sendChatMessage).not.toHaveBeenCalled();
+  });
+
+  it("focuses enabled chat and offers follow-ups only for the latest response", async () => {
+    const user = userEvent.setup();
+    api.getChatStatus.mockResolvedValue({ enabled: true, assistant_available: true });
+    api.sendChatMessage.mockResolvedValueOnce({
+      session_id: "demo",
+      blocks: [{ type: "text", text: "Here are the results." }],
+      quick_replies: [{ label: "Explain this result", message: "Why?" }],
+    }).mockResolvedValueOnce({
+      session_id: "demo",
+      blocks: [{ type: "text", text: "Your CGPA meets the minimum." }],
+    });
+    renderPage(<EligibilityPage />);
+    await user.click(await screen.findByRole("button", { name: "Ask ScholarPal" }));
+    expect(document.activeElement).toBe(screen.getByLabelText("Message eligibility assistant"));
+    await user.click(screen.getByRole("button", { name: "Check all scholarships" }));
+    await user.click(await screen.findByRole("button", { name: "Explain this result" }));
+    await screen.findByText("Your CGPA meets the minimum.");
+    expect(screen.queryByRole("button", { name: "Explain this result" })).toBeNull();
+    expect(api.sendChatMessage.mock.calls[1][0]).toMatchObject({ session_id: "demo", message: "Why?" });
   });
 
   it("sends an explicit null for unknown household income in a what-if", async () => {

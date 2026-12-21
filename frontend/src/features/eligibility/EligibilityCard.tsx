@@ -20,7 +20,7 @@ export const EligibilityCard: React.FC<EligibilityCardProps> = ({ block }) => {
     <div className="eligibility-result-card" style={{ marginTop: "0.5rem" }}>
       <div className="eligibility-card-heading">
         <div>
-          <p className="eligibility-eyebrow">Deterministic Eligibility Check</p>
+          <p className="eligibility-eyebrow">Eligibility check</p>
           <h4 style={{ margin: 0 }}>{block.scholarship_title || block.scholarship_id}</h4>
           {block.overall_reason && (
             <p className="text-muted text-sm" style={{ margin: "0.2rem 0 0" }}>
@@ -62,15 +62,14 @@ export const EligibilityCard: React.FC<EligibilityCardProps> = ({ block }) => {
                     <CircleHelp aria-hidden="true" />
                   )}
                   <strong>{name}</strong>
-                  <span>{state.replaceAll("_", " ")}</span>
+                  <span>{String(item.state_label ?? state.replaceAll("_", " "))}</span>
                 </div>
                 {explanation && <p>{explanation}</p>}
                 {excerpt && (
-                  <blockquote>
-                    <b>Source excerpt</b>
-                    <br />
-                    {excerpt}
-                  </blockquote>
+                  <details>
+                    <summary>View source excerpt</summary>
+                    <blockquote>{excerpt}</blockquote>
+                  </details>
                 )}
               </li>
             );

@@ -1,6 +1,6 @@
 # ScholarPal Assistant Setup
 
-This setup documents deterministic eligibility, durable profile-change proposals, an opt-in chat backend, and the Phase 4A structured frontend flows. The optional chat panel remains deferred until the Phase 5 go-gate passes.
+This setup covers deterministic eligibility, durable profile-change proposals, structured frontend flows and an optional chat panel. Keep chat disabled outside local development until the Phase 5 gate passes.
 
 ## Current backend slice
 
@@ -59,7 +59,11 @@ Configuration is in `.env.example` and `docker-compose.yml`. `CHAT_ENABLED=false
 
 Stage 0 `parse_fast` handles exact, high-confidence `help`, `what_if`, `check_eligibility`, and clear explanation patterns before calling the LLM, never emits `propose_change`, and falls through to the LLM on any doubt. Deterministic mode cues in `apply_mode_cues` force `intent=what_if` and `mode=hypothetical` when hypothetical cues (`if`, `what if`, `suppose`, `kalau`, `jika`, `sekiranya`, `如果`, `假如`, `要是`, `假设`) are present, even if the model says otherwise. Explicit current-value or profile-change cues such as `is now`, `update`, `change`, `save`, `clear`, `tukar`, or `sekarang` force `intent=propose_change` and `mode=actual` when the model classified the turn as a what-if or profile change. A `current` cue only counts when its value is present in the student's current message. A bare statement like `My CGPA is 3.9` remains `unclear` and asks for clarification. Income periods are checked from explicit English, Bahasa Malaysia, and Chinese monthly phrases; annual, unspecified, or explicitly non-monthly amounts are never converted. The orchestrator refuses prompt-override and fabricated-universal-eligibility requests before NLU, so they cannot create proposals.
 
-Phase 4A connects the eligibility page, structured what-if form, and profile proposal/confirmation flow to the backend using the existing frontend design system. The optional chat panel remains deferred until the Phase 5 go-gate passes. The Phase 5 87-case evaluation corpus is in `backend/evaluation/datasets/nlu_eval.yaml`; the earlier 30-case fixture remains for Phase 3 regression tests.
+Phase 4A connects the eligibility page, structured what-if form, and profile proposal/confirmation flow to the backend using the existing frontend design system. The Phase 5 87-case evaluation corpus is in `backend/evaluation/datasets/nlu_eval.yaml`. The earlier 30-case fixture remains for Phase 3 regression tests.
+
+For a local demo, sign in as a student and open **Eligibility → Ask ScholarPal**. The shortcut and chat panel appear only when the status endpoint reports chat is enabled. The structured tools work independently. When chat is disabled the page sends no chat messages.
+
+The assistant answers common deadline, funding and application questions from published catalogue records. It shows dates in Malaysian time and distinguishes a closed intake from a student's eligibility. Try asking about JPA PPN, then “When does it close?” and “What does it cover?”. After a CGPA simulation, “How about 3.75 instead?” repeats the simulation for the same selection. It cannot save the simulated value. The profile-change Confirm button remains a separate action.
 
 ### Phase 3b verification log (December 5, 2026)
 

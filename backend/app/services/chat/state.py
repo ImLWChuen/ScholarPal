@@ -5,7 +5,7 @@ import time
 import uuid
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from app.core.config import settings
 
@@ -27,6 +27,7 @@ class ChatSession:
     versions: dict[str, str | None] = field(default_factory=dict)
     last_check_scope: str | None = None
     last_scholarship_id: str | None = None
+    previous_cgpa_scope: tuple[Literal["named", "saved", "all"], str | None] | None = None
     last_intent: str | None = None
     last_slots: dict[str, str | None] = field(default_factory=dict)
     pending_clarification: dict[str, Any] | None = None

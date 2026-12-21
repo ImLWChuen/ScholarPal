@@ -100,6 +100,84 @@ async def test_discovery_and_explanation_follow_the_latest_check(async_db) -> No
         assert await db.scalar(select(func.count()).select_from(ProfileChangeProposal)) == 0
 
 
+@pytest.mark.asyncio
+async def test_conversation_uses_published_facts_and_context_without_writing(async_db) -> None:
+    store = ChatStateStore()
+    user = "student-demo-123"
+    session = await store.get_or_create(user, None)
+    provider = FakeProvider([])
+    chat = ChatOrchestrator(ProviderRouter([provider]), store)
+    async with async_db() as db:
+        await _seed_sample_database(db)
+
+        async def ask(message):
+            return await chat.handle(
+                db, user_id=user, session=session, message=message, action=None
+            )
+
+        assert (await ask("Hi!")).blocks[0].text == text("greeting")
+        assert (await ask("When does it close?")).blocks[0].type == "clarification"
+        assert "MYT" in (await ask("JPA PPN")).blocks[0].text
+        assert "2200" in (await ask("What does it cover?")).blocks[0].text
+        assert "ditutup" in (await ask("Bila tarikh tutup?")).blocks[0].text
+        why = (await ask("Why?")).blocks[0]
+        assert why.overall_reason == text("explain_meets")
+        assert any("3.82" in rule["reason"] for rule in why.requirements)
+        assert (await ask("When is the Unlisted Trust deadline?")).blocks[0].type == "clarification"
+        choices = (await ask("Yayasan")).blocks[0].options
+        assert len(choices) == 2
+        selection = (await ask("the second one")).blocks[0]
+        assert choices[1]["label"] in selection.text
+        assert session.messages[-1] == "the second one"
+        assert (await ask("Thanks!")).blocks[0].text == text("thanks")
+        assert provider.calls == 0
+        assert await db.scalar(select(func.count()).select_from(ProfileChangeProposal)) == 0
+
+
+@pytest.mark.asyncio
+async def test_cgpa_follow_up_reuses_only_scope_and_stays_hypothetical(async_db) -> None:
+    user = "student-demo-123"
+    store = ChatStateStore()
+    session = await store.get_or_create(user, None)
+    chat = ChatOrchestrator(ProviderRouter([FakeProvider([])]), store)
+    async with async_db() as db:
+        await _seed_sample_database(db)
+        for message in ("What if my CGPA is 3.78 for JPA PPN?", "How about 3.75 instead?"):
+            reply = await chat.handle(
+                db, user_id=user, session=session, message=message, action=None
+            )
+            impact = reply.blocks[-1]
+            assert impact.type == "whatif_diff" and impact.scope == "named"
+            assert impact.items[0]["scholarship_id"] == JPA_ID
+            assert "3.8" in impact.items[0]["explanation"]
+        assert "3.75" in impact.items[0]["explanation"]
+        assert await db.scalar(select(func.count()).select_from(ProfileChangeProposal)) == 0
+
+
+@pytest.mark.asyncio
+async def test_funding_questions_do_not_assume_an_unmentioned_programme(async_db) -> None:
+    user = "student-demo-123"
+    store = ChatStateStore()
+    session = await store.get_or_create(user, None)
+    provider = FakeProvider([])
+    chat = ChatOrchestrator(ProviderRouter([provider]), store)
+    async with async_db() as db:
+        await _seed_sample_database(db)
+        first = await chat.handle(
+            db, user_id=user, session=session, message="Would JPA pay my fees?", action=None
+        )
+        assert "2200" in first.blocks[0].text
+        second = await chat.handle(
+            db,
+            user_id=user,
+            session=session,
+            message="Would another sponsor pay my fees?",
+            action=None,
+        )
+        assert second.blocks[0].type == "clarification"
+        assert provider.calls == 0
+
+
 def test_mode_cues_override_model_output() -> None:
     model_said_actual = NLUResult(
         intent=Intent.PROPOSE_CHANGE,

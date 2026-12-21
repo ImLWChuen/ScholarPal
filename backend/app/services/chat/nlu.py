@@ -63,6 +63,8 @@ def asks_for_open_scholarships(message: str) -> bool:
 def application_help_target(message: str) -> str | None:
     """Return a programme name, an empty contextual reference, or None for another intent."""
     query = " ".join(message.casefold().split()).strip(" ?!.")
+    if re.search(r"\b(if|suppose|kalau|jika|profile|profil|cgpa|pngk|income|pendapatan)\b", query):
+        return None
     match = re.fullmatch(
         r"(?:(?:can|could|you|please|help|me|i|how|do|to|want|boleh|bantu|"
         r"tolong|saya|nak|macam|mana|cara|bagaimana|untuk) )+"
@@ -119,7 +121,15 @@ def parse_fast(message: str) -> NLUResult | None:
             ),
             confidence=1,
         )
-    if normalized in {"why is that", "why was that", "what does that mean"} or re.fullmatch(
+    if normalized in {
+        "why",
+        "how come",
+        "kenapa",
+        "mengapa",
+        "why is that",
+        "why was that",
+        "what does that mean",
+    } or re.fullmatch(
         r"(?:(?:can|could|would|you|please|help|me|boleh|tolong) )*"
         r"(?:explain|jelaskan|terangkan)"
         r"(?: (?:it|them|that|this|these|those|the results|semua|itu))?"
@@ -127,6 +137,14 @@ def parse_fast(message: str) -> NLUResult | None:
         normalized,
     ):
         return NLUResult(intent=Intent.EXPLAIN, language="en", confidence=0.96)
+    if normalized in {
+        "what am i missing",
+        "what's missing",
+        "what else do i need",
+        "what information is missing",
+        "apa yang kurang",
+    }:
+        return NLUResult(intent=Intent.LIST_MISSING, confidence=1)
     if re.fullmatch(
         r"(?:(?:please|can you|help me|tolong|boleh) )*"
         r"(?:(?:check|semak) (?:my )?(?:(?:eligibility|kelayakan) (?:for |untuk )?)?"
