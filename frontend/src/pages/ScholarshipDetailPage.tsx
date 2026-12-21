@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import {
   AlertTriangle,
@@ -60,11 +60,13 @@ import type {
   SimulationOverrides,
 } from "../types/api";
 import {
+  extractSpmACountFromAcademicResults,
   formatDeadlineDisplay,
   formatFieldsOfStudy,
   formatScholarshipDate,
   formatStudyLevels,
   parseScholarshipCoverage,
+  parseSpmACountInput,
   resolveEffectiveApplicationStatus,
   sanitizeExternalPortalUrl,
 } from "../utils/scholarshipCoverage";
@@ -125,6 +127,7 @@ export const ScholarshipDetailPage: React.FC = () => {
 
   // What-If Simulator Temporary State (Figure 12 Workflow)
   const [simulatedCgpaDraft, setSimulatedCgpaDraft] = useState<string>("");
+  const [simulatedSpmDraft, setSimulatedSpmDraft] = useState<string>("");
   const [simulatedIncomeDraft, setSimulatedIncomeDraft] = useState<string>("");
   const [simulatedStudyLevel, setSimulatedStudyLevel] = useState<string>("");
   const [simulatedField, setSimulatedField] = useState<string>("");
@@ -172,16 +175,25 @@ export const ScholarshipDetailPage: React.FC = () => {
     isStudent && Boolean(savedProfile) && Boolean(publishedScholarship)
   );
 
+  const savedSpmACount = useMemo(
+    () =>
+      extractSpmACountFromAcademicResults(
+        savedProfile?.academic_results as Record<string, unknown> | null | undefined
+      ),
+    [savedProfile?.academic_results]
+  );
+
   useEffect(() => {
     if (!hasSimulated) {
       setSimulatedCgpaDraft(savedProfile?.cgpa != null ? String(savedProfile.cgpa) : "");
+      setSimulatedSpmDraft(savedSpmACount != null ? String(savedSpmACount) : "");
       setSimulatedIncomeDraft(
         savedProfile?.household_income != null ? String(savedProfile.household_income) : ""
       );
       setSimulatedStudyLevel(savedProfile?.study_level ?? "");
       setSimulatedField(savedProfile?.field_of_study ?? "");
     }
-  }, [savedProfile, hasSimulated]);
+  }, [savedProfile, savedSpmACount, hasSimulated]);
 
   if (!scholarship && (isListLoading || isDetailLoading)) {
     return (
@@ -360,6 +372,13 @@ export const ScholarshipDetailPage: React.FC = () => {
       validatedCgpa = Math.round(num * 100) / 100;
     }
 
+    const spmParsed = parseSpmACountInput(simulatedSpmDraft);
+    if (spmParsed.error) {
+      setWhatIfError(spmParsed.error);
+      return null;
+    }
+    const validatedSpm = spmParsed.value;
+
     // Rule 5: Blank household income stays null, never coerced to 0
     let validatedIncome: number | null = null;
     if (simulatedIncomeDraft.trim() !== "") {
@@ -377,6 +396,9 @@ export const ScholarshipDetailPage: React.FC = () => {
     const overrides: SimulationOverrides = {};
     if (validatedCgpa !== (savedProfile?.cgpa ?? null)) {
       overrides.cgpa = validatedCgpa;
+    }
+    if (validatedSpm !== savedSpmACount) {
+      overrides.spm_a_count = validatedSpm;
     }
     if (validatedIncome !== (savedProfile?.household_income ?? null)) {
       overrides.household_income = validatedIncome;
@@ -478,6 +500,7 @@ export const ScholarshipDetailPage: React.FC = () => {
 
   const handleResetWhatIf = () => {
     setSimulatedCgpaDraft(savedProfile?.cgpa != null ? String(savedProfile.cgpa) : "");
+    setSimulatedSpmDraft(savedSpmACount != null ? String(savedSpmACount) : "");
     setSimulatedIncomeDraft(
       savedProfile?.household_income != null ? String(savedProfile.household_income) : ""
     );
@@ -592,8 +615,8 @@ export const ScholarshipDetailPage: React.FC = () => {
           <div className="portal-rule-disclaimer">
             <ShieldAlert size={14} />
             <span>
-              Rule 7: ScholarPal is an advisory tool. Official submissions must be completed
-              directly on the provider&apos;s portal.
+              ScholarPal is an advisory tool. Official submissions must be completed directly on
+              the provider&apos;s portal.
             </span>
           </div>
 
@@ -819,6 +842,29 @@ export const ScholarshipDetailPage: React.FC = () => {
               </div>
 
               <div className="form-group">
+                <label htmlFor="whatif-spm" className="form-label">
+                  Hypothetical SPM A&apos;s (0–20)
+                </label>
+                <Input
+                  id="whatif-spm"
+                  type="number"
+                  step="1"
+                  min="0"
+                  max="20"
+                  placeholder="Leave blank if not applicable"
+                  value={simulatedSpmDraft}
+                  onChange={(e) => {
+                    setSimulatedSpmDraft(e.target.value);
+                    setHasSimulated(true);
+                    setWhatIfResult(null);
+                  }}
+                />
+                <span className="form-help">
+                  Saved Profile: {savedSpmACount != null ? `${savedSpmACount} As` : "Not specified"}
+                </span>
+              </div>
+
+              <div className="form-group">
                 <label htmlFor="whatif-income" className="form-label">
                   Hypothetical Monthly Household Income (RM)
                 </label>
@@ -827,7 +873,7 @@ export const ScholarshipDetailPage: React.FC = () => {
                   type="number"
                   step="100"
                   min="0"
-                  placeholder="Leave blank if unknown (Rule 5)"
+                  placeholder="Leave blank if unknown"
                   value={simulatedIncomeDraft}
                   onChange={(e) => {
                     setSimulatedIncomeDraft(e.target.value);
@@ -950,7 +996,7 @@ export const ScholarshipDetailPage: React.FC = () => {
             {/* Backend Eligibility Diff */}
             <Card
               title="Simulated Reassessment Diff"
-              subtitle="Comparison produced by the deterministic eligibility API"
+              subtitle="Preview how changes affect your eligibility"
             >
               {!whatIfResult ? (
                 <p>Run a hypothetical check to see the backend result. No profile changes are saved.</p>
@@ -1037,21 +1083,9 @@ export const ScholarshipDetailPage: React.FC = () => {
         <div className="tab-pane-checklist">
           <Card
             title="Document Readiness Evaluation"
-            subtitle="Backend-calculated readiness percentage"
+            subtitle="Tracks required documents ready for submission"
           >
             <ReadinessBar readiness={backendReadiness} showCounts={true} />
-
-            <div className="formula-explanation">
-              <code>
-                Document Readiness = (Known Required Documents Ready / Total Known Required
-                Documents) * 100%
-              </code>
-              <p>
-                Optional documents do not affect readiness. If no required documents are specified
-                by an approved version of the scholarship, readiness displays{" "}
-                <strong>N/A (Not Available)</strong> rather than 100%.
-              </p>
-            </div>
           </Card>
 
           {checklistError && (
@@ -1418,12 +1452,14 @@ export const ScholarshipDetailPage: React.FC = () => {
               subtitle="Post-graduation service bonds and verified eligibility scope"
             >
               <div className="spec-item">
-                <span className="spec-label">Service Bond Duration:</span>
+                <span className="spec-label">Service Bond:</span>
                 <span className="spec-val">
                   {coverage.bondYears !== null && coverage.bondYears > 0 ? (
                     <strong>{coverage.bondLabel}</strong>
-                  ) : coverage.bondYears === 0 ? (
+                  ) : coverage.bondYears === 0 || coverage.bondRequired === false ? (
                     <Badge variant="success">Bond-Free</Badge>
+                  ) : coverage.bondRequired === true || coverage.bondSummary ? (
+                    <Badge variant="warning">Bond Required</Badge>
                   ) : (
                     "Not specified"
                   )}
@@ -1432,7 +1468,8 @@ export const ScholarshipDetailPage: React.FC = () => {
               <div className="spec-item">
                 <span className="spec-label">Service Obligation &amp; Notes:</span>
                 <span className="spec-val">
-                  {coverage.notes ?? "Not specified in published record"}
+                  {[coverage.bondSummary, coverage.notes].filter(Boolean).join(" · ") ||
+                    "Not specified in published record"}
                 </span>
               </div>
               <div className="spec-item">

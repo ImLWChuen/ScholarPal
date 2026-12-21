@@ -138,6 +138,7 @@ export const AdminPortalsPanel: React.FC<AdminPortalsPanelProps> = ({
   const [editNotes, setEditNotes] = useState("");
   const [editSeeds, setEditSeeds] = useState("");
   const [savingConfig, setSavingConfig] = useState(false);
+  const [configError, setConfigError] = useState<string | null>(null);
 
   // Manual import modal state
   const [importSource, setImportSource] = useState<RetrievalSourceSummaryDto | null>(null);
@@ -267,18 +268,32 @@ export const AdminPortalsPanel: React.FC<AdminPortalsPanelProps> = ({
     }
   };
 
+  useEffect(() => {
+    if (!editingSource && !importSource) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        if (!savingConfig) setEditingSource(null);
+        if (!importing) setImportSource(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [editingSource, importSource, savingConfig, importing]);
+
   const openConfigEditor = (source: RetrievalSourceSummaryDto) => {
     setEditingSource(source);
     setEditSchedule(source.schedule || "0 7 * * *");
     setEditMode(source.crawl_mode || "automated");
     setEditNotes(source.admin_notes || "");
     setEditSeeds((source.seed_urls && source.seed_urls.length > 0 ? source.seed_urls : [source.base_url]).join("\n"));
+    setConfigError(null);
   };
 
   const handleSaveConfig = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingSource) return;
     setSavingConfig(true);
+    setConfigError(null);
     setActionMessage(null);
     try {
       const parsedSeeds = editSeeds
@@ -298,10 +313,7 @@ export const AdminPortalsPanel: React.FC<AdminPortalsPanelProps> = ({
       setEditingSource(null);
       await onRefreshAll();
     } catch (err) {
-      setActionMessage({
-        type: "error",
-        text: err instanceof ApiError ? err.message : "Failed to save source settings.",
-      });
+      setConfigError(err instanceof ApiError ? err.message : "Failed to save source settings.");
     } finally {
       setSavingConfig(false);
     }
@@ -354,9 +366,15 @@ export const AdminPortalsPanel: React.FC<AdminPortalsPanelProps> = ({
         });
       }
 
+      const createdSummary =
+        res.created_version_ids.length > 0
+          ? `${res.created_version_ids.length} draft version(s) created`
+          : res.clarification_ids.length > 0
+            ? `${res.clarification_ids.length} item(s) routed to Needs Clarification`
+            : `status: ${res.claim_status}`;
       setActionMessage({
         type: "success",
-        text: `Manual import queued for review (${res.extracted_chars} chars, status: ${res.claim_status}).`,
+        text: `Manual import queued for review (${res.extracted_chars} chars, ${createdSummary}).`,
       });
       setImportSource(null);
       await onRefreshAll();
@@ -734,19 +752,39 @@ export const AdminPortalsPanel: React.FC<AdminPortalsPanelProps> = ({
       {/* Source Config Editor Modal */}
       {editingSource && (
         <ModalPortal>
-          <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Edit Portal Settings">
-            <div className="modal-card" style={{ maxWidth: 540, width: "100%" }}>
-              <div className="modal-header">
+          <div
+            className="lg-modal-backdrop"
+            role="presentation"
+            onClick={() => {
+              if (!savingConfig) setEditingSource(null);
+            }}
+          >
+            <div
+              className="lg-modal-card"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Edit Portal Settings"
+              style={{ maxWidth: 540, width: "100%" }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="lg-modal-header">
                 <h3 style={{ margin: 0 }}>Edit Portal: {editingSource.source_name}</h3>
                 <button
                   type="button"
-                  className="modal-close-btn"
+                  className="btn btn-outline btn-sm"
                   aria-label="Close settings modal"
                   onClick={() => setEditingSource(null)}
+                  disabled={savingConfig}
                 >
-                  <X size={18} />
+                  <X size={16} />
                 </button>
               </div>
+              {configError && (
+                <div className="alert-banner danger-banner" role="alert">
+                  <AlertCircle size={16} />
+                  <span>{configError}</span>
+                </div>
+              )}
               <form onSubmit={handleSaveConfig} style={{ display: "flex", flexDirection: "column", gap: "0.85rem" }}>
                 <div className="form-group">
                   <label htmlFor="edit-source-mode" className="form-label">
@@ -754,7 +792,7 @@ export const AdminPortalsPanel: React.FC<AdminPortalsPanelProps> = ({
                   </label>
                   <select
                     id="edit-source-mode"
-                    className="form-select"
+                    className="input-field form-select"
                     value={editMode}
                     onChange={(e) => setEditMode(e.target.value as CrawlModeDto)}
                   >
@@ -781,7 +819,7 @@ export const AdminPortalsPanel: React.FC<AdminPortalsPanelProps> = ({
                   </label>
                   <textarea
                     id="edit-source-seeds"
-                    className="form-textarea"
+                    className="input-field"
                     rows={3}
                     value={editSeeds}
                     onChange={(e) => setEditSeeds(e.target.value)}
@@ -794,7 +832,7 @@ export const AdminPortalsPanel: React.FC<AdminPortalsPanelProps> = ({
                   </label>
                   <textarea
                     id="edit-source-notes"
-                    className="form-textarea"
+                    className="input-field"
                     rows={2}
                     value={editNotes}
                     onChange={(e) => setEditNotes(e.target.value)}
@@ -802,8 +840,8 @@ export const AdminPortalsPanel: React.FC<AdminPortalsPanelProps> = ({
                   />
                 </div>
 
-                <div style={{ display: "flex", justifyContent: "flex-end", gap: "0.5rem" }}>
-                  <Button type="button" variant="outline" onClick={() => setEditingSource(null)}>
+                <div className="lg-modal-actions">
+                  <Button type="button" variant="outline" onClick={() => setEditingSource(null)} disabled={savingConfig}>
                     Cancel
                   </Button>
                   <Button type="submit" variant="primary" disabled={savingConfig}>
@@ -819,21 +857,35 @@ export const AdminPortalsPanel: React.FC<AdminPortalsPanelProps> = ({
       {/* Manual Snapshot Import Modal (URL / HTML / PDF) */}
       {importSource && (
         <ModalPortal>
-          <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Manual Snapshot Import">
-            <div className="modal-card" style={{ maxWidth: 620, width: "100%" }}>
-              <div className="modal-header">
+          <div
+            className="lg-modal-backdrop"
+            role="presentation"
+            onClick={() => {
+              if (!importing) setImportSource(null);
+            }}
+          >
+            <div
+              className="lg-modal-card"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Manual Snapshot Import"
+              style={{ maxWidth: 620, width: "100%" }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="lg-modal-header">
                 <h3 style={{ margin: 0 }}>Manual Import: {importSource.source_name}</h3>
                 <button
                   type="button"
-                  className="modal-close-btn"
+                  className="btn btn-outline btn-sm"
                   aria-label="Close manual import modal"
                   onClick={() => setImportSource(null)}
+                  disabled={importing}
                 >
-                  <X size={18} />
+                  <X size={16} />
                 </button>
               </div>
 
-              <div className="review-filter-bar" role="tablist" style={{ marginBottom: "0.85rem" }}>
+              <div className="review-filter-bar" role="tablist" style={{ marginBottom: "0.25rem" }}>
                 <button
                   type="button"
                   role="tab"
@@ -864,7 +916,7 @@ export const AdminPortalsPanel: React.FC<AdminPortalsPanelProps> = ({
               </div>
 
               {importError && (
-                <div className="alert-banner danger-banner" style={{ marginBottom: "0.75rem" }}>
+                <div className="alert-banner danger-banner" role="alert">
                   <AlertCircle size={16} />
                   <span>{importError}</span>
                 </div>
@@ -917,7 +969,7 @@ export const AdminPortalsPanel: React.FC<AdminPortalsPanelProps> = ({
                       </label>
                       <select
                         id="manual-import-format"
-                        className="form-select"
+                        className="input-field form-select"
                         value={importFormat}
                         onChange={(e) => setImportFormat(e.target.value as "html" | "text")}
                       >
@@ -931,7 +983,7 @@ export const AdminPortalsPanel: React.FC<AdminPortalsPanelProps> = ({
                       </label>
                       <textarea
                         id="manual-import-content"
-                        className="form-textarea"
+                        className="input-field"
                         rows={6}
                         required
                         value={importContent}
@@ -949,6 +1001,7 @@ export const AdminPortalsPanel: React.FC<AdminPortalsPanelProps> = ({
                     </label>
                     <input
                       id="manual-import-pdf"
+                      className="input-field"
                       type="file"
                       accept=".pdf,application/pdf"
                       onChange={(e) => setImportPdfFile(e.target.files?.[0] ?? null)}
@@ -961,8 +1014,8 @@ export const AdminPortalsPanel: React.FC<AdminPortalsPanelProps> = ({
                   never auto-published.
                 </p>
 
-                <div style={{ display: "flex", justifyContent: "flex-end", gap: "0.5rem" }}>
-                  <Button type="button" variant="outline" onClick={() => setImportSource(null)}>
+                <div className="lg-modal-actions">
+                  <Button type="button" variant="outline" onClick={() => setImportSource(null)} disabled={importing}>
                     Cancel
                   </Button>
                   <Button type="submit" variant="primary" disabled={importing}>

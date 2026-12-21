@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useInRouterContext } from "react-router-dom";
-import { AlertCircle, CheckCircle2, CircleHelp, Clock3, ExternalLink, LoaderCircle } from "lucide-react";
+import { AlertCircle, CheckCircle2, CircleHelp, Clock3, ExternalLink, LoaderCircle, RotateCcw } from "lucide-react";
 import { ApiError } from "../api/client";
 import {
   evaluateScholarshipEligibility as evaluateScholarship,
@@ -130,6 +130,7 @@ export function EligibilityPage() {
   const [scholarshipId, setScholarshipId] = useState("");
   const [scope, setScope] = useState<"named" | "saved" | "all">("named");
   const [cgpa, setCgpa] = useState("");
+  const [spmACount, setSpmACount] = useState("");
   const [income, setIncome] = useState("");
   const [incomeUnknown, setIncomeUnknown] = useState(false);
   const [field, setField] = useState("");
@@ -169,6 +170,7 @@ export function EligibilityPage() {
   const overrides = (): SimulationOverrides => {
     const value: SimulationOverrides = {};
     if (cgpa.trim()) value.cgpa = Number(cgpa);
+    if (spmACount.trim()) value.spm_a_count = Number(spmACount);
     if (incomeUnknown) value.household_income = null;
     else if (income.trim()) value.household_income = Number(income);
     if (field.trim()) value.intended_field = field.trim();
@@ -183,6 +185,36 @@ export function EligibilityPage() {
     whatIf.mutate(request);
   };
   const handleProposal = () => makeProposal.mutate(overrides());
+  const hasEvaluationState = Boolean(scholarshipId || evaluation.data || evaluation.isError);
+  const handleResetEvaluation = () => {
+    setScholarshipId("");
+    evaluation.reset();
+  };
+  const hasWhatIfState = Boolean(
+    cgpa.trim() ||
+      spmACount.trim() ||
+      income.trim() ||
+      incomeUnknown ||
+      field.trim() ||
+      studyLevel ||
+      scope !== "named" ||
+      whatIf.data ||
+      whatIf.isError ||
+      makeProposal.isError ||
+      confirmationMessage
+  );
+  const handleResetWhatIf = () => {
+    setScope("named");
+    setCgpa("");
+    setSpmACount("");
+    setIncome("");
+    setIncomeUnknown(false);
+    setField("");
+    setStudyLevel("");
+    setConfirmationMessage("");
+    whatIf.reset();
+    makeProposal.reset();
+  };
 
   return <div className="eligibility-page">
     <header className="eligibility-page-header">
@@ -205,7 +237,25 @@ export function EligibilityPage() {
     {confirmationMessage && <p className="eligibility-success" role="status">{confirmationMessage}</p>}
     <div className="eligibility-grid">
       <section className="eligibility-column">
-        <Card><p className="eligibility-eyebrow">Current profile</p><h2>Check a scholarship</h2><label className="eligibility-label" htmlFor="scholarship-select">Published scholarship</label><select id="scholarship-select" className="eligibility-select" value={scholarshipId} onChange={(e) => setScholarshipId(e.target.value)}><option value="">Choose a scholarship</option>{(scholarships.data ?? []).map((item) => <option key={item.id} value={item.id}>{item.title} · {item.provider}</option>)}</select><Button disabled={!scholarshipId || evaluation.isPending || profileMissing || profile.isError} onClick={() => evaluation.mutate(scholarshipId)}>Evaluate eligibility</Button>{evaluation.isError && <p role="alert">{errorText(evaluation.error)}</p>}{evaluation.data && <ResultCard result={evaluation.data} />}</Card>
+        <Card>
+          <p className="eligibility-eyebrow">Current profile</p>
+          <h2>Check a scholarship</h2>
+          <label className="eligibility-label" htmlFor="scholarship-select">Published scholarship</label>
+          <select id="scholarship-select" className="eligibility-select" value={scholarshipId} onChange={(e) => setScholarshipId(e.target.value)}>
+            <option value="">Choose a scholarship</option>
+            {(scholarships.data ?? []).map((item) => <option key={item.id} value={item.id}>{item.title} · {item.provider}</option>)}
+          </select>
+          <div className="eligibility-actions">
+            <Button disabled={!scholarshipId || evaluation.isPending || profileMissing || profile.isError} onClick={() => evaluation.mutate(scholarshipId)}>Evaluate eligibility</Button>
+            {hasEvaluationState && (
+              <Button type="button" variant="outline" disabled={evaluation.isPending} onClick={handleResetEvaluation}>
+                <RotateCcw size={14} aria-hidden="true" /> Reset
+              </Button>
+            )}
+          </div>
+          {evaluation.isError && <p role="alert">{errorText(evaluation.error)}</p>}
+          {evaluation.data && <ResultCard result={evaluation.data} />}
+        </Card>
         <Card><p className="eligibility-eyebrow">Saved applications</p><h2>Your saved results</h2>{saved.isLoading && <LoaderCircle className="eligibility-spinner" aria-label="Loading" />}{saved.isError && <p role="alert">{errorText(saved.error)}</p>}{(saved.data?.items ?? []).map((item) => <div className="saved-result-row" key={item.scholarship_id}>{inRouter ? <Link to={`/scholarships/${item.scholarship_id}`} className="portal-link">{item.scholarship_title ?? item.scholarship_id}</Link> : <span>{item.scholarship_title ?? item.scholarship_id}</span>}<Badge variant={item.overall_result === OverallEligibility.MEETS_RECORDED_REQUIREMENTS ? "success" : item.overall_result === OverallEligibility.DOES_NOT_MEET_RECORDED_REQUIREMENTS ? "danger" : "warning"}>{resultCopy[item.overall_result]}</Badge></div>)}{saved.data?.items.length === 0 && <p>No saved scholarship applications yet.</p>}</Card>
       </section>
       <section className="eligibility-column">
@@ -213,11 +263,20 @@ export function EligibilityPage() {
           <label className="eligibility-label" htmlFor="whatif-scope">Apply scenario to</label><select id="whatif-scope" className="eligibility-select" value={scope} onChange={(e) => setScope(e.target.value as typeof scope)}><option value="named">This scholarship</option><option value="saved">My saved applications</option><option value="all">All published scholarships</option></select>
           {scope === "named" && <select className="eligibility-select" aria-label="Scholarship for scenario" value={scholarshipId} onChange={(e) => setScholarshipId(e.target.value)}><option value="">Choose a scholarship</option>{(scholarships.data ?? []).map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}</select>}
           <Input label="CGPA (0–4)" type="number" min="0" max="4" step="0.01" value={cgpa} onChange={(e) => setCgpa(e.target.value)} />
+          <Input label="SPM A's (0–20)" type="number" min="0" max="20" step="1" placeholder="Optional for SPM leavers" value={spmACount} onChange={(e) => setSpmACount(e.target.value)} />
           <Input label="Household income (RM/month)" type="number" min="0" step="0.01" value={income} disabled={incomeUnknown} onChange={(e) => setIncome(e.target.value)} />
           <label className="eligibility-checkbox"><input type="checkbox" checked={incomeUnknown} onChange={(e) => { setIncomeUnknown(e.target.checked); if (e.target.checked) setIncome(""); }} /> I don't know my income</label>
           <Input label="Field of study" value={field} onChange={(e) => setField(e.target.value)} />
           <label className="eligibility-label" htmlFor="study-level">Study level</label><select id="study-level" className="eligibility-select" value={studyLevel} onChange={(e) => setStudyLevel(e.target.value)}><option value="">No change</option>{["Secondary", "Pre-University", "Undergraduate", "Postgraduate"].map((level) => <option key={level}>{level}</option>)}</select>
-          <div className="eligibility-actions"><Button type="submit" disabled={whatIf.isPending || profileMissing || profile.isError || (scope === "named" && !scholarshipId)}>Preview what-if</Button><Button type="button" variant="outline" disabled={makeProposal.isPending || profileMissing || profile.isError || !Object.keys(overrides()).length} onClick={handleProposal}>Apply to my profile</Button></div>
+          <div className="eligibility-actions">
+            <Button type="submit" disabled={whatIf.isPending || profileMissing || profile.isError || (scope === "named" && !scholarshipId)}>Preview what-if</Button>
+            <Button type="button" variant="outline" disabled={makeProposal.isPending || profileMissing || profile.isError || !Object.keys(overrides()).length} onClick={handleProposal}>Apply to my profile</Button>
+            {hasWhatIfState && (
+              <Button type="button" variant="outline" disabled={whatIf.isPending || makeProposal.isPending} onClick={handleResetWhatIf}>
+                <RotateCcw size={14} aria-hidden="true" /> Reset
+              </Button>
+            )}
+          </div>
         </form>
         {whatIf.isError && <p role="alert">{errorText(whatIf.error)}</p>}{whatIf.data && <ImpactView response={whatIf.data} />}{whatIf.data?.items.length === 0 && <Button type="button" disabled={makeProposal.isPending || profileMissing || profile.isError || !Object.keys(overrides()).length} onClick={handleProposal}>Create a profile-change proposal</Button>}
         {makeProposal.isError && <p role="alert">{errorText(makeProposal.error)}</p>}

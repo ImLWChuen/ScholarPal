@@ -14,7 +14,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.eligibility_impact.models import ProfileChangeProposal
-from app.domain.eligibility_impact.registry import ATTRIBUTE_REGISTRY, ProfileView
+from app.domain.eligibility_impact.registry import (
+    ATTRIBUTE_REGISTRY,
+    ProfileView,
+    extract_spm_a_count,
+)
 from app.domain.eligibility_impact.schemas import (
     EligibilityWhatIfRequest,
     ProfileChangeCancelResponse,
@@ -68,9 +72,15 @@ def _normalized_changes(overrides: SimulationOverrides) -> dict[str, Any]:
     return overrides.model_dump(exclude_unset=True)
 
 
+def _get_profile_field_before(profile: StudentProfile, field: str) -> Any:
+    if field == "spm_a_count":
+        return extract_spm_a_count(profile.academic_results, profile.supplementary_data)
+    return getattr(profile, field)
+
+
 def _stored_changes(profile: StudentProfile, values: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {
-        field: {"before": getattr(profile, field), "after": after}
+        field: {"before": _get_profile_field_before(profile, field), "after": after}
         for field, after in values.items()
     }
 
@@ -80,6 +90,8 @@ def _field_changes(profile: StudentProfile, changes: dict[str, Any]) -> list[Pro
     for field, after in changes.items():
         if field == "intended_field":
             label, unit = "Intended field of study", None
+        elif field == "spm_a_count":
+            label, unit = "SPM A's", "As"
         else:
             spec = ATTRIBUTE_REGISTRY.get(field)
             label, unit = (
@@ -90,11 +102,31 @@ def _field_changes(profile: StudentProfile, changes: dict[str, Any]) -> list[Pro
                 field=field,
                 label=label,
                 unit=unit,
-                before=getattr(profile, field),
+                before=_get_profile_field_before(profile, field),
                 after=after,
             )
         )
     return result
+
+
+def _merge_profile_update_payload(
+    profile: StudentProfile, changes: dict[str, Any]
+) -> dict[str, Any]:
+    """Fold virtual `spm_a_count` override into `academic_results` for profile persistence."""
+    payload = dict(changes)
+    if "spm_a_count" in payload:
+        spm_val = payload.pop("spm_a_count")
+        base_results = dict(
+            payload.get("academic_results")
+            if isinstance(payload.get("academic_results"), dict)
+            else (profile.academic_results if isinstance(profile.academic_results, dict) else {})
+        )
+        if spm_val is None:
+            base_results.pop("spm_a_count", None)
+        else:
+            base_results["spm_a_count"] = int(spm_val)
+        payload["academic_results"] = base_results or None
+    return payload
 
 
 async def create_proposal(
@@ -275,7 +307,9 @@ async def confirm_proposal(
             db,
             id=profile.id,
             user_id=user_id,
-            update_data=StudentProfileUpdate.model_validate(changes),
+            update_data=StudentProfileUpdate.model_validate(
+                _merge_profile_update_payload(profile, changes)
+            ),
             commit=False,
         )
         if updated is None:

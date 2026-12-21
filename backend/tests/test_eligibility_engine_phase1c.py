@@ -275,3 +275,127 @@ def test_what_if_income_overrides_cross_band_boundaries() -> None:
 def test_income_override_rejects_negative_values() -> None:
     with pytest.raises(ValueError):
         SimulationOverrides.model_validate({"household_income": -1})
+
+
+def test_scoped_spm_and_cgpa_allow_blank_irrelevant_academic_field() -> None:
+    rules = [
+        RequirementView(
+            id="req-spm",
+            type="academic_spm",
+            operator="gte",
+            value=8,
+            is_mandatory=True,
+            study_level_scope=["Pre-University"],
+        ),
+        RequirementView(
+            id="req-cgpa",
+            type="academic_cgpa",
+            operator="gte",
+            value=3.5,
+            is_mandatory=True,
+            study_level_scope=["Undergraduate"],
+        ),
+    ]
+
+    # SPM leaver with 9As and blank CGPA passes cleanly without penalty
+    spm_leaver = ProfileView(study_level="Pre-University", spm_a_count=9, cgpa=None)
+    overall_spm, evals_spm, _, _ = evaluate_requirements(spm_leaver, rules)
+    assert overall_spm == OverallEligibility.MEETS_REQUIREMENTS
+    assert len(evals_spm) == 1
+    assert evals_spm[0].requirement_id == "req-spm"
+    assert evals_spm[0].state == SATISFIED
+
+    # Degree student with 3.70 CGPA and blank SPM passes cleanly without penalty
+    degree_student = ProfileView(study_level="Undergraduate", cgpa=3.7, spm_a_count=None)
+    overall_deg, evals_deg, _, _ = evaluate_requirements(degree_student, rules)
+    assert overall_deg == OverallEligibility.MEETS_REQUIREMENTS
+    assert len(evals_deg) == 1
+    assert evals_deg[0].requirement_id == "req-cgpa"
+    assert evals_deg[0].state == SATISFIED
+
+    # SPM leaver with 6As fails the 8A requirement
+    spm_below = ProfileView(study_level="Pre-University", spm_a_count=6, cgpa=None)
+    overall_below, _, _, _ = evaluate_requirements(spm_below, rules)
+    assert overall_below == OverallEligibility.DOES_NOT_MEET
+
+    # SPM leaver with blank SPM gets Needs Clarification (never coerced to 0)
+    spm_missing = ProfileView(study_level="Pre-University", spm_a_count=None, cgpa=None)
+    overall_missing, evals_missing, _, _ = evaluate_requirements(spm_missing, rules)
+    assert overall_missing == OverallEligibility.NEEDS_CLARIFICATION
+    assert evals_missing[0].reason_code == UnresolvedReason.MISSING_STUDENT_DATA
+
+
+def test_academic_cgpa_or_spm_compound_or_evaluation() -> None:
+    req = _requirement("academic_cgpa_or_spm", "gte", {"cgpa": 3.5, "spm_a_count": 8})
+
+    assert evaluate_requirement(ProfileView(cgpa=None, spm_a_count=9), req).state == SATISFIED
+    assert evaluate_requirement(ProfileView(cgpa=3.6, spm_a_count=None), req).state == SATISFIED
+    assert evaluate_requirement(ProfileView(cgpa=3.1, spm_a_count=6), req).state == UNMET
+
+    unresolved = evaluate_requirement(ProfileView(cgpa=3.1, spm_a_count=None), req)
+    assert unresolved.state == UNRESOLVED
+    assert unresolved.reason_code == UnresolvedReason.MISSING_STUDENT_DATA
+
+
+def test_extract_spm_a_count_and_markdown_malay_academic_patterns() -> None:
+    from app.domain.eligibility_impact.registry import extract_spm_a_count
+    from app.services.deterministic_extractor import extract_structured_deterministically
+
+    assert extract_spm_a_count({"spm_a_count": 9}) == 9
+    assert (
+        extract_spm_a_count(
+            {
+                "exam": "SPM",
+                "subjects": [
+                    {"name": "BM", "grade": "A+"},
+                    {"name": "Math", "grade": "A"},
+                    {"name": "Physics", "grade": "B+"},
+                ],
+            }
+        )
+        == 2
+    )
+    assert (
+        extract_spm_a_count(
+            {
+                "exam": "SPM",
+                "spm_a_count": None,
+                "subjects": [
+                    {"name": "BM", "grade": "A+"},
+                    {"name": "Math", "grade": "A"},
+                    {"name": "Physics", "grade": "B+"},
+                ],
+            }
+        )
+        == 2
+    )
+    assert extract_spm_a_count(None, {"spm_a_count": "9A"}) == 9
+    assert (
+        extract_spm_a_count(
+            None,
+            {"qualifications": [{"level": "SPM", "gradeOrCgpa": "7A+ 2A"}]},
+        )
+        == 9
+    )
+
+    from app.services.scholarship_catalogue import _resolve_study_destinations
+
+    assert _resolve_study_destinations(
+        None,
+        "Global Scholarship",
+        "Eligible for top universities in the U.K. and U.S.A.",
+        None,
+    ) == ["United Kingdom", "United States"]
+
+    text = (
+        "Biasiswa Malaysia 2027\n"
+        "| Eligibility | Minimum **CGPA of 3.67** in Foundation/STPM |\n"
+        "Calon Sarjana: CGPA minimum 3.75 daripada universiti diiktiraf.\n"
+        "Calon lepasan SPM sekurang-kurangnya 8A dalam peperiksaan SPM.\n"
+    )
+    extracted = extract_structured_deterministically(text)
+    cgpas = sorted(r.value for r in extracted.requirements if r.type.value == "academic_cgpa")
+    spms = sorted(r.value for r in extracted.requirements if r.type.value == "academic_spm")
+    assert 3.67 in cgpas
+    assert 3.75 in cgpas
+    assert 8 in spms

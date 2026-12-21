@@ -28,7 +28,11 @@ import {
 } from "../features/notifications/hooks";
 import { usePublishedScholarships } from "../features/profile/hooks";
 import { ApplicationStage } from "../types";
-import { formatStudyLevels, parseScholarshipCoverage } from "../utils/scholarshipCoverage";
+import {
+  formatStudyLevels,
+  matchesStudyDestination,
+  parseScholarshipCoverage,
+} from "../utils/scholarshipCoverage";
 import "../styles/liquid-glass-dashboard.css";
 
 const MYT_TIMEZONE = "Asia/Kuala_Lumpur";
@@ -67,27 +71,31 @@ const NON_DEADLINE_STAGES = new Set<string>([
 const STUDY_DESTINATIONS = [
   {
     name: "Malaysia",
-    subtitle: "Your best local & GLC track",
+    destinationKey: "Malaysia",
+    tagline: "Local & GLC tracks",
     image: "/images/campus-library-students.jpg",
-    to: "/scholarships?q=Malaysia",
+    to: "/scholarships?destination=Malaysia",
   },
   {
     name: "United Kingdom",
-    subtitle: "Your best global destination",
+    destinationKey: "United Kingdom",
+    tagline: "Top UK universities",
     image: "/images/login-library-books.jpg",
-    to: "/scholarships?q=Global",
+    to: "/scholarships?destination=United%20Kingdom",
   },
   {
     name: "United States",
-    subtitle: "United States (USA)",
+    destinationKey: "United States",
+    tagline: "US universities & global tracks",
     image: "/images/register-library-shelves.jpg",
-    to: "/scholarships?q=Overseas",
+    to: "/scholarships?destination=United%20States",
   },
   {
-    name: "Australia & ASEAN",
-    subtitle: "Your best regional destination",
+    name: "Australia & Overseas",
+    destinationKey: "Overseas",
+    tagline: "International study tracks",
     image: "/images/register-library-group.jpg",
-    to: "/scholarships?q=Undergraduate",
+    to: "/scholarships?destination=Overseas",
   },
 ];
 
@@ -226,6 +234,19 @@ export function DashboardPage(): React.ReactElement {
       unreadNotifications,
     };
   }, [applications, interviews, notifications]);
+
+  const destinationCountsByKey = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const dest of STUDY_DESTINATIONS) {
+      counts.set(
+        dest.destinationKey,
+        catalogueScholarships.filter((sch) =>
+          matchesStudyDestination(sch.study_destinations, dest.destinationKey)
+        ).length
+      );
+    }
+    return counts;
+  }, [catalogueScholarships]);
 
   if (isLoading) {
     return (
@@ -499,20 +520,27 @@ export function DashboardPage(): React.ReactElement {
           </div>
 
           <div className="lg-destinations-grid">
-            {STUDY_DESTINATIONS.map((dest) => (
-              <Link key={dest.name} to={dest.to} className="lg-destination-card">
-                <img
-                  src={dest.image}
-                  alt={dest.name}
-                  className="lg-destination-img"
-                />
-                <div className="lg-destination-shade" aria-hidden="true" />
-                <div className="lg-destination-caption">
-                  <p className="lg-destination-name">{dest.name}</p>
-                  <p className="lg-destination-sub">{dest.subtitle}</p>
-                </div>
-              </Link>
-            ))}
+            {STUDY_DESTINATIONS.map((dest) => {
+              const matchCount = destinationCountsByKey.get(dest.destinationKey) ?? 0;
+              const subtitle =
+                matchCount > 0
+                  ? `${matchCount} ${matchCount === 1 ? "scholarship" : "scholarships"} · ${dest.tagline}`
+                  : dest.tagline;
+              return (
+                <Link key={dest.name} to={dest.to} className="lg-destination-card">
+                  <img
+                    src={dest.image}
+                    alt={dest.name}
+                    className="lg-destination-img"
+                  />
+                  <div className="lg-destination-shade" aria-hidden="true" />
+                  <div className="lg-destination-caption">
+                    <p className="lg-destination-name">{dest.name}</p>
+                    <p className="lg-destination-sub">{subtitle}</p>
+                  </div>
+                </Link>
+              );
+            })}
           </div>
         </div>
 

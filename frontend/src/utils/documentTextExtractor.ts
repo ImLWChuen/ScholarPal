@@ -81,13 +81,18 @@ function stripMarkup(raw: string, ext: string): string {
   return raw;
 }
 
+async function loadPdfJs() {
+  const pdfjs = await import("pdfjs-dist");
+  const workerModule = await import("pdfjs-dist/build/pdf.worker.min.mjs?url");
+  pdfjs.GlobalWorkerOptions.workerSrc = workerModule.default;
+  return pdfjs;
+}
+
 async function extractPdfText(
   file: File,
   onProgress: ProgressFn
 ): Promise<{ text: string; pageCount: number }> {
-  const pdfjs = await import("pdfjs-dist");
-  const workerModule = await import("pdfjs-dist/build/pdf.worker.min.mjs?url");
-  pdfjs.GlobalWorkerOptions.workerSrc = workerModule.default;
+  const pdfjs = await loadPdfJs();
 
   const data = new Uint8Array(await file.arrayBuffer());
   let pdf;
@@ -166,9 +171,7 @@ async function ocrImageSource(
 }
 
 async function ocrPdfPages(file: File, onProgress: ProgressFn): Promise<string> {
-  const pdfjs = await import("pdfjs-dist");
-  const workerModule = await import("pdfjs-dist/build/pdf.worker.min.mjs?url");
-  pdfjs.GlobalWorkerOptions.workerSrc = workerModule.default;
+  const pdfjs = await loadPdfJs();
   const pdf = await pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
 
   const maxPages = Math.min(pdf.numPages, 4);

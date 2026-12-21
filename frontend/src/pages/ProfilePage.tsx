@@ -42,6 +42,10 @@ import type {
   StudentProfileRead,
 } from "../types/api";
 import {
+  extractSpmACountFromAcademicResults,
+  parseSpmACountInput,
+} from "../utils/scholarshipCoverage";
+import {
   AcademicQualificationItem,
   clearUnsyncedSupplementaryProfile,
   DEFAULT_SUPPLEMENTARY_PROFILE,
@@ -345,6 +349,7 @@ interface ProfileDraft {
   state_of_origin: string;
   study_level: string;
   cgpaDraft: string;
+  spmACountDraft: string;
   field_of_study: string;
   intended_field: string;
   householdIncomeDraft: string;
@@ -367,6 +372,7 @@ function extractAcademicEntries(results: unknown): [string, string][] {
   }
   const entries: [string, string][] = [];
   for (const [key, val] of Object.entries(record)) {
+    if (key === "spm_a_count") continue;
     if (val && typeof val === "object" && !Array.isArray(val)) {
       for (const [subKey, subVal] of Object.entries(val as Record<string, unknown>)) {
         if (subVal !== null && subVal !== undefined) {
@@ -408,6 +414,12 @@ function buildDraftFromProfile(
     state_of_origin: profile?.state_of_origin ?? "",
     study_level: profile?.study_level ?? StudyLevel.UNDERGRADUATE,
     cgpaDraft: profile?.cgpa != null ? String(profile.cgpa) : "",
+    spmACountDraft: (() => {
+      const count = extractSpmACountFromAcademicResults(
+        profile?.academic_results as Record<string, unknown> | null | undefined
+      );
+      return count != null ? String(count) : "";
+    })(),
     field_of_study: profile?.field_of_study ?? "",
     intended_field: profile?.intended_field ?? "",
     householdIncomeDraft:
@@ -968,6 +980,14 @@ export const ProfilePage: React.FC = () => {
     extrasDraft.enrollmentStatus === "Currently Enrolled" ||
     extrasDraft.enrollmentStatus === "Going to Enroll";
 
+  const isPreTertiaryLevel =
+    draft.study_level === StudyLevel.SECONDARY ||
+    draft.study_level === StudyLevel.PRE_UNIVERSITY;
+
+  const savedSpmACount = extractSpmACountFromAcademicResults(
+    profile?.academic_results as Record<string, unknown> | null | undefined
+  );
+
   const activeStateOptions = getStateOptionsForSelection(
     draft.nationality,
     draft.citizenship
@@ -991,6 +1011,13 @@ export const ProfilePage: React.FC = () => {
       parsedCgpa = Math.round(num * 100) / 100;
     }
 
+    const spmParsed = parseSpmACountInput(draft.spmACountDraft);
+    if (spmParsed.error) {
+      setValidationError(spmParsed.error);
+      return null;
+    }
+    const parsedSpmACount = spmParsed.value;
+
     // Rule 5: Empty household income stays null, never coerced to 0
     let parsedIncome: number | null = null;
     if (draft.householdIncomeDraft.trim() !== "") {
@@ -1003,6 +1030,9 @@ export const ProfilePage: React.FC = () => {
     }
 
     const resultsObj: Record<string, string | number> = {};
+    if (parsedSpmACount !== null) {
+      resultsObj.spm_a_count = parsedSpmACount;
+    }
     for (const [subj, rawGrade] of draft.academicResults) {
       const validated = validateGradeInput(rawGrade);
       if (validated !== null) {
@@ -1797,7 +1827,10 @@ export const ProfilePage: React.FC = () => {
                 <label className="lg-about-label" htmlFor="sp-cgpa">
                   Current CGPA
                 </label>
-                <FieldRequirementTag required={isEnrolledOrEnrolling && draft.study_level !== StudyLevel.SECONDARY} show={showEditMode} />
+                <FieldRequirementTag
+                  required={isEnrolledOrEnrolling && !isPreTertiaryLevel}
+                  show={showEditMode}
+                />
               </div>
               {showEditMode ? (
                 <input
@@ -1811,11 +1844,39 @@ export const ProfilePage: React.FC = () => {
                   onChange={(e) =>
                     setDraft((p) => ({ ...p, cgpaDraft: e.target.value }))
                   }
-                  placeholder="e.g. 3.85"
+                  placeholder={isPreTertiaryLevel ? "Leave blank if SPM leaver" : "e.g. 3.85"}
                 />
               ) : (
                 <span className={`lg-about-value ${profile?.cgpa == null ? "is-muted" : ""}`}>
                   {profile?.cgpa != null ? profile.cgpa.toFixed(2) : "Not set"}
+                </span>
+              )}
+            </div>
+
+            <div className="lg-about-field">
+              <div className="lg-field-label-row">
+                <label className="lg-about-label" htmlFor="sp-spm-as">
+                  SPM Result (Number of A&apos;s)
+                </label>
+                <FieldRequirementTag required={isPreTertiaryLevel} show={showEditMode} />
+              </div>
+              {showEditMode ? (
+                <input
+                  id="sp-spm-as"
+                  type="number"
+                  step="1"
+                  min="0"
+                  max="20"
+                  className="lg-about-input"
+                  value={draft.spmACountDraft}
+                  onChange={(e) =>
+                    setDraft((p) => ({ ...p, spmACountDraft: e.target.value }))
+                  }
+                  placeholder="Optional (e.g. 8 for 8As)"
+                />
+              ) : (
+                <span className={`lg-about-value ${savedSpmACount == null ? "is-muted" : ""}`}>
+                  {savedSpmACount != null ? `${savedSpmACount} As` : "Not set"}
                 </span>
               )}
             </div>

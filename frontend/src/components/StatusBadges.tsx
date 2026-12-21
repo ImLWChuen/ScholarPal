@@ -196,6 +196,8 @@ export const VersionStatusBadge: React.FC<{ status: VersionStatus | string }> = 
       return <Badge variant="neutral">Draft</Badge>;
     case "needs_clarification":
       return <Badge variant="warning">Needs Clarification</Badge>;
+    case "resolved":
+      return <Badge variant="success">Resolved</Badge>;
     default:
       return <Badge variant="neutral">{status}</Badge>;
   }

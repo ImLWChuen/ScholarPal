@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from app.domain.eligibility_impact.registry import ProfileView
+from app.domain.eligibility_impact.registry import ProfileView, extract_spm_a_count
 from app.domain.eligibility_impact.schemas import SimulationOverrides
 
 
@@ -26,5 +26,8 @@ def apply_overrides(profile: ProfileView, overrides: SimulationOverrides) -> Pro
         updates["citizenship"] = updates["nationality"]
     elif "citizenship" in updates and "nationality" not in updates:
         updates["nationality"] = updates["citizenship"]
+
+    if "academic_results" in updates and "spm_a_count" not in updates:
+        updates["spm_a_count"] = extract_spm_a_count(updates["academic_results"])
 
     return profile.model_copy(update=updates)

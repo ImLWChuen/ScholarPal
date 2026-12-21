@@ -152,6 +152,8 @@ export interface AdminReviewQueueItemDto {
   id: string;
   version_id: string | null;
   clarification_id?: string | null;
+  clarification_reason?: string | null;
+  admin_notes?: string | null;
   scholarship_id: string;
   source_id?: string | null;
   retrieval_id: string | null;
@@ -225,18 +227,100 @@ export type DraftRequirementPatchDto = Omit<AdminReviewRequirementDto,
 export type DraftRequiredDocumentPatchDto = Omit<AdminReviewDocumentDto,
   "id" | "created_at" | "scholarship_version_id"> & {id?: string};
 
-export interface AdminReviewDraftUpdateRequestDto {
+export interface AdminAttachedSourceDocumentDto {
+  filename: string;
+  source_type: string;
+  content_hash: string;
+  cleaned_text: string;
+}
+
+export interface AdminCoverageDetailsPatchDto {
+  summary?: string | null;
+  tuition?: string | null;
+  monthly_allowance?: number | null;
+  monthly_stipend?: number | null;
+  currency?: string | null;
+  other_benefits?: string[];
+  bond_required?: boolean | null;
+  bond_years?: number | null;
+  bond_summary?: string | null;
+  notes?: string | null;
+}
+
+export interface AdminFileExtractionPreviewDto {
+  filename: string;
+  source_type: string;
+  content_hash: string;
+  extracted_chars: number;
+  provider_used: string;
+  title?: string | null;
+  application_cycle?: string | null;
+  description?: string | null;
+  deadline?: string | null;
+  coverage_details?: AdminCoverageDetailsPatchDto | null;
+  study_destinations?: string[];
+  requirements: DraftRequirementPatchDto[];
+  required_documents: DraftRequiredDocumentPatchDto[];
+  warnings: string[];
+  cleaned_text: string;
+}
+
+interface AdminDraftContentFieldsDto {
+  clear_deadline?: boolean;
+  coverage_details?: AdminCoverageDetailsPatchDto | Record<string, unknown>;
+  study_destinations?: string[];
+  requirements?: DraftRequirementPatchDto[];
+  required_documents?: DraftRequiredDocumentPatchDto[];
+  attached_document?: AdminAttachedSourceDocumentDto | null;
+}
+
+export interface AdminReviewDraftUpdateRequestDto extends AdminDraftContentFieldsDto {
   title?: string;
   application_cycle?: string;
   description?: string;
   deadline?: string;
-  clear_deadline?: boolean;
-  coverage_details?: Record<string,unknown>;
   expected_revision?: string;
   expected_status?: VersionStatus;
   notes?: string;
-  requirements?: DraftRequirementPatchDto[];
-  required_documents?: DraftRequiredDocumentPatchDto[];
+}
+
+export interface AdminClarificationPromoteRequestDto extends AdminDraftContentFieldsDto {
+  application_cycle: string;
+  title?: string | null;
+  description?: string | null;
+  deadline?: string | null;
+  deadline_type?: "fixed" | "rolling" | "unknown" | null;
+  field_restrictions?: Record<string, unknown>;
+  notes?: string | null;
+}
+
+export function extractAdminReviewFile(
+  file: File,
+  options?: {
+    provider?: ReextractProvider;
+    defaultProvider?: string | null;
+    reviewId?: string | null;
+  }
+): Promise<AdminFileExtractionPreviewDto> {
+  const form = new FormData();
+  form.append("file", file);
+  form.append("provider", options?.provider ?? "auto");
+  if (options?.defaultProvider) form.append("default_provider", options.defaultProvider);
+  if (options?.reviewId) form.append("review_id", options.reviewId);
+  return apiClient<AdminFileExtractionPreviewDto>("/api/v1/admin/reviews/extract-file", {
+    method: "POST",
+    body: form,
+  });
+}
+
+export function promoteAdminClarification(
+  clarificationId: string,
+  payload: AdminClarificationPromoteRequestDto
+): Promise<AdminReviewDetailDto> {
+  return apiClient<AdminReviewDetailDto>(
+    `/api/v1/admin/reviews/clarifications/${encodeURIComponent(clarificationId)}/promote`,
+    { method: "POST", body: JSON.stringify(payload) }
+  );
 }
 
 export function updateAdminReviewDraft(versionId: string, payload: AdminReviewDraftUpdateRequestDto) {

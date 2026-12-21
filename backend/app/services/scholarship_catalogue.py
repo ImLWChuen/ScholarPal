@@ -218,6 +218,138 @@ _STUDY_LEVEL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
+_DESTINATION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "Malaysia",
+        re.compile(
+            r"\b(?:malaysia|dalam\s+negara|local\s+(?:public|private)?\s*universit(?:y|ies)|"
+            r"malaysian\s+universit(?:y|ies)|ipta|ipts|pidn|utp|universiti\s+teknologi\s+petronas|"
+            r"kyuem|kolej\s+yayasan\s+uem|mmu|uniten)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "United Kingdom",
+        re.compile(
+            r"\b(?:united\s+kingdom|u\.k\.|uk|oxford|cambridge|oxbridge|chevening|london)(?!\w)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "United States",
+        re.compile(
+            r"\b(?:united\s+states|u\.s\.a?\.|usa|ivy\s+league|harvard|stanford|mit)(?!\w)",
+            re.IGNORECASE,
+        ),
+    ),
+    ("Australia", re.compile(r"\baustralia\b", re.IGNORECASE)),
+    ("Singapore", re.compile(r"\bsingapore\b", re.IGNORECASE)),
+    ("Japan", re.compile(r"\b(?:japan|jepun)\b", re.IGNORECASE)),
+    ("South Korea", re.compile(r"\b(?:south\s+korea|korea)\b", re.IGNORECASE)),
+    ("Germany", re.compile(r"\b(?:germany|jerman)\b", re.IGNORECASE)),
+    ("France", re.compile(r"\b(?:france|perancis)\b", re.IGNORECASE)),
+    ("New Zealand", re.compile(r"\bnew\s+zealand\b", re.IGNORECASE)),
+)
+_OVERSEAS_HINT_RE = re.compile(
+    r"\b(?:overseas|luar\s+negara|abroad|international\s+universit(?:y|ies)|"
+    r"global\s+(?:scholarship|universit(?:y|ies))|top\s+universit(?:y|ies)\s+worldwide)\b",
+    re.IGNORECASE,
+)
+_WHERE_TO_STUDY_RE = re.compile(r"Where\s+To\s+Study\s*:?\s*\n+([^\n]{3,140})", re.IGNORECASE)
+_DESTINATION_ALIASES: dict[str, str] = {
+    "malaysia": "Malaysia",
+    "local": "Malaysia",
+    "local (malaysia)": "Malaysia",
+    "dalam negara": "Malaysia",
+    "uk": "United Kingdom",
+    "u.k.": "United Kingdom",
+    "united kingdom": "United Kingdom",
+    "us": "United States",
+    "u.s.": "United States",
+    "usa": "United States",
+    "united states": "United States",
+    "united states (usa)": "United States",
+    "australia": "Australia",
+    "singapore": "Singapore",
+    "japan": "Japan",
+    "south korea": "South Korea",
+    "korea": "South Korea",
+    "germany": "Germany",
+    "france": "France",
+    "new zealand": "New Zealand",
+    "overseas": "Overseas",
+    "global": "Overseas",
+    "international": "Overseas",
+    "luar negara": "Overseas",
+}
+
+
+def _normalize_destination_token(raw: str) -> list[str]:
+    cleaned = " ".join(raw.split()).strip(" ,.;:-")
+    if not cleaned:
+        return []
+    direct = _DESTINATION_ALIASES.get(cleaned.lower())
+    if direct:
+        return [direct]
+    matched: list[str] = []
+    for label, pattern in _DESTINATION_PATTERNS:
+        if pattern.search(cleaned) and label not in matched:
+            matched.append(label)
+    if matched:
+        return matched
+    if _OVERSEAS_HINT_RE.search(cleaned):
+        return ["Overseas"]
+    return [cleaned]
+
+
+def _resolve_study_destinations(
+    explicit_destinations: list[str] | None,
+    title: str,
+    description: str | None,
+    retrieval_snapshot: str | None,
+) -> list[str]:
+    resolved: list[str] = []
+
+    def _add(label: str) -> None:
+        if label and label not in resolved:
+            resolved.append(label)
+
+    for raw in explicit_destinations or []:
+        if isinstance(raw, str):
+            for part in re.split(r"[,;/]", raw):
+                for norm in _normalize_destination_token(part):
+                    _add(norm)
+    if resolved:
+        return resolved
+
+    snapshot_excerpt = (retrieval_snapshot or "")[:_MAX_SNAPSHOT_SCAN_CHARS]
+    if where_match := _WHERE_TO_STUDY_RE.search(snapshot_excerpt):
+        for norm in _normalize_destination_token(where_match.group(1)):
+            _add(norm)
+
+    combined = "\n".join(part for part in (title, description or "", snapshot_excerpt) if part)
+    for label, pattern in _DESTINATION_PATTERNS:
+        if pattern.search(combined):
+            _add(label)
+
+    has_specific_overseas = any(d != "Malaysia" for d in resolved)
+    if not has_specific_overseas and _OVERSEAS_HINT_RE.search(combined):
+        _add("Overseas")
+
+    return resolved
+
+
+def _matches_destination_filter(destinations: list[str], requested: str) -> bool:
+    needle = requested.strip().lower()
+    if not needle:
+        return True
+    canonical = _DESTINATION_ALIASES.get(needle, requested.strip()).lower()
+    lowered = [d.lower() for d in destinations]
+    if canonical == "overseas":
+        return any(d != "malaysia" for d in lowered)
+    return any(d == canonical or needle in d for d in lowered)
+
+
 def _cycle_year_sort_key(application_cycle: str | None) -> int:
     match = _CYCLE_YEAR_RE.search(application_cycle or "")
     return int(match.group(1)) if match else 0
@@ -851,6 +983,12 @@ async def _hydrate_published_scholarships(
         resolved_study_levels = _resolve_study_levels(
             explicit_levels, effective_title, ver, enriched_coverage, retrieval_snapshot
         )
+        resolved_destinations = _resolve_study_destinations(
+            ver.study_destinations if ver else None,
+            effective_title,
+            ver.description if ver else None,
+            retrieval_snapshot,
+        )
         last_checked = (
             (retrieval_at_by_id.get(ver.retrieval_id) if ver and ver.retrieval_id else None)
             or (fallback_ret[0] if fallback_ret else None)
@@ -896,6 +1034,7 @@ async def _hydrate_published_scholarships(
                 description=ver.description if ver else None,
                 coverage_details=enriched_coverage,
                 study_levels=resolved_study_levels,
+                study_destinations=resolved_destinations,
                 fields_of_study=fields_by_ver.get(ver.id, []) if ver else [],
                 last_checked_at=last_checked,
                 last_reviewed_at=last_reviewed,
@@ -910,6 +1049,7 @@ async def list_published_catalogue(
     *,
     limit: int = 100,
     study_level: str | None = None,
+    destination: str | None = None,
     include_closed: bool = False,
     now: datetime | None = None,
 ) -> list[ScholarshipRead]:
@@ -921,12 +1061,13 @@ async def list_published_catalogue(
     remain visible.
     """
     normalized_level = normalize_and_validate_study_level(study_level) if study_level else None
+    normalized_dest = destination.strip() if destination and destination.strip() else None
     base_stmt = (
         select(Scholarship)
         .where(*published_scholarship_filter(include_demo=False))
         .order_by(Scholarship.title, Scholarship.id)
     )
-    if normalized_level is None and include_closed:
+    if normalized_level is None and normalized_dest is None and include_closed:
         result = await db.scalars(base_stmt.limit(limit))
         return await _hydrate_published_scholarships(db, list(result.all()), now=now)
 
@@ -953,6 +1094,10 @@ async def list_published_catalogue(
                 ):
                     continue
             if normalized_level is not None and normalized_level not in item.study_levels:
+                continue
+            if normalized_dest is not None and not _matches_destination_filter(
+                item.study_destinations, normalized_dest
+            ):
                 continue
             matched.append(item)
             if len(matched) >= limit:

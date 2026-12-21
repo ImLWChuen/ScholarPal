@@ -39,11 +39,14 @@ import {
 import { FreshnessStatus, OverallEligibility, RequirementOutcome, StudyLevel } from "../types";
 import type { EligibilityEvaluationResult } from "../types/api";
 import {
+  CANONICAL_DESTINATIONS,
   CANONICAL_STUDY_LEVELS,
   formatDeadlineDisplay,
   formatFieldsOfStudy,
   formatScholarshipDate,
   getNormalizedStudyLevels,
+  matchesStudyDestination,
+  normalizeDestinationLabel,
   parseScholarshipCoverage,
   resolveEffectiveApplicationStatus,
   sanitizeExternalPortalUrl,
@@ -51,13 +54,10 @@ import {
 
 type SortMode = "default" | "deadline_asc" | "title_asc";
 
-const DIRECTORY_REGIONS = [
-  { value: "Malaysia", label: "Malaysia", available: true },
-  { value: "Singapore", label: "Singapore (Coming Soon)", available: false },
-  { value: "United Kingdom", label: "United Kingdom (Coming Soon)", available: false },
-  { value: "Australia", label: "Australia (Coming Soon)", available: false },
-  { value: "Global", label: "Global (Coming Soon)", available: false },
-] as const;
+function parseDestinationParam(raw: string | null): string {
+  const normalized = normalizeDestinationLabel(raw);
+  return normalized || "ALL";
+}
 
 function parseStudyLevelParam(raw: string | null): string {
   if (!raw) return "ALL";
@@ -155,7 +155,9 @@ export const ScholarshipsPage: React.FC = () => {
   const totalBoardSlots = comparisonBoard?.items?.length ?? 0;
 
   // Search, Filter & Sort state
-  const [regionFilter, setRegionFilter] = useState<string>("Malaysia");
+  const [destinationFilter, setDestinationFilter] = useState<string>(() =>
+    parseDestinationParam(searchParams.get("destination"))
+  );
   const [filtersOpen, setFiltersOpen] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState(() => searchParams.get("q") || "");
   const [studyLevelFilter, setStudyLevelFilter] = useState<string>(() =>
@@ -170,14 +172,29 @@ export const ScholarshipsPage: React.FC = () => {
   const [compareNotice, setCompareNotice] = useState<string | null>(null);
 
   const activeFilterCount =
+    (destinationFilter !== "ALL" ? 1 : 0) +
     (studyLevelFilter !== "ALL" ? 1 : 0) +
     (freshnessFilter !== "ALL" ? 1 : 0) +
     (eligibilityFilter !== "ALL" ? 1 : 0) +
     (sortMode !== "default" ? 1 : 0) +
     (showClosed ? 1 : 0);
 
+  const updateUrlParams = (mutate: (params: URLSearchParams) => void) => {
+    const nextParams = new URLSearchParams(searchParams);
+    mutate(nextParams);
+    if (nextParams.toString() !== searchParams.toString()) {
+      skipNextSearchSyncRef.current = true;
+      setSearchParams(nextParams, { replace: true });
+    }
+  };
+
   const handleResetFilters = () => {
-    handleStudyLevelChange("ALL");
+    setDestinationFilter("ALL");
+    setStudyLevelFilter("ALL");
+    updateUrlParams((params) => {
+      params.delete("study_level");
+      params.delete("destination");
+    });
     setFreshnessFilter("ALL");
     setEligibilityFilter("ALL");
     setSortMode("default");
@@ -192,26 +209,36 @@ export const ScholarshipsPage: React.FC = () => {
       setSearchQuery(searchParams.get("q") ?? "");
     }
     setStudyLevelFilter(parseStudyLevelParam(searchParams.get("study_level")));
+    setDestinationFilter(parseDestinationParam(searchParams.get("destination")));
   }, [searchParams]);
+
+  const handleDestinationChange = (nextDestination: string) => {
+    const normalized = nextDestination === "ALL" ? "ALL" : normalizeDestinationLabel(nextDestination) || "ALL";
+    setDestinationFilter(normalized);
+    updateUrlParams((params) => {
+      if (normalized === "ALL") params.delete("destination");
+      else params.set("destination", normalized);
+    });
+  };
+
+  const handleSearchQueryChange = (nextValue: string) => {
+    setSearchQuery(nextValue);
+    updateUrlParams((params) => {
+      const trimmed = nextValue.trim();
+      if (trimmed) params.set("q", trimmed);
+      else params.delete("q");
+    });
+  };
 
   const handleStudyLevelChange = (nextLevel: string) => {
     setStudyLevelFilter(nextLevel);
-    const nextParams = new URLSearchParams(searchParams);
-    const trimmedQuery = searchQuery.trim();
-    if (trimmedQuery) {
-      nextParams.set("q", trimmedQuery);
-    } else {
-      nextParams.delete("q");
-    }
-    if (nextLevel === "ALL") {
-      nextParams.delete("study_level");
-    } else {
-      nextParams.set("study_level", nextLevel);
-    }
-    if (nextParams.toString() !== searchParams.toString()) {
-      skipNextSearchSyncRef.current = true;
-      setSearchParams(nextParams, { replace: true });
-    }
+    updateUrlParams((params) => {
+      const trimmedQuery = searchQuery.trim();
+      if (trimmedQuery) params.set("q", trimmedQuery);
+      else params.delete("q");
+      if (nextLevel === "ALL") params.delete("study_level");
+      else params.set("study_level", nextLevel);
+    });
   };
 
   const eligibilityEvalByScholarshipId = useMemo(() => {
@@ -287,6 +314,40 @@ export const ScholarshipsPage: React.FC = () => {
     return counts;
   }, [scholarshipMetaById]);
 
+  const destinationOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const sch of scholarships) {
+      const seen = new Set<string>();
+      for (const raw of sch.study_destinations ?? []) {
+        const label = normalizeDestinationLabel(raw);
+        if (!label || seen.has(label)) continue;
+        seen.add(label);
+        counts.set(label, (counts.get(label) ?? 0) + 1);
+      }
+      if (matchesStudyDestination(sch.study_destinations, "Overseas")) {
+        counts.set("Overseas", (counts.get("Overseas") ?? 0) + (seen.has("Overseas") ? 0 : 1));
+      }
+    }
+    const ordered: string[] = [];
+    for (const label of CANONICAL_DESTINATIONS) {
+      if ((counts.get(label) ?? 0) > 0 || destinationFilter === label) {
+        ordered.push(label);
+      }
+    }
+    for (const label of counts.keys()) {
+      if (!ordered.includes(label)) {
+        ordered.push(label);
+      }
+    }
+    if (destinationFilter !== "ALL" && !ordered.includes(destinationFilter)) {
+      ordered.push(destinationFilter);
+    }
+    return ordered.map((value) => ({
+      value,
+      count: counts.get(value) ?? 0,
+    }));
+  }, [scholarships, destinationFilter]);
+
   const filtered = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
     const list = scholarships.filter((sch) => {
@@ -299,10 +360,15 @@ export const ScholarshipsPage: React.FC = () => {
         sch.provider.toLowerCase().includes(query) ||
         (sch.description ?? "").toLowerCase().includes(query) ||
         levels.some((level) => level.toLowerCase().includes(query)) ||
+        (sch.study_destinations ?? []).some((dest) => dest.toLowerCase().includes(query)) ||
         (sch.fields_of_study ?? []).some((field) => field.toLowerCase().includes(query)) ||
         (coverage.coverageTierLabel ?? "").toLowerCase().includes(query) ||
         (coverage.coverageSummary ?? "").toLowerCase().includes(query) ||
         (coverage.sourceExcerpt ?? "").toLowerCase().includes(query);
+
+      const matchesDestination =
+        destinationFilter === "ALL" ||
+        matchesStudyDestination(sch.study_destinations, destinationFilter);
 
       const matchesLevel =
         studyLevelFilter === "ALL" ||
@@ -315,7 +381,13 @@ export const ScholarshipsPage: React.FC = () => {
       const matchesEligibility =
         eligibilityFilter === "ALL" || overall === eligibilityFilter;
 
-      return matchesSearch && matchesLevel && matchesFreshness && matchesEligibility;
+      return (
+        matchesSearch &&
+        matchesDestination &&
+        matchesLevel &&
+        matchesFreshness &&
+        matchesEligibility
+      );
     });
     if (sortMode === "title_asc") {
       return [...list].sort((a, b) => a.title.localeCompare(b.title));
@@ -333,6 +405,7 @@ export const ScholarshipsPage: React.FC = () => {
     scholarshipMetaById,
     eligibilityByScholarshipId,
     searchQuery,
+    destinationFilter,
     studyLevelFilter,
     freshnessFilter,
     eligibilityFilter,
@@ -383,7 +456,7 @@ export const ScholarshipsPage: React.FC = () => {
               className="sp-dir-search-input"
               placeholder="Search by scholarship title, sponsor, or field of study…"
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => handleSearchQueryChange(e.target.value)}
               aria-label="Search scholarships"
             />
             {searchQuery && (
@@ -391,7 +464,7 @@ export const ScholarshipsPage: React.FC = () => {
                 type="button"
                 className="sp-dir-search-clear"
                 onClick={() => {
-                  setSearchQuery("");
+                  handleSearchQueryChange("");
                   searchInputRef.current?.focus();
                 }}
                 aria-label="Clear search"
@@ -405,17 +478,19 @@ export const ScholarshipsPage: React.FC = () => {
             <div className="sp-region-picker">
               <MapPin size={15} className="sp-region-icon" aria-hidden="true" />
               <label htmlFor="scholarships-region" className="sr-only">
-                Region
+                Study Destination
               </label>
               <select
                 id="scholarships-region"
                 className="sp-region-select"
-                value={regionFilter}
-                onChange={(e) => setRegionFilter(e.target.value)}
+                aria-label="Filter by study destination"
+                value={destinationFilter}
+                onChange={(e) => handleDestinationChange(e.target.value)}
               >
-                {DIRECTORY_REGIONS.map((region) => (
-                  <option key={region.value} value={region.value} disabled={!region.available}>
-                    {region.label}
+                <option value="ALL">All Destinations ({scholarships.length})</option>
+                {destinationOptions.map((dest) => (
+                  <option key={dest.value} value={dest.value}>
+                    {dest.value} ({dest.count})
                   </option>
                 ))}
               </select>
@@ -467,6 +542,19 @@ export const ScholarshipsPage: React.FC = () => {
 
         {!filtersOpen && activeFilterCount > 0 && (
           <div className="sp-dir-active-tags" aria-label="Active filters">
+            {destinationFilter !== "ALL" && (
+              <button
+                type="button"
+                className="sp-active-tag"
+                onClick={() => {
+                  handleDestinationChange("ALL");
+                  filterToggleBtnRef.current?.focus();
+                }}
+              >
+                <span>Destination: {destinationFilter}</span>
+                <X size={12} aria-hidden="true" />
+              </button>
+            )}
             {studyLevelFilter !== "ALL" && (
               <button
                 type="button"

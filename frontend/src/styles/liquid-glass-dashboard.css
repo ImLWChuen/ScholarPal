@@ -2149,6 +2149,8 @@
   display: flex;
   flex-direction: column;
   gap: 0.35rem;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .lg-app-qual-heading {
@@ -2163,19 +2165,25 @@
   display: flex;
   flex-wrap: wrap;
   gap: 0.35rem;
+  min-width: 0;
 }
 
 .lg-app-qual-chip {
   display: inline-flex;
-  align-items: center;
-  gap: 0.32rem;
-  padding: 0.18rem 0.5rem;
-  border-radius: 999px;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem;
+  max-width: 100%;
+  padding: 0.26rem 0.55rem;
+  border-radius: 10px;
   background: rgba(247, 246, 243, 0.85);
   border: 1px solid rgba(223, 216, 202, 0.85);
-  font-size: 0.71rem;
+  font-size: 0.72rem;
+  line-height: 1.35;
   font-weight: 500;
   color: var(--sp-ink);
+  overflow-wrap: anywhere;
+  box-sizing: border-box;
 }
 
 .lg-app-qual-chip.is-ongoing {
@@ -3399,6 +3407,18 @@
   border: 1px solid var(--lg-border-light);
   border-radius: 16px;
   box-shadow: 0 6px 16px -8px rgba(15, 23, 42, 0.14);
+  min-width: 0;
+  overflow: hidden;
+}
+
+.lg-workspace-canvas .kanban-card .stage-select {
+  padding: 0.3rem 1.75rem 0.3rem 0.6rem;
+  min-height: 30px;
+  font-size: 0.76rem;
+  border-radius: 10px;
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
 }
 
 /* Tables (Comparison Matrix & Admin Sources) */

@@ -303,6 +303,7 @@ export const Navbar: React.FC = () => {
   const [drawerAccountOpen, setDrawerAccountOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState(() => searchParams.get("q") || "");
+  const skipNextSearchSyncRef = useRef(false);
   const [drawerExtras, setDrawerExtras] = useState(() => loadSupplementaryProfile(user?.id));
 
   const hamburgerRef = useRef<HTMLButtonElement | null>(null);
@@ -353,11 +354,17 @@ export const Navbar: React.FC = () => {
   }, [location.pathname, location.hash]);
 
   useEffect(() => {
+    if (skipNextSearchSyncRef.current) {
+      skipNextSearchSyncRef.current = false;
+      return;
+    }
     const q = searchParams.get("q");
-    if (q !== null) {
+    if (location.pathname === "/scholarships") {
+      setSearchTerm(q ?? "");
+    } else if (q !== null) {
       setSearchTerm(q);
     }
-  }, [searchParams]);
+  }, [searchParams, location.pathname]);
 
   useEffect(() => {
     if (drawerOpen) {
@@ -472,10 +479,36 @@ export const Navbar: React.FC = () => {
     return items;
   }, [isAuthenticated, isAdmin, apiNotifications, liveInterviews, publishedScholarships, liveApplications]);
 
+  const buildScholarshipsSearchUrl = (rawQuery: string) => {
+    const nextParams =
+      location.pathname === "/scholarships"
+        ? new URLSearchParams(searchParams)
+        : new URLSearchParams();
+    const trimmed = rawQuery.trim();
+    if (trimmed) {
+      nextParams.set("q", trimmed);
+    } else {
+      nextParams.delete("q");
+    }
+    const qs = nextParams.toString();
+    return qs ? `/scholarships?${qs}` : "/scholarships";
+  };
+
+  const handleSearchChange = (nextValue: string) => {
+    setSearchTerm(nextValue);
+    if (location.pathname === "/scholarships") {
+      const nextUrl = buildScholarshipsSearchUrl(nextValue);
+      const currentUrl = location.search ? `${location.pathname}${location.search}` : location.pathname;
+      if (nextUrl !== currentUrl) {
+        skipNextSearchSyncRef.current = true;
+        navigate(nextUrl, { replace: true });
+      }
+    }
+  };
+
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmed = searchTerm.trim();
-    navigate(trimmed ? `/scholarships?q=${encodeURIComponent(trimmed)}` : "/scholarships");
+    navigate(buildScholarshipsSearchUrl(searchTerm));
   };
 
   const handleLogout = async () => {
@@ -521,7 +554,7 @@ export const Navbar: React.FC = () => {
             <input
               type="search"
               value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
+              onChange={(e) => handleSearchChange(e.target.value)}
               placeholder="Search..."
               className="lg-search-input"
               aria-label="Search scholarships or providers"

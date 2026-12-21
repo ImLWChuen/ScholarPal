@@ -10,6 +10,7 @@ import {
   ClipboardList,
   ExternalLink,
   FileText,
+  FileUp,
   Flag,
   Globe,
   HelpCircle,
@@ -20,13 +21,20 @@ import {
   XCircle,
 } from "lucide-react";
 import {
+  AdminAttachedSourceDocumentDto,
+  AdminClarificationPromoteRequestDto,
+  AdminCoverageDetailsPatchDto,
   AdminReviewDraftUpdateRequestDto,
   AdminTriageStatus,
   CrossSourceConflictDetailsDto,
+  DraftRequiredDocumentPatchDto,
+  DraftRequirementPatchDto,
   ReextractProvider,
   RequirementVerificationInsightDto,
   SourceDocumentDto,
   dismissAdminClarification,
+  extractAdminReviewFile,
+  promoteAdminClarification,
   reextractAdminRetrieval,
   updateAdminReviewDraft,
   reverifyAdminReview,
@@ -53,26 +61,34 @@ import {
   VersionLifecyclePanel,
 } from "../components/AdminReviewControls";
 import { AdminSupportReportsSection } from "../components/AdminSupportReportsSection";
-import { JevVerdictBadge, VersionStatusBadge } from "../components/StatusBadges";
+import { CoverageTierBadge, JevVerdictBadge, VersionStatusBadge } from "../components/StatusBadges";
 import { Badge, Button, Card } from "../components/ui";
 import { eligibilityKeys } from "../features/profile/hooks";
 import { useAdminReports } from "../features/reports/hooks";
 import { FreshnessStatus, RetrievalStatus, VersionStatus } from "../types";
-import { sanitizeExternalPortalUrl } from "../utils/scholarshipCoverage";
+import {
+  formatMytDateTime,
+  formatMytTodayLabel,
+  mytDateInputToIso,
+  toMytDateInputValue,
+} from "../utils/mytDate";
+import { parseScholarshipCoverage, sanitizeExternalPortalUrl } from "../utils/scholarshipCoverage";
 
 type AdminTab = "overview" | "reviews" | "retrievals" | "reports";
-type QueueFilter = AdminTriageStatus | "reviewable" | VersionStatus | "needs_clarification" | "all";
+type QueueFilter = AdminTriageStatus;
 
 const PAGE_SIZE = 20;
 const RETRIEVAL_PAGE_SIZE = 15;
 
 function isVisibleInFilter(filter: QueueFilter, status: string): boolean {
   if (filter === "all") return true;
-  if (filter === "reviewable" || filter === "pending_review") {
+  if (filter === "draft") {
+    return status === VersionStatus.DRAFT || status === VersionStatus.PENDING;
+  }
+  if (filter === "pending_review") {
     return (
       status === VersionStatus.DRAFT ||
       status === VersionStatus.PENDING ||
-      status === VersionStatus.DEFERRED ||
       status === "needs_clarification"
     );
   }
@@ -89,13 +105,6 @@ function isVisibleInFilter(filter: QueueFilter, status: string): boolean {
   }
   return filter === status;
 }
-
-import {
-  formatMytDateTime,
-  formatMytTodayLabel,
-  mytDateInputToIso,
-  toMytDateInputValue,
-} from "../utils/mytDate";
 
 function formatDateTime(iso: string | null | undefined): string {
   return formatMytDateTime(iso, "-");
@@ -218,102 +227,943 @@ function VerificationEvidence({ insight }: { insight?: RequirementVerificationIn
   </section>;
 }
 
-const ruleTypes = ["academic_cgpa","academic_spm","academic_cgpa_or_spm","household_income",
-  "household_income_max","nationality","study_level","state_of_origin","field_of_study",
-  "stem_field","age_max","work_experience_years","leadership_assessment","subjective_requirement"];
-const ruleOperators = ["eq","gte","lte","lt","gt","in","contains"];
+const RULE_TYPE_LABELS: Record<string, string> = {
+  academic_cgpa: "Academic CGPA",
+  academic_spm: "Academic SPM A's",
+  academic_cgpa_or_spm: "CGPA or SPM A's",
+  household_income: "Household Income",
+  household_income_max: "Max Household Income",
+  nationality: "Nationality",
+  study_level: "Study Level",
+  state_of_origin: "State of Origin",
+  field_of_study: "Field of Study",
+  stem_field: "STEM Field",
+  age_max: "Max Age",
+  work_experience_years: "Work Experience Years",
+  leadership_assessment: "Leadership Assessment",
+  subjective_requirement: "Subjective Requirement",
+};
+const RULE_TYPES = Object.keys(RULE_TYPE_LABELS);
+const STUDY_LEVEL_SCOPE_OPTIONS = [
+  "",
+  "Secondary",
+  "Pre-University",
+  "Undergraduate",
+  "Postgraduate",
+] as const;
+const RULE_OPERATORS = ["eq", "gte", "lte", "lt", "gt", "in", "contains"];
 
-function DraftEditor({detail,busy,cancel,save}: {
+function parseDelimitedList(raw: string): string[] {
+  return raw
+    .split(/[,\n]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function mergeDelimitedList(current: string, incoming: string[], replace: boolean): string {
+  if (replace || !current.trim()) {
+    return incoming.join(", ");
+  }
+  const existing = parseDelimitedList(current);
+  const existingLower = new Set(existing.map((s) => s.toLowerCase()));
+  const merged = [...existing];
+  for (const item of incoming) {
+    if (!existingLower.has(item.toLowerCase())) {
+      existingLower.add(item.toLowerCase());
+      merged.push(item);
+    }
+  }
+  return merged.join(", ");
+}
+
+type EditableRuleRow = { key: string; row?: DraftRequirementPatchDto };
+type EditableDocRow = { key: string; row?: DraftRequiredDocumentPatchDto };
+
+function readCoverageString(cov: Record<string, unknown> | null | undefined, key: string): string {
+  const val = cov?.[key];
+  return typeof val === "string" ? val : "";
+}
+
+function readCoverageNumber(cov: Record<string, unknown> | null | undefined, ...keys: string[]): string {
+  for (const key of keys) {
+    const val = cov?.[key];
+    if (typeof val === "number" && Number.isFinite(val)) return String(val);
+    if (typeof val === "string" && val.trim() !== "") return val.trim();
+  }
+  return "";
+}
+
+function readCoverageBenefits(cov: Record<string, unknown> | null | undefined): string {
+  const val = cov?.other_benefits;
+  if (!Array.isArray(val)) return "";
+  return val.filter((x): x is string => typeof x === "string" && x.trim().length > 0).join(", ");
+}
+
+function readBondRequired(cov: Record<string, unknown> | null | undefined): "" | "true" | "false" {
+  const val = cov?.bond_required;
+  if (val === true) return "true";
+  if (val === false) return "false";
+  return "";
+}
+
+function DraftEditor({detail,busy,cancel,save,promotion = false}: {
   detail: AdminReviewDetailDto; busy: boolean; cancel: () => void;
-  save: (payload: AdminReviewDraftUpdateRequestDto, verify: boolean) => void;
+  save: (payload: AdminReviewDraftUpdateRequestDto, verify: boolean) => Promise<string | null> | void;
+  promotion?: boolean;
 }) {
-  const [rules,setRules] = useState(() => detail.requirements.map(r => ({key:r.id, row:r} as
-    {key:string;row?:AdminReviewDetailDto["requirements"][number]})));
-  const [docs,setDocs] = useState(() => detail.required_documents.map(d => ({key:d.id,row:d} as
-    {key:string;row?:AdminReviewDetailDto["required_documents"][number]})));
-  const [error,setError] = useState("");
-  function submit(event: React.FormEvent<HTMLFormElement>) {
+  const cov = detail.coverage_details;
+  const [titleVal, setTitleVal] = useState(detail.title);
+  const [cycleVal, setCycleVal] = useState(detail.application_cycle ?? "");
+  const [deadlineVal, setDeadlineVal] = useState(toMytDateInputValue(detail.deadline));
+  const [descriptionVal, setDescriptionVal] = useState(detail.description ?? "");
+  const [destinationsVal, setDestinationsVal] = useState(() =>
+    (detail.study_destinations ?? []).filter(Boolean).join(", ")
+  );
+
+  // Financial value & service bond state (Rule 5: blank stays null, never coerced to 0)
+  const [tuitionVal, setTuitionVal] = useState(() => readCoverageString(cov, "tuition"));
+  const [currencyVal, setCurrencyVal] = useState(() => readCoverageString(cov, "currency"));
+  const [allowanceVal, setAllowanceVal] = useState(() =>
+    readCoverageNumber(cov, "monthly_allowance", "monthly_stipend")
+  );
+  const [benefitsVal, setBenefitsVal] = useState(() => readCoverageBenefits(cov));
+  const [bondReqVal, setBondReqVal] = useState<"" | "true" | "false">(() => readBondRequired(cov));
+  const [bondYearsVal, setBondYearsVal] = useState(() => readCoverageNumber(cov, "bond_years"));
+  const [bondSummaryVal, setBondSummaryVal] = useState(() => readCoverageString(cov, "bond_summary"));
+  const [covSummaryVal, setCovSummaryVal] = useState(() => readCoverageString(cov, "summary"));
+  const [covNotesVal, setCovNotesVal] = useState(() => readCoverageString(cov, "notes"));
+
+  const [rules, setRules] = useState<EditableRuleRow[]>(() =>
+    detail.requirements.map((r) => ({ key: r.id, row: r }))
+  );
+  const [quickCgpaVal, setQuickCgpaVal] = useState("");
+  const [quickCgpaScope, setQuickCgpaScope] = useState<string>("Undergraduate");
+  const [quickSpmVal, setQuickSpmVal] = useState("");
+  const [quickSpmScope, setQuickSpmScope] = useState<string>("Pre-University");
+  const [docs, setDocs] = useState<EditableDocRow[]>(() =>
+    detail.required_documents.map((d) => ({ key: d.id, row: d }))
+  );
+
+  function upsertQuickAcademicRule(
+    type: "academic_cgpa" | "academic_spm",
+    rawValue: string,
+    scope: string
+  ) {
+    const trimmed = rawValue.trim();
+    if (!trimmed) {
+      setError(
+        type === "academic_cgpa"
+          ? "Enter a CGPA between 0.00 and 4.00."
+          : "Enter an SPM A's count between 1 and 20."
+      );
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (type === "academic_cgpa") {
+      if (!Number.isFinite(parsed) || parsed < 0 || parsed > 4) {
+        setError("CGPA must be between 0.00 and 4.00.");
+        return;
+      }
+    } else if (!Number.isInteger(parsed) || parsed < 1 || parsed > 20) {
+      setError("SPM A's count must be a whole number between 1 and 20.");
+      return;
+    }
+    setError("");
+    const normalizedScope = scope ? [scope] : null;
+    const excerpt =
+      type === "academic_cgpa"
+        ? `Minimum CGPA of ${parsed.toFixed(2)}${scope ? ` (${scope})` : ""}`
+        : `Minimum ${parsed}As in SPM${scope ? ` (${scope})` : ""}`;
+    setRules((prev) => {
+      const scopeKey = (normalizedScope ?? []).join("|");
+      const matchIdx = prev.findIndex(
+        (item) =>
+          item.row?.type === type &&
+          (item.row?.study_level_scope ?? []).join("|") === scopeKey
+      );
+      const nextRow: DraftRequirementPatchDto = {
+        id: matchIdx >= 0 ? prev[matchIdx].row?.id : undefined,
+        type,
+        operator: "gte",
+        value: type === "academic_cgpa" ? Math.round(parsed * 100) / 100 : parsed,
+        is_mandatory: true,
+        is_subjective: false,
+        source_excerpt: (matchIdx >= 0 ? prev[matchIdx].row?.source_excerpt : null) || excerpt,
+        study_level_scope: normalizedScope,
+      };
+      if (matchIdx >= 0) {
+        return prev.map((item, idx) =>
+          idx === matchIdx ? { key: crypto.randomUUID(), row: nextRow } : item
+        );
+      }
+      return [...prev, { key: crypto.randomUUID(), row: nextRow }];
+    });
+    if (type === "academic_cgpa") setQuickCgpaVal("");
+    else setQuickSpmVal("");
+  }
+  const [error, setError] = useState("");
+
+  // Option A: Upload PDF / HTML / TXT file to auto-fill preview before saving
+  const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const [uploadProvider, setUploadProvider] = useState<ReextractProvider>("auto");
+  const [uploadMode, setUploadMode] = useState<"merge" | "replace">("merge");
+  const [extractingFile, setExtractingFile] = useState(false);
+  const [extractNotice, setExtractNotice] = useState<{
+    kind: "success" | "warning" | "error";
+    text: string;
+  } | null>(null);
+  const [attachedDoc, setAttachedDoc] = useState<AdminAttachedSourceDocumentDto | null>(null);
+
+  async function handleExtractFile() {
+    if (!uploadFile) {
+      setExtractNotice({ kind: "error", text: "Please select a .pdf, .txt, .md, or .html file first." });
+      return;
+    }
+    setExtractingFile(true);
+    setExtractNotice(null);
+    setError("");
+    try {
+      const preview = await extractAdminReviewFile(uploadFile, {
+        provider: uploadProvider,
+        defaultProvider: detail.provider,
+        reviewId: detail.id,
+      });
+      const replace = uploadMode === "replace";
+
+      if (preview.title && (replace || !titleVal.trim())) setTitleVal(preview.title);
+      if (preview.application_cycle && (replace || !cycleVal.trim())) {
+        setCycleVal(preview.application_cycle);
+      }
+      if (preview.deadline && (replace || !deadlineVal.trim())) {
+        setDeadlineVal(toMytDateInputValue(preview.deadline));
+      }
+      if (preview.description && (replace || !descriptionVal.trim())) {
+        setDescriptionVal(preview.description);
+      }
+      if (preview.study_destinations && preview.study_destinations.length > 0) {
+        setDestinationsVal((prev) => mergeDelimitedList(prev, preview.study_destinations ?? [], replace));
+      }
+
+      const pc = preview.coverage_details;
+      if (pc) {
+        if (pc.tuition && (replace || !tuitionVal.trim())) setTuitionVal(pc.tuition);
+        if (pc.currency && (replace || !currencyVal.trim())) setCurrencyVal(pc.currency);
+        const rawAllow = pc.monthly_allowance ?? pc.monthly_stipend;
+        if (rawAllow !== undefined && rawAllow !== null && (replace || !allowanceVal.trim())) {
+          setAllowanceVal(String(rawAllow));
+        }
+        if (pc.other_benefits && pc.other_benefits.length > 0) {
+          setBenefitsVal((prev) => mergeDelimitedList(prev, pc.other_benefits ?? [], replace));
+        }
+        if (typeof pc.bond_required === "boolean" && (replace || bondReqVal === "")) {
+          setBondReqVal(pc.bond_required ? "true" : "false");
+        }
+        if (pc.bond_years !== undefined && pc.bond_years !== null && (replace || !bondYearsVal.trim())) {
+          setBondYearsVal(String(pc.bond_years));
+        }
+        if (pc.bond_summary && (replace || !bondSummaryVal.trim())) setBondSummaryVal(pc.bond_summary);
+        if (pc.summary && (replace || !covSummaryVal.trim())) setCovSummaryVal(pc.summary);
+        if (pc.notes && (replace || !covNotesVal.trim())) setCovNotesVal(pc.notes);
+      }
+
+      if (preview.requirements.length > 0 || replace) {
+        setRules((prev) => {
+          const incoming: EditableRuleRow[] = preview.requirements.map((r) => ({
+            key: crypto.randomUUID(),
+            row: r,
+          }));
+          if (replace) return incoming;
+          const seen = new Set(
+            prev.map((x) => `${x.row?.type}|${x.row?.operator}|${JSON.stringify(x.row?.value)}`)
+          );
+          return [
+            ...prev,
+            ...incoming.filter((x) => {
+              const sig = `${x.row?.type}|${x.row?.operator}|${JSON.stringify(x.row?.value)}`;
+              if (seen.has(sig)) return false;
+              seen.add(sig);
+              return true;
+            }),
+          ];
+        });
+      }
+
+      if (preview.required_documents.length > 0 || replace) {
+        setDocs((prev) => {
+          const incoming: EditableDocRow[] = preview.required_documents.map((d) => ({
+            key: crypto.randomUUID(),
+            row: d,
+          }));
+          if (replace) return incoming;
+          const seen = new Set(prev.map((x) => (x.row?.name ?? "").trim().toLowerCase()));
+          return [
+            ...prev,
+            ...incoming.filter((x) => {
+              const nameKey = (x.row?.name ?? "").trim().toLowerCase();
+              if (!nameKey || seen.has(nameKey)) return false;
+              seen.add(nameKey);
+              return true;
+            }),
+          ];
+        });
+      }
+
+      setAttachedDoc({
+        filename: preview.filename,
+        source_type: preview.source_type,
+        content_hash: preview.content_hash,
+        cleaned_text: preview.cleaned_text,
+      });
+
+      const warnSuffix = preview.warnings.length > 0 ? ` Note: ${preview.warnings.join(" ")}` : "";
+      setExtractNotice({
+        kind: preview.warnings.length > 0 ? "warning" : "success",
+        text: `Auto-filled from ${preview.filename} (${preview.provider_used}): ${preview.requirements.length} requirement(s), ${preview.required_documents.length} document(s)${pc ? ", financial terms" : ""}. Please verify all fields before saving.${warnSuffix}`,
+      });
+    } catch (err) {
+      setExtractNotice({
+        kind: "error",
+        text: err instanceof ApiError ? err.message : "Could not extract scholarship details from file.",
+      });
+    } finally {
+      setExtractingFile(false);
+    }
+  }
+
+  async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
-    const read = (name:string) => String(data.get(name) ?? "").trim();
+    const read = (name: string) => String(data.get(name) ?? "").trim();
     try {
-      const deadline = read("deadline");
-      const requirements = rules.map(({key,row}) => {
-        const raw = read(key+"-value");
+      const trimmedCycle = cycleVal.trim();
+      if (
+        promotion &&
+        /^(?:|tbd|unknown|n\/?a|none|null|unspecified|not specified|not available|-)$/i.test(
+          trimmedCycle
+        )
+      ) {
+        throw new Error("Enter a valid application cycle (e.g. 2026 or 2026/2027).");
+      }
+      const deadline = deadlineVal.trim();
+      const requirements = rules.map(({ key, row }) => {
+        const op = read(key + "-operator");
+        const raw = read(key + "-value");
         let value: unknown = raw;
         if (!(row && typeof row.value === "string" && raw === row.value)) {
-          try { value = JSON.parse(raw); } catch {
+          try {
+            value = JSON.parse(raw);
+          } catch {
             if (/^[\[{"\]]/.test(raw)) throw new Error("Enter valid JSON for the requirement value.");
           }
         }
-        return {id:row?.id,type:read(key+"-type"),operator:read(key+"-operator"),value,
-          is_mandatory:data.has(key+"-mandatory"),is_subjective:data.has(key+"-subjective"),
-          source_excerpt:read(key+"-excerpt") || null};
+        if (op === "in" && typeof value === "string") {
+          const items = parseDelimitedList(value);
+          if (items.length > 0) value = items;
+        }
+        const rawScope = read(key + "-scope");
+        const parsedScope = rawScope ? parseDelimitedList(rawScope) : null;
+        return {
+          id: row?.id,
+          type: read(key + "-type"),
+          operator: op,
+          value,
+          is_mandatory: data.has(key + "-mandatory"),
+          is_subjective: data.has(key + "-subjective"),
+          source_excerpt: read(key + "-excerpt") || null,
+          study_level_scope: parsedScope,
+        };
       });
+
+      // Build Financial Value & Service Bond payload (Rule 5: leave unset values omitted/null)
+      const covPatch: AdminCoverageDetailsPatchDto = {};
+      if (tuitionVal.trim()) covPatch.tuition = tuitionVal.trim();
+      if (currencyVal.trim()) covPatch.currency = currencyVal.trim();
+      if (allowanceVal.trim()) {
+        const parsedAllowance = Number(allowanceVal.trim());
+        if (!Number.isFinite(parsedAllowance) || parsedAllowance < 0) {
+          throw new Error("Monthly allowance must be a valid non-negative number.");
+        }
+        covPatch.monthly_allowance = parsedAllowance;
+      }
+      const parsedBenefits = parseDelimitedList(benefitsVal);
+      if (parsedBenefits.length > 0) covPatch.other_benefits = parsedBenefits;
+      if (bondReqVal === "true") covPatch.bond_required = true;
+      else if (bondReqVal === "false") covPatch.bond_required = false;
+      if (bondYearsVal.trim()) {
+        const parsedYears = Number(bondYearsVal.trim());
+        if (!Number.isInteger(parsedYears) || parsedYears < 0) {
+          throw new Error("Service bond years must be a whole non-negative integer.");
+        }
+        covPatch.bond_years = parsedYears;
+      }
+      if (bondSummaryVal.trim()) covPatch.bond_summary = bondSummaryVal.trim();
+      if (covSummaryVal.trim()) covPatch.summary = covSummaryVal.trim();
+      if (covNotesVal.trim()) covPatch.notes = covNotesVal.trim();
+
+      const hasCoverageValues = Object.keys(covPatch).length > 0;
+      const hadInitialCoverage = Boolean(detail.coverage_details && Object.keys(detail.coverage_details).length > 0);
+      const parsedDestinations = parseDelimitedList(destinationsVal);
+      const hadInitialDestinations = Boolean(
+        detail.study_destinations && detail.study_destinations.length > 0
+      );
+
       const payload: AdminReviewDraftUpdateRequestDto = {
-        title:read("title"),application_cycle:read("cycle"),description:read("description"),
+        title: titleVal.trim(),
+        application_cycle: trimmedCycle,
+        description: descriptionVal.trim(),
         expected_revision: detail.content_revision ?? undefined,
-        expected_status:detail.review_status as VersionStatus,notes:read("notes") || undefined,
-        requirements,required_documents:docs.map(({key,row}) => ({
-          id:row?.id,name:read(key+"-name"),is_mandatory:data.has(key+"-mandatory"),
-          description:read(key+"-description") || null,format_instructions:read(key+"-format") || null
-        }))
+        expected_status: detail.review_status as VersionStatus,
+        notes: read("notes") || undefined,
+        requirements,
+        required_documents: docs.map(({ key, row }) => ({
+          id: row?.id,
+          name: read(key + "-name"),
+          is_mandatory: data.has(key + "-mandatory"),
+          description: read(key + "-description") || null,
+          format_instructions: read(key + "-format") || null,
+        })),
       };
+      if (hasCoverageValues || hadInitialCoverage) {
+        payload.coverage_details = covPatch;
+      }
+      if (parsedDestinations.length > 0 || hadInitialDestinations) {
+        payload.study_destinations = parsedDestinations;
+      }
+      if (attachedDoc) {
+        payload.attached_document = attachedDoc;
+      }
       const initialMytDate = toMytDateInputValue(detail.deadline);
       if (!deadline) payload.clear_deadline = true;
-      else if (deadline !== initialMytDate) payload.deadline = mytDateInputToIso(deadline);
+      else if (promotion || deadline !== initialMytDate) payload.deadline = mytDateInputToIso(deadline);
       setError("");
       const button = (event.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null;
-      save(payload, button?.value === "verify");
-    } catch (err) { setError(err instanceof Error ? err.message : "Invalid draft values."); }
+      const saveError = await save(payload, button?.value === "verify");
+      if (typeof saveError === "string" && saveError) {
+        setError(saveError);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Invalid draft values.");
+    }
   }
-  return <form className="review-editor" onSubmit={submit}><fieldset disabled={busy}>
-    <legend>Edit draft</legend>
-    <div className="review-editor-grid">
-      <label>Title<input required maxLength={255} name="title" defaultValue={detail.title}/></label>
-      <label>Application cycle<input required maxLength={64} name="cycle" defaultValue={detail.application_cycle ?? ""}/></label>
-      <label>Deadline (MYT)<input type="date" name="deadline" defaultValue={toMytDateInputValue(detail.deadline)}/></label>
-      <label>Description<textarea name="description" maxLength={10000} defaultValue={detail.description ?? ""}/></label>
-    </div>
-    <h4>Requirements</h4>
-    {rules.map(({key,row},i) => {
-      const typeOptions = row?.type && !ruleTypes.includes(row.type) ? [row.type, ...ruleTypes] : ruleTypes;
-      const opOptions = row?.operator && !ruleOperators.includes(row.operator) ? [row.operator, ...ruleOperators] : ruleOperators;
-      const valueDefault =
-        row?.value === undefined || row?.value === null
-          ? ""
-          : typeof row.value === "string"
-            ? row.value
-            : JSON.stringify(row.value);
-      return <fieldset key={key} className="review-editor-grid"><legend>Requirement {i+1}</legend>
-      <label>Type<select className="input-field" name={key+"-type"} defaultValue={row?.type}>{typeOptions.map(t=><option key={t}>{t}</option>)}</select></label>
-      <label>Operator<select className="input-field" name={key+"-operator"} defaultValue={row?.operator}>{opOptions.map(o=><option key={o}>{o}</option>)}</select></label>
-      <label>Value (text or JSON)<input className="input-field" required name={key+"-value"} defaultValue={valueDefault}/></label>
-      <label>Source excerpt<textarea className="input-field" name={key+"-excerpt"} defaultValue={row?.source_excerpt ?? ""}/></label>
-      <label><input type="checkbox" name={key+"-mandatory"} defaultChecked={row?.is_mandatory ?? true}/> Mandatory</label>
-      <label><input type="checkbox" name={key+"-subjective"} defaultChecked={row?.is_subjective}/> Subjective</label>
-      <Button type="button" size="sm" variant="danger" onClick={()=>setRules(r=>r.filter(x=>x.key!==key))}>Remove requirement</Button>
-    </fieldset>;
-    })}
-    <Button type="button" size="sm" variant="outline" onClick={()=>setRules(r=>[...r,{key:crypto.randomUUID()}])}>Add requirement</Button>
-    <h4>Required documents</h4>
-    {docs.map(({key,row},i)=><fieldset key={key} className="review-editor-grid"><legend>Document {i+1}</legend>
-      <label>Name<input className="input-field" required maxLength={255} name={key+"-name"} defaultValue={row?.name}/></label>
-      <label>Description<textarea className="input-field" name={key+"-description"} defaultValue={row?.description ?? ""}/></label>
-      <label>Format instructions<textarea className="input-field" name={key+"-format"} defaultValue={row?.format_instructions ?? ""}/></label>
-      <label><input type="checkbox" name={key+"-mandatory"} defaultChecked={row?.is_mandatory ?? true}/> Mandatory</label>
-      <Button type="button" size="sm" variant="danger" onClick={()=>setDocs(d=>d.filter(x=>x.key!==key))}>Remove document</Button>
-    </fieldset>)}
-    <Button type="button" size="sm" variant="outline" onClick={()=>setDocs(d=>[...d,{key:crypto.randomUUID()}])}>Add document</Button>
-    <label>Revision notes<textarea className="input-field" name="notes" maxLength={2000}/></label>
-    {error && <p role="alert">{error}</p>}
-    <p>Publication requires a separate approval.</p>
-    <div className="review-edit-actions" style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
-      <Button type="submit" size="sm" variant="primary">Save Draft</Button>
-      <Button type="submit" size="sm" variant="secondary" value="verify">Save &amp; Re-verify</Button>
-      <Button type="button" size="sm" variant="outline" onClick={cancel}>Cancel</Button>
-    </div>
-  </fieldset></form>;
+
+  return (
+    <form className="review-editor" onSubmit={submit}>
+      <fieldset disabled={busy || extractingFile}>
+        <legend>{promotion ? "Enter missing information" : "Edit draft"}</legend>
+
+        <div
+          style={{
+            padding: "0.75rem 0.9rem",
+            borderRadius: 12,
+            background: "rgba(253, 196, 8, 0.08)",
+            border: "1px dashed rgba(12, 11, 8, 0.22)",
+            marginBottom: "0.9rem",
+            display: "flex",
+            flexDirection: "column",
+            gap: "0.5rem",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: "0.4rem", fontWeight: 600 }}>
+            <FileUp size={15} aria-hidden="true" />
+            <span>Auto-Fill from Brochure / Guideline File (PDF, HTML, TXT)</span>
+          </div>
+          <p className="text-sm text-muted" style={{ margin: 0 }}>
+            Download the provider&apos;s PDF circular and upload it here to auto-populate requirements,
+            documents, and financial value for verification before saving.
+          </p>
+          <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center" }}>
+            <input
+              type="file"
+              aria-label="Upload scholarship brochure file"
+              className="input-field"
+              style={{ flex: "1 1 220px", padding: "0.35rem 0.5rem" }}
+              accept=".pdf,.txt,.md,.html,.htm,application/pdf,text/plain,text/html"
+              onChange={(e) => {
+                setUploadFile(e.target.files?.[0] ?? null);
+                setExtractNotice(null);
+              }}
+            />
+            <select
+              aria-label="File extraction provider"
+              className="input-field form-select"
+              style={{ width: "auto" }}
+              value={uploadProvider}
+              onChange={(e) => setUploadProvider(e.target.value as ReextractProvider)}
+            >
+              <option value="auto">Auto</option>
+              <option value="gemini">Gemini</option>
+              <option value="ollama">Ollama</option>
+              <option value="offline">Offline</option>
+            </select>
+            <select
+              aria-label="Auto-fill merge mode"
+              className="input-field form-select"
+              style={{ width: "auto" }}
+              value={uploadMode}
+              onChange={(e) => setUploadMode(e.target.value as "merge" | "replace")}
+            >
+              <option value="merge">Merge with current</option>
+              <option value="replace">Replace existing</option>
+            </select>
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              disabled={!uploadFile || extractingFile || busy}
+              onClick={() => void handleExtractFile()}
+            >
+              {extractingFile ? "Extracting..." : "Extract & Auto-Fill"}
+            </Button>
+          </div>
+          {extractNotice && (
+            <div
+              className={`alert-banner ${
+                extractNotice.kind === "error"
+                  ? "danger-banner"
+                  : extractNotice.kind === "warning"
+                    ? "warning-banner"
+                    : "success-banner"
+              }`}
+              role="status"
+              style={{ margin: 0 }}
+            >
+              <span>{extractNotice.text}</span>
+            </div>
+          )}
+        </div>
+
+        <div className="review-editor-grid">
+          <label>
+            Title
+            <input
+              required
+              maxLength={255}
+              name="title"
+              value={titleVal}
+              onChange={(e) => setTitleVal(e.target.value)}
+            />
+          </label>
+          <label>
+            Application cycle
+            <input
+              required
+              maxLength={64}
+              name="cycle"
+              placeholder="e.g. 2026 or 2026/2027"
+              value={cycleVal}
+              onChange={(e) => setCycleVal(e.target.value)}
+            />
+          </label>
+          <label>
+            Deadline (MYT)
+            <input
+              type="date"
+              name="deadline"
+              value={deadlineVal}
+              onChange={(e) => setDeadlineVal(e.target.value)}
+            />
+          </label>
+          <label>
+            Study destinations (comma-separated)
+            <input
+              className="input-field"
+              name="study-destinations"
+              placeholder="e.g. Malaysia, United Kingdom, United States"
+              value={destinationsVal}
+              onChange={(e) => setDestinationsVal(e.target.value)}
+            />
+          </label>
+          <label>
+            Description
+            <textarea
+              name="description"
+              maxLength={10000}
+              value={descriptionVal}
+              onChange={(e) => setDescriptionVal(e.target.value)}
+            />
+          </label>
+        </div>
+
+        <h4>Financial Value &amp; Service Bond</h4>
+        <div className="review-editor-grid">
+          <label>
+            Tuition coverage
+            <input
+              className="input-field"
+              name="cov-tuition"
+              placeholder="e.g. Full tuition or Partial"
+              value={tuitionVal}
+              onChange={(e) => setTuitionVal(e.target.value)}
+            />
+          </label>
+          <label>
+            Monthly allowance
+            <input
+              className="input-field"
+              type="number"
+              min={0}
+              step="any"
+              name="cov-allowance"
+              placeholder="Leave blank if unspecified"
+              value={allowanceVal}
+              onChange={(e) => setAllowanceVal(e.target.value)}
+            />
+          </label>
+          <label>
+            Currency
+            <input
+              className="input-field"
+              maxLength={16}
+              name="cov-currency"
+              placeholder="e.g. RM"
+              value={currencyVal}
+              onChange={(e) => setCurrencyVal(e.target.value)}
+            />
+          </label>
+          <label>
+            Other benefits (comma-separated)
+            <input
+              className="input-field"
+              name="cov-benefits"
+              placeholder="e.g. Airfare, Accommodation, Book allowance"
+              value={benefitsVal}
+              onChange={(e) => setBenefitsVal(e.target.value)}
+            />
+          </label>
+          <label>
+            Service bond required
+            <select
+              className="input-field"
+              name="cov-bond-required"
+              value={bondReqVal}
+              onChange={(e) => setBondReqVal(e.target.value as "" | "true" | "false")}
+            >
+              <option value="">Not specified</option>
+              <option value="true">Yes (Bonded)</option>
+              <option value="false">No (Bond-Free)</option>
+            </select>
+          </label>
+          <label>
+            Service bond duration (years)
+            <input
+              className="input-field"
+              type="number"
+              min={0}
+              step={1}
+              name="cov-bond-years"
+              placeholder="0 for bond-free, blank if unknown"
+              value={bondYearsVal}
+              onChange={(e) => setBondYearsVal(e.target.value)}
+            />
+          </label>
+          <label>
+            Bond terms summary
+            <input
+              className="input-field"
+              name="cov-bond-summary"
+              placeholder="e.g. Serve 5 years with sponsor"
+              value={bondSummaryVal}
+              onChange={(e) => setBondSummaryVal(e.target.value)}
+            />
+          </label>
+          <label>
+            Financial summary / notes
+            <textarea
+              className="input-field"
+              name="cov-summary"
+              placeholder="Overall coverage terms from official source"
+              value={covSummaryVal}
+              onChange={(e) => setCovSummaryVal(e.target.value)}
+            />
+          </label>
+          <label>
+            Additional financial notes
+            <textarea
+              className="input-field"
+              name="cov-notes"
+              placeholder="Optional renewal or disbursement notes"
+              value={covNotesVal}
+              onChange={(e) => setCovNotesVal(e.target.value)}
+            />
+          </label>
+        </div>
+
+        <h4>Quick Academic Requirements (CGPA &amp; SPM)</h4>
+        <div
+          className="review-editor-grid"
+          style={{
+            padding: "0.75rem",
+            borderRadius: 10,
+            background: "rgba(12, 11, 8, 0.03)",
+            border: "1px solid rgba(12, 11, 8, 0.08)",
+            marginBottom: "0.85rem",
+          }}
+        >
+          {(
+            [
+              {
+                type: "academic_cgpa" as const,
+                valueLabel: "Min CGPA (0–4)",
+                scopeLabel: "CGPA applies to",
+                buttonLabel: "Add / Update CGPA",
+                min: 0,
+                max: 4,
+                step: "0.01",
+                placeholder: "e.g. 3.50",
+                value: quickCgpaVal,
+                onValueChange: setQuickCgpaVal,
+                scope: quickCgpaScope,
+                onScopeChange: setQuickCgpaScope,
+              },
+              {
+                type: "academic_spm" as const,
+                valueLabel: "Min SPM A's (1–20)",
+                scopeLabel: "SPM applies to",
+                buttonLabel: "Add / Update SPM",
+                min: 1,
+                max: 20,
+                step: "1",
+                placeholder: "e.g. 8",
+                value: quickSpmVal,
+                onValueChange: setQuickSpmVal,
+                scope: quickSpmScope,
+                onScopeChange: setQuickSpmScope,
+              },
+            ]
+          ).map((cfg) => (
+            <div
+              key={cfg.type}
+              style={{ display: "flex", gap: "0.45rem", flexWrap: "wrap", alignItems: "flex-end" }}
+            >
+              <label style={{ flex: "1 1 110px" }}>
+                {cfg.valueLabel}
+                <input
+                  className="input-field"
+                  type="number"
+                  min={cfg.min}
+                  max={cfg.max}
+                  step={cfg.step}
+                  placeholder={cfg.placeholder}
+                  value={cfg.value}
+                  onChange={(e) => cfg.onValueChange(e.target.value)}
+                />
+              </label>
+              <label style={{ flex: "1 1 130px" }}>
+                {cfg.scopeLabel}
+                <select
+                  className="input-field"
+                  value={cfg.scope}
+                  onChange={(e) => cfg.onScopeChange(e.target.value)}
+                >
+                  {STUDY_LEVEL_SCOPE_OPTIONS.map((lvl) => (
+                    <option key={lvl || "all"} value={lvl}>
+                      {lvl || "All levels"}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={() => upsertQuickAcademicRule(cfg.type, cfg.value, cfg.scope)}
+              >
+                {cfg.buttonLabel}
+              </Button>
+            </div>
+          ))}
+        </div>
+
+        <h4>Requirements</h4>
+        {rules.map(({ key, row }, i) => {
+          const typeOptions =
+            row?.type && !RULE_TYPES.includes(row.type) ? [row.type, ...RULE_TYPES] : RULE_TYPES;
+          const opOptions =
+            row?.operator && !RULE_OPERATORS.includes(row.operator)
+              ? [row.operator, ...RULE_OPERATORS]
+              : RULE_OPERATORS;
+          const valueDefault =
+            row?.value === undefined || row?.value === null
+              ? ""
+              : typeof row.value === "string"
+                ? row.value
+                : JSON.stringify(row.value);
+          const scopeDefault = (row?.study_level_scope ?? []).join(", ");
+          const scopeOptions =
+            scopeDefault &&
+            !STUDY_LEVEL_SCOPE_OPTIONS.includes(
+              scopeDefault as (typeof STUDY_LEVEL_SCOPE_OPTIONS)[number]
+            )
+              ? [scopeDefault, ...STUDY_LEVEL_SCOPE_OPTIONS]
+              : STUDY_LEVEL_SCOPE_OPTIONS;
+          return (
+            <fieldset key={key} className="review-editor-grid">
+              <legend>Requirement {i + 1}</legend>
+              <label>
+                Type
+                <select className="input-field" name={key + "-type"} defaultValue={row?.type}>
+                  {typeOptions.map((t) => (
+                    <option key={t} value={t}>
+                      {RULE_TYPE_LABELS[t] ?? t}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Operator
+                <select className="input-field" name={key + "-operator"} defaultValue={row?.operator}>
+                  {opOptions.map((o) => (
+                    <option key={o}>{o}</option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Value (text or JSON)
+                <input
+                  className="input-field"
+                  required
+                  name={key + "-value"}
+                  defaultValue={valueDefault}
+                />
+              </label>
+              <label>
+                Study level scope
+                <select className="input-field" name={key + "-scope"} defaultValue={scopeDefault}>
+                  {scopeOptions.map((lvl) => (
+                    <option key={lvl || "all"} value={lvl}>
+                      {lvl || "All levels"}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Source excerpt
+                <textarea
+                  className="input-field"
+                  name={key + "-excerpt"}
+                  defaultValue={row?.source_excerpt ?? ""}
+                />
+              </label>
+              <label>
+                <input
+                  type="checkbox"
+                  name={key + "-mandatory"}
+                  defaultChecked={row?.is_mandatory ?? true}
+                />{" "}
+                Mandatory
+              </label>
+              <label>
+                <input
+                  type="checkbox"
+                  name={key + "-subjective"}
+                  defaultChecked={row?.is_subjective}
+                />{" "}
+                Subjective
+              </label>
+              <Button
+                type="button"
+                size="sm"
+                variant="danger"
+                onClick={() => setRules((r) => r.filter((x) => x.key !== key))}
+              >
+                Remove requirement
+              </Button>
+            </fieldset>
+          );
+        })}
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={() => setRules((r) => [...r, { key: crypto.randomUUID() }])}
+        >
+          Add requirement
+        </Button>
+
+        <h4>Required documents</h4>
+        {docs.map(({ key, row }, i) => (
+          <fieldset key={key} className="review-editor-grid">
+            <legend>Document {i + 1}</legend>
+            <label>
+              Name
+              <input
+                className="input-field"
+                required
+                maxLength={255}
+                name={key + "-name"}
+                defaultValue={row?.name}
+              />
+            </label>
+            <label>
+              Description
+              <textarea
+                className="input-field"
+                name={key + "-description"}
+                defaultValue={row?.description ?? ""}
+              />
+            </label>
+            <label>
+              Format instructions
+              <textarea
+                className="input-field"
+                name={key + "-format"}
+                defaultValue={row?.format_instructions ?? ""}
+              />
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                name={key + "-mandatory"}
+                defaultChecked={row?.is_mandatory ?? true}
+              />{" "}
+              Mandatory
+            </label>
+            <Button
+              type="button"
+              size="sm"
+              variant="danger"
+              onClick={() => setDocs((d) => d.filter((x) => x.key !== key))}
+            >
+              Remove document
+            </Button>
+          </fieldset>
+        ))}
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={() => setDocs((d) => [...d, { key: crypto.randomUUID() }])}
+        >
+          Add document
+        </Button>
+
+        <label>
+          {promotion ? "Resolution notes" : "Revision notes"}
+          <textarea className="input-field" name="notes" maxLength={2000} />
+        </label>
+        {error && (
+          <div className="alert-banner danger-banner" role="alert" style={{ margin: "0.5rem 0" }}>
+            <AlertCircle size={16} aria-hidden="true" />
+            <span>{error}</span>
+          </div>
+        )}
+        <p>Publication requires a separate approval.</p>
+        <div className="review-edit-actions" style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+          <Button type="submit" size="sm" variant="primary">
+            {promotion ? "Create Draft Version" : "Save Draft"}
+          </Button>
+          {!promotion && (
+            <Button type="submit" size="sm" variant="secondary" value="verify">
+              Save &amp; Re-verify
+            </Button>
+          )}
+          <Button type="button" size="sm" variant="outline" onClick={cancel}>
+            Cancel
+          </Button>
+        </div>
+      </fieldset>
+    </form>
+  );
 }
 
 
@@ -396,7 +1246,7 @@ function groupByStudyLevel<T extends { study_level_scope?: string[] | null }>(
 
 export const AdminPage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<AdminTab>("overview");
-  const [statusFilter, setStatusFilter] = useState<QueueFilter>("pending_review");
+  const [statusFilter, setStatusFilter] = useState<QueueFilter>("draft");
   const [page, setPage] = useState<number>(0);
   const [reviews, setReviews] = useState<AdminReviewQueueItemDto[]>([]);
   const [overviewReviews, setOverviewReviews] = useState<AdminReviewQueueItemDto[]>([]);
@@ -405,7 +1255,6 @@ export const AdminPage: React.FC = () => {
   const [selectedSourceId, setSelectedSourceId] = useState<string | null>(null);
   const queryClient = useQueryClient();
   const { data: adminReports = [] } = useAdminReports("all", true);
-  const [providerFilter, setProviderFilter] = useState<string>("");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [sourceFilterId, setSourceFilterId] = useState<string>("");
   const [hasMoreReviews, setHasMoreReviews] = useState<boolean>(false);
@@ -413,6 +1262,7 @@ export const AdminPage: React.FC = () => {
   const [retrievals, setRetrievals] = useState<RetrievalHistoryItemDto[]>([]);
   const [detailsById, setDetailsById] = useState<Record<string, AdminReviewDetailDto>>({});
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [promotingId, setPromotingId] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [detailLoadingIds, setDetailLoadingIds] = useState<Record<string, boolean>>({});
   const [notesById, setNotesById] = useState<Record<string, string>>({});
@@ -437,8 +1287,6 @@ export const AdminPage: React.FC = () => {
   statusFilterRef.current = statusFilter;
   const pageRef = useRef<number>(page);
   pageRef.current = page;
-  const providerFilterRef = useRef<string>(providerFilter);
-  providerFilterRef.current = providerFilter;
   const searchQueryRef = useRef<string>(searchQuery);
   searchQueryRef.current = searchQuery;
   const sourceFilterIdRef = useRef<string>(sourceFilterId);
@@ -454,9 +1302,14 @@ export const AdminPage: React.FC = () => {
   const cacheGenRef = useRef(0);
   const detailReqByIdRef = useRef<Record<string, number>>({});
   const pendingExpandIdRef = useRef<string | null>(null);
+  const detailsByIdRef = useRef(detailsById);
+  detailsByIdRef.current = detailsById;
 
-  const openReviewDetail = useCallback(async (itemId: string) => {
+  const openReviewDetail = useCallback(async (itemId: string, force = false) => {
     setExpandedId(itemId);
+    if (!force && detailsByIdRef.current[itemId]) {
+      return;
+    }
     const gen = cacheGenRef.current;
     const reqId = (detailReqByIdRef.current[itemId] ?? 0) + 1;
     detailReqByIdRef.current[itemId] = reqId;
@@ -482,7 +1335,6 @@ export const AdminPage: React.FC = () => {
     async (
       filter: QueueFilter,
       targetPage: number,
-      provider?: string,
       q?: string,
       sourceId?: string
     ) => {
@@ -490,10 +1342,8 @@ export const AdminPage: React.FC = () => {
       setLoadingReviews(true);
       setReviewsError(null);
       try {
-        const apiStatus = filter === "reviewable" ? "pending_review" : filter;
         const queueItems = await listAdminReviews({
-          status: apiStatus,
-          provider: provider?.trim() || undefined,
+          status: filter,
           q: q?.trim() || undefined,
           source_id: sourceId?.trim() || undefined,
           skip: targetPage * PAGE_SIZE,
@@ -502,15 +1352,21 @@ export const AdminPage: React.FC = () => {
       if (queueReqIdRef.current !== reqId) return;
       cacheGenRef.current += 1;
       const visible = queueItems.slice(0, PAGE_SIZE);
+      if (visible.length === 0 && targetPage > 0) {
+        setPage(targetPage - 1);
+        return;
+      }
       setHasMoreReviews(queueItems.length > PAGE_SIZE);
       setReviews(visible);
+      detailsByIdRef.current = {};
       setDetailsById({});
       setEditingId(null);
+      setPromotingId(null);
       setExpandedId(null);
       const pendingId = pendingExpandIdRef.current;
       if (pendingId && visible.some((row) => row.id === pendingId)) {
         pendingExpandIdRef.current = null;
-        void openReviewDetail(pendingId);
+        void openReviewDetail(pendingId, true);
       } else if (pendingId) {
         pendingExpandIdRef.current = null;
       }
@@ -525,6 +1381,21 @@ export const AdminPage: React.FC = () => {
       }
     }
   }, [openReviewDetail]);
+
+  const reloadCurrentQueue = useCallback(
+    (overrides?: {
+      filter?: QueueFilter;
+      targetPage?: number;
+      q?: string;
+      sourceId?: string;
+    }) => loadQueue(
+      overrides?.filter ?? statusFilterRef.current,
+      overrides?.targetPage ?? pageRef.current,
+      overrides?.q ?? searchQueryRef.current,
+      overrides?.sourceId ?? sourceFilterIdRef.current
+    ),
+    [loadQueue]
+  );
 
   const loadRetrievals = useCallback(async (sourceId: string | null, targetPage: number) => {
     if (!sourceId) {
@@ -614,10 +1485,10 @@ export const AdminPage: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    void loadQueue(statusFilter, page, providerFilter, searchQuery, sourceFilterId).catch(
+    void loadQueue(statusFilter, page, searchQuery, sourceFilterId).catch(
       () => undefined
     );
-  }, [statusFilter, page, providerFilter, searchQuery, sourceFilterId, loadQueue]);
+  }, [statusFilter, page, searchQuery, sourceFilterId, loadQueue]);
 
   useEffect(() => {
     void loadOverviewSummary();
@@ -633,13 +1504,7 @@ export const AdminPage: React.FC = () => {
 
   const handleRefreshAll = () => {
     setRefreshWarning(null);
-    void loadQueue(
-      statusFilterRef.current,
-      pageRef.current,
-      providerFilterRef.current,
-      searchQueryRef.current,
-      sourceFilterIdRef.current
-    ).catch(() => undefined);
+    void reloadCurrentQueue().catch(() => undefined);
     void loadOverviewSummary();
     void loadRetrievalSources(true);
   };
@@ -658,9 +1523,17 @@ export const AdminPage: React.FC = () => {
         message: `Clarification dismissed (${res.review_status}, audit: ${res.audit_log_id}).`,
       });
       setNotesById((prev) => omitKey(prev, clarificationId));
+      setPromotingId(null);
+      setReviews((prev) =>
+        statusFilterRef.current === "all" || statusFilterRef.current === "rejected"
+          ? prev.map((item) => item.id === clarificationId
+              ? { ...item, review_status: res.review_status, admin_notes: res.notes }
+              : item)
+          : prev.filter((item) => item.id !== clarificationId)
+      );
       void loadOverviewSummary();
       try {
-        await loadQueue(statusFilterRef.current, pageRef.current, providerFilterRef.current);
+        await reloadCurrentQueue();
       } catch (refreshErr) {
         const warnMsg =
           refreshErr instanceof ApiError
@@ -671,6 +1544,56 @@ export const AdminPage: React.FC = () => {
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : "Failed to dismiss clarification.";
       setBanner({ kind: "danger", message: msg });
+      if (err instanceof ApiError && err.status === 409) {
+        void reloadCurrentQueue().catch(() => undefined);
+      }
+    } finally {
+      setSubmittingIds((prev) => omitKey(prev, clarificationId));
+    }
+  };
+
+  const handlePromoteClarification = async (
+    clarificationId: string,
+    payload: AdminClarificationPromoteRequestDto
+  ) => {
+    setSubmittingIds((prev) => ({ ...prev, [clarificationId]: true }));
+    setBanner(null);
+    setRefreshWarning(null);
+    try {
+      const created = await promoteAdminClarification(clarificationId, payload);
+      setBanner({
+        kind: "success",
+        message: `Created draft v${created.version_number} for cycle ${created.application_cycle}. Review details and click Approve Version to publish.`,
+      });
+      setPromotingId(null);
+      setNotesById((prev) => omitKey(prev, clarificationId));
+      setReviews((prev) => prev.filter((item) => item.id !== clarificationId));
+      void loadOverviewSummary();
+      // The new title or cycle may not match a previous search.
+      pendingExpandIdRef.current = created.id;
+      const filter = statusFilterRef.current;
+      const targetFilter = filter === "all" ? "all" : "draft";
+      const requiresNavigation = targetFilter !== filter || pageRef.current !== 0 ||
+        Boolean(searchQueryRef.current || sourceFilterIdRef.current);
+      setStatusFilter(targetFilter);
+      setPage(0);
+      setSearchQuery("");
+      setSourceFilterId("");
+      if (!requiresNavigation) {
+        try {
+          await reloadCurrentQueue({ filter: targetFilter, targetPage: 0, q: "", sourceId: "" });
+        } catch {
+          setRefreshWarning("Draft created. Refresh to load the review queue.");
+        }
+      }
+      return null;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Could not create draft.";
+      setBanner({ kind: "danger", message: msg });
+      if (err instanceof ApiError && err.status === 409) {
+        void reloadCurrentQueue().catch(() => undefined);
+      }
+      return msg;
     } finally {
       setSubmittingIds((prev) => omitKey(prev, clarificationId));
     }
@@ -691,31 +1614,10 @@ export const AdminPage: React.FC = () => {
   const handleToggleDetail = async (itemId: string) => {
     if (expandedId === itemId) {
       setExpandedId(null);
+      setPromotingId((prev) => (prev === itemId ? null : prev));
       return;
     }
-    setExpandedId(itemId);
-    if (detailsById[itemId]) {
-      return;
-    }
-    const gen = cacheGenRef.current;
-    const reqId = (detailReqByIdRef.current[itemId] ?? 0) + 1;
-    detailReqByIdRef.current[itemId] = reqId;
-    setDetailLoadingIds((prev) => ({ ...prev, [itemId]: true }));
-    try {
-      const detail = await getAdminReviewDetail(itemId);
-      if (cacheGenRef.current === gen && detailReqByIdRef.current[itemId] === reqId) {
-        setDetailsById((prev) => ({ ...prev, [itemId]: detail }));
-      }
-    } catch (err) {
-      if (cacheGenRef.current === gen && detailReqByIdRef.current[itemId] === reqId) {
-        const msg = err instanceof ApiError ? err.message : "Failed to load review details.";
-        setBanner({ kind: "danger", message: msg });
-      }
-    } finally {
-      if (detailReqByIdRef.current[itemId] === reqId) {
-        setDetailLoadingIds((prev) => omitKey(prev, itemId));
-      }
-    }
+    await openReviewDetail(itemId);
   };
 
   const handleDecision = async (
@@ -761,18 +1663,10 @@ export const AdminPage: React.FC = () => {
       const currentFilter = statusFilterRef.current;
       const currentPage = pageRef.current;
       try {
-        await loadQueue(
-          currentFilter,
-          currentPage,
-          providerFilterRef.current,
-          searchQueryRef.current,
-          sourceFilterIdRef.current
-        );
         if (wasExpanded && isVisibleInFilter(currentFilter, res.review_status)) {
-          const refreshed = await getAdminReviewDetail(versionId);
-          setExpandedId(versionId);
-          setDetailsById({ [versionId]: refreshed });
+          pendingExpandIdRef.current = versionId;
         }
+        await reloadCurrentQueue({ filter: currentFilter, targetPage: currentPage });
       } catch (refreshErr) {
         const warnMsg =
           refreshErr instanceof ApiError
@@ -787,7 +1681,7 @@ export const AdminPage: React.FC = () => {
           : "Could not apply review decision. Please refresh and try again.";
       setBanner({ kind: "danger", message: msg });
       if (err instanceof ApiError && err.status === 409) {
-        void loadQueue(statusFilterRef.current, pageRef.current, providerFilterRef.current).catch(
+        void reloadCurrentQueue().catch(
           () => undefined
         );
       }
@@ -810,23 +1704,23 @@ export const AdminPage: React.FC = () => {
       setBanner({kind:"success",message:payload
         ? (verify ? "Draft saved and evidence re-verified." : "Draft saved.")
         : "Evidence re-verified."});
+      return null;
     } catch (err) {
       const message = err instanceof Error ? err.message : "Request failed.";
-      setBanner({kind:"danger",message:(updated ? "Draft saved. Re-verification failed. " : "") + message});
+      const fullMessage = (updated ? "Draft saved. Re-verification failed. " : "") + message;
+      setBanner({kind:"danger",message:fullMessage});
       if (err instanceof ApiError && err.status===409) {
         setEditingId(null);
-        await loadQueue(statusFilterRef.current,pageRef.current,providerFilterRef.current).catch(()=>undefined);
+        await reloadCurrentQueue().catch(()=>undefined);
       }
+      return fullMessage;
     } finally {
       if (updated) {
         const filter = statusFilterRef.current;
         const pageNumber = pageRef.current;
-        try { await loadQueue(filter,pageNumber,providerFilterRef.current); }
+        pendingExpandIdRef.current = id;
+        try { await reloadCurrentQueue({ filter, targetPage: pageNumber }); }
         catch { setRefreshWarning("The change was saved. Refresh to update the queue."); }
-        if (filter===statusFilterRef.current && pageNumber===pageRef.current) {
-          setDetailsById(prev => ({...prev,[id]:updated!}));
-          setExpandedId(id);
-        }
       }
       setSubmittingIds(prev => omitKey(prev,id));
     }
@@ -863,26 +1757,22 @@ export const AdminPage: React.FC = () => {
     void loadOverviewSummary();
 
     try {
-      const targetFilter =
-        res.version_id !== null && !isVisibleInFilter(statusFilterRef.current, VersionStatus.DRAFT)
-          ? "pending_review"
-          : statusFilterRef.current;
+      const targetFilter: QueueFilter =
+        res.version_id !== null
+          ? isVisibleInFilter(statusFilterRef.current, VersionStatus.DRAFT)
+            ? statusFilterRef.current
+            : "draft"
+          : isVisibleInFilter(statusFilterRef.current, "needs_clarification")
+            ? statusFilterRef.current
+            : "needs_clarification";
       const filterChanged = targetFilter !== statusFilterRef.current || pageRef.current !== 0;
       if (filterChanged) {
         pendingExpandIdRef.current = res.version_id;
         setStatusFilter(targetFilter);
         setPage(0);
       } else {
-        await loadQueue(
-          targetFilter,
-          0,
-          providerFilterRef.current,
-          searchQueryRef.current,
-          sourceFilterIdRef.current
-        );
-        if (res.version_id) {
-          await openReviewDetail(res.version_id);
-        }
+        pendingExpandIdRef.current = res.version_id;
+        await reloadCurrentQueue({ filter: targetFilter, targetPage: 0 });
       }
     } catch (refreshErr) {
       const warnMsg =
@@ -923,7 +1813,8 @@ export const AdminPage: React.FC = () => {
         draftPending += 1;
       }
     }
-    const actionable = draftPending + clarification + deferred;
+    const pendingReview = draftPending + clarification;
+    const actionable = pendingReview + deferred;
     const openReports = adminReports.filter(
       (r) => r.status === "open" || r.status === "in_review"
     ).length;
@@ -953,12 +1844,14 @@ export const AdminPage: React.FC = () => {
       deferred,
       rejected,
       actionable,
+      pendingReview,
       openReports,
       maxSourceCount,
       donutSegments,
       totalVersions,
       recentActionable: sourceList
-        .filter((item) => isVisibleInFilter("reviewable", item.review_status))
+        .filter((item) => isVisibleInFilter("pending_review", item.review_status) ||
+          item.review_status === VersionStatus.DEFERRED)
         .slice(0, 5),
     };
   }, [retrievalSources, overviewReviews, reviews, adminReports]);
@@ -975,15 +1868,20 @@ export const AdminPage: React.FC = () => {
   }, [retrievals, retrievalSearch]);
 
   const jumpToReviewItem = (item: AdminReviewQueueItemDto) => {
+    const targetFilter: QueueFilter = item.review_status === VersionStatus.DEFERRED
+      ? "deferred"
+      : item.review_status === "needs_clarification" ? "needs_clarification" : "draft";
     const needsReload =
-      statusFilterRef.current !== "reviewable" ||
+      statusFilterRef.current !== targetFilter ||
       pageRef.current !== 0 ||
-      providerFilterRef.current.trim() !== "";
+      searchQueryRef.current.trim() !== "" ||
+      sourceFilterIdRef.current.trim() !== "";
     setActiveTab("reviews");
     if (needsReload) {
       pendingExpandIdRef.current = item.id;
-      setProviderFilter("");
-      handleFilterChange("reviewable");
+      setSearchQuery("");
+      setSourceFilterId("");
+      handleFilterChange(targetFilter);
     } else {
       void openReviewDetail(item.id);
     }
@@ -1029,8 +1927,8 @@ export const AdminPage: React.FC = () => {
             >
               <ClipboardList size={14} aria-hidden="true" />
               <span>Review Queue</span>
-              {dashboardStats.actionable > 0 && (
-                <span className="sp-admin-tab-pill">{dashboardStats.actionable}</span>
+              {dashboardStats.pendingReview > 0 && (
+                <span className="sp-admin-tab-pill">{dashboardStats.pendingReview}</span>
               )}
             </button>
             <button
@@ -1111,7 +2009,11 @@ export const AdminPage: React.FC = () => {
               type="button"
               className="sp-admin-kpi-tile is-gold"
               onClick={() => {
-                handleFilterChange("reviewable");
+                const nextFilter: QueueFilter =
+                  dashboardStats.draftPending === 0 && dashboardStats.clarification > 0
+                    ? "needs_clarification"
+                    : "draft";
+                handleFilterChange(nextFilter);
                 setActiveTab("reviews");
               }}
             >
@@ -1121,7 +2023,7 @@ export const AdminPage: React.FC = () => {
               <strong className="sp-admin-kpi-num">{dashboardStats.actionable}</strong>
               <span className="sp-admin-kpi-label">Actionable Queue</span>
               <span className="sp-admin-kpi-sub">
-                {dashboardStats.clarification} clarifications
+                {dashboardStats.pendingReview} pending ({dashboardStats.clarification} clarifications) · {dashboardStats.deferred} deferred
               </span>
             </button>
 
@@ -1129,7 +2031,7 @@ export const AdminPage: React.FC = () => {
               type="button"
               className="sp-admin-kpi-tile is-green"
               onClick={() => {
-                handleFilterChange(VersionStatus.APPROVED);
+                handleFilterChange("published");
                 setActiveTab("reviews");
               }}
             >
@@ -1180,7 +2082,7 @@ export const AdminPage: React.FC = () => {
                 type="button"
                 className="sp-admin-cta-btn"
                 onClick={() => {
-                  handleFilterChange("reviewable");
+                  handleFilterChange("draft");
                   setActiveTab("reviews");
                 }}
               >
@@ -1334,10 +2236,7 @@ export const AdminPage: React.FC = () => {
                 </ul>
               </div>
 
-              <div className="sp-admin-panel-foot">
-                <span className="text-sm text-muted">
-                  Rule 3: All versions require human sign-off
-                </span>
+              <div className="sp-admin-panel-foot" style={{ justifyContent: "flex-end" }}>
                 <button
                   type="button"
                   className="sp-admin-cta-btn is-sm"
@@ -1359,7 +2258,7 @@ export const AdminPage: React.FC = () => {
                   type="button"
                   className="sp-admin-link-btn"
                   onClick={() => {
-                    handleFilterChange("reviewable");
+                    handleFilterChange("draft");
                     setActiveTab("reviews");
                   }}
                 >
@@ -1510,11 +2409,8 @@ export const AdminPage: React.FC = () => {
               }
             }}
             onRefreshReviews={async () => {
-              await loadQueue(
-                statusFilterRef.current,
-                pageRef.current,
-                providerFilterRef.current
-              );
+              await reloadCurrentQueue();
+              void loadOverviewSummary();
             }}
           />
           {(retrievalPage > 0 ||
@@ -1582,7 +2478,8 @@ export const AdminPage: React.FC = () => {
               const isTerminal =
                 rev.review_status === VersionStatus.APPROVED ||
                 rev.review_status === VersionStatus.REJECTED ||
-                rev.review_status === VersionStatus.ARCHIVED;
+                rev.review_status === VersionStatus.ARCHIVED ||
+                rev.review_status === "resolved";
               const isSubmitting = Boolean(submittingIds[rev.version_id ?? itemId]);
               const isReextracting = Boolean(reextractingIds[itemId]);
               const versionKey = rev.version_id ?? itemId;
@@ -1612,6 +2509,7 @@ export const AdminPage: React.FC = () => {
                             : "Cycle: Unspecified (Clarification)"}
                         </span>
                         <VersionStatusBadge status={rev.review_status} />
+                        {isClarificationOnly && <code className="text-sm text-muted">ID: {itemId}</code>}
                         {rev.ai_verification_status === "ai_pending" && (
                           <Badge variant="warning">AI Unavailable / Manual Review</Badge>
                         )}
@@ -1634,6 +2532,9 @@ export const AdminPage: React.FC = () => {
                         )}
                       </div>
                       <h3 className="review-title">{rev.title}</h3>
+                      {isClarificationOnly && (rev.admin_notes || rev.clarification_reason) && (
+                        <p className="text-sm text-muted">{rev.admin_notes || rev.clarification_reason}</p>
+                      )}
                       <div className="review-submeta">
                         {(() => {
                           const safePortalUrl = sanitizeExternalPortalUrl(rev.official_portal_url);
@@ -1811,79 +2712,125 @@ export const AdminPage: React.FC = () => {
                             </div>
                           )}
 
-                          {(detail.field_restrictions ||
-                            (detail.study_destinations && detail.study_destinations.length > 0) ||
-                            Boolean(detail.coverage_details?.bond_summary)) && (
-                            <div className="sp-field-restrictions-box">
-                              {detail.field_restrictions?.excluded_fields &&
-                                detail.field_restrictions.excluded_fields.length > 0 && (
-                                  <div className="sp-fr-row">
-                                    <span className="sp-fr-label">
-                                      Excluded Fields
-                                      {detail.field_restrictions.excluded_applies_to_levels &&
-                                      detail.field_restrictions.excluded_applies_to_levels.length > 0
-                                        ? ` (${detail.field_restrictions.excluded_applies_to_levels.join(", ")})`
-                                        : ""}
-                                      :
-                                    </span>
-                                    <div className="sp-fr-chips">
-                                      {detail.field_restrictions.excluded_fields.map((field) => (
-                                        <span key={field} className="sp-excl-chip">
-                                          {field}
-                                        </span>
-                                      ))}
+                          {(() => {
+                            const parsedCov = parseScholarshipCoverage(detail.coverage_details);
+                            const hasFinancialInfo = Boolean(
+                              parsedCov.coverageTier ||
+                                parsedCov.tuitionLabel ||
+                                parsedCov.monthlyAllowanceLabel ||
+                                parsedCov.otherBenefits.length > 0 ||
+                                parsedCov.bondRequired !== null ||
+                                parsedCov.bondYears !== null ||
+                                parsedCov.bondSummary ||
+                                parsedCov.coverageSummary ||
+                                parsedCov.notes
+                            );
+                            if (
+                              !detail.field_restrictions &&
+                              !(detail.study_destinations && detail.study_destinations.length > 0) &&
+                              !hasFinancialInfo
+                            ) {
+                              return null;
+                            }
+                            return (
+                              <div className="sp-field-restrictions-box">
+                                {hasFinancialInfo && (
+                                  <div className="sp-fr-row" style={{ flexDirection: "column", alignItems: "flex-start", gap: "0.35rem" }}>
+                                    <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
+                                      <span className="sp-fr-label">Financial Value &amp; Service Bond:</span>
+                                      <CoverageTierBadge tier={parsedCov.coverageTier} />
                                     </div>
-                                    {detail.field_restrictions.exception_note && (
-                                      <span className="sp-fr-note">
-                                        {detail.field_restrictions.exception_note}
+                                    <div style={{ display: "flex", gap: "1rem", flexWrap: "wrap" }} className="text-sm">
+                                      <span>
+                                        <strong>Tuition:</strong> {parsedCov.tuitionLabel ?? "Not specified"}
                                       </span>
+                                      <span>
+                                        <strong>Allowance:</strong>{" "}
+                                        {parsedCov.monthlyAllowanceLabel ?? "Not specified"}
+                                      </span>
+                                      <span>
+                                        <strong>Service Bond:</strong>{" "}
+                                        {parsedCov.bondLabel}
+                                        {parsedCov.bondSummary ? ` (${parsedCov.bondSummary})` : ""}
+                                      </span>
+                                    </div>
+                                    {parsedCov.otherBenefits.length > 0 && (
+                                      <span className="sp-fr-text text-sm">
+                                        <strong>Other Benefits:</strong>{" "}
+                                        {parsedCov.otherBenefits.join(", ")}
+                                      </span>
+                                    )}
+                                    {parsedCov.coverageSummary && (
+                                      <span className="sp-fr-text text-sm">
+                                        <strong>Summary:</strong> {parsedCov.coverageSummary}
+                                      </span>
+                                    )}
+                                    {parsedCov.notes && (
+                                      <span className="sp-fr-note text-sm">{parsedCov.notes}</span>
                                     )}
                                   </div>
                                 )}
 
-                              {detail.field_restrictions?.eligible_fields &&
-                                detail.field_restrictions.eligible_fields.length > 0 && (
-                                  <div className="sp-fr-row">
-                                    <span className="sp-fr-label">
-                                      Eligible Fields ({detail.field_restrictions.eligible_fields.length}):
-                                    </span>
-                                    <div className="sp-fr-chips">
-                                      {detail.field_restrictions.eligible_fields
-                                        .slice(0, 12)
-                                        .map((field) => (
-                                          <span key={field} className="sp-elig-chip">
+                                {detail.field_restrictions?.excluded_fields &&
+                                  detail.field_restrictions.excluded_fields.length > 0 && (
+                                    <div className="sp-fr-row">
+                                      <span className="sp-fr-label">
+                                        Excluded Fields
+                                        {detail.field_restrictions.excluded_applies_to_levels &&
+                                        detail.field_restrictions.excluded_applies_to_levels.length > 0
+                                          ? ` (${detail.field_restrictions.excluded_applies_to_levels.join(", ")})`
+                                          : ""}
+                                        :
+                                      </span>
+                                      <div className="sp-fr-chips">
+                                        {detail.field_restrictions.excluded_fields.map((field) => (
+                                          <span key={field} className="sp-excl-chip">
                                             {field}
                                           </span>
                                         ))}
-                                      {detail.field_restrictions.eligible_fields.length > 12 && (
+                                      </div>
+                                      {detail.field_restrictions.exception_note && (
                                         <span className="sp-fr-note">
-                                          +{detail.field_restrictions.eligible_fields.length - 12} more
+                                          {detail.field_restrictions.exception_note}
                                         </span>
                                       )}
                                     </div>
-                                  </div>
-                                )}
+                                  )}
 
-                              {detail.study_destinations && detail.study_destinations.length > 0 && (
-                                <div className="sp-fr-row">
-                                  <span className="sp-fr-label">Study Destinations:</span>
-                                  <span className="sp-fr-text">
-                                    {detail.study_destinations.join(", ")}
-                                  </span>
-                                </div>
-                              )}
+                                {detail.field_restrictions?.eligible_fields &&
+                                  detail.field_restrictions.eligible_fields.length > 0 && (
+                                    <div className="sp-fr-row">
+                                      <span className="sp-fr-label">
+                                        Eligible Fields ({detail.field_restrictions.eligible_fields.length}):
+                                      </span>
+                                      <div className="sp-fr-chips">
+                                        {detail.field_restrictions.eligible_fields
+                                          .slice(0, 12)
+                                          .map((field) => (
+                                            <span key={field} className="sp-elig-chip">
+                                              {field}
+                                            </span>
+                                          ))}
+                                        {detail.field_restrictions.eligible_fields.length > 12 && (
+                                          <span className="sp-fr-note">
+                                            +{detail.field_restrictions.eligible_fields.length - 12} more
+                                          </span>
+                                        )}
+                                      </div>
+                                    </div>
+                                  )}
 
-                              {typeof detail.coverage_details?.bond_summary === "string" &&
-                                detail.coverage_details.bond_summary.trim() !== "" && (
+                                {detail.study_destinations && detail.study_destinations.length > 0 && (
                                   <div className="sp-fr-row">
-                                    <span className="sp-fr-label">Service Bond:</span>
+                                    <span className="sp-fr-label">Study Destinations:</span>
                                     <span className="sp-fr-text">
-                                      {detail.coverage_details.bond_summary}
+                                      {detail.study_destinations.join(", ")}
                                     </span>
                                   </div>
                                 )}
-                            </div>
-                          )}
+                              </div>
+                            );
+                          })()}
 
                           {detail.version_id && (
                             <>
@@ -1897,13 +2844,7 @@ export const AdminPage: React.FC = () => {
                                     ...prev,
                                     [updatedDetail.id]: updatedDetail,
                                   }));
-                                  void loadQueue(
-                                    statusFilterRef.current,
-                                    pageRef.current,
-                                    providerFilterRef.current,
-                                    searchQueryRef.current,
-                                    sourceFilterIdRef.current
-                                  );
+                                  void reloadCurrentQueue().catch(() => undefined);
                                   void loadOverviewSummary();
                                 }}
                               />
@@ -1913,7 +2854,7 @@ export const AdminPage: React.FC = () => {
                           {detail.version_id && !isTerminal && (editingId===itemId
                             ? <DraftEditor key={itemId} detail={detail} busy={isSubmitting}
                                 cancel={()=>setEditingId(null)}
-                                save={(payload,verify)=>void changeDraft(itemId,verify,payload)}/>
+                                save={(payload,verify)=>changeDraft(itemId,verify,payload)}/>
                             : <div className="review-edit-actions">
                                 <Button size="sm" disabled={isSubmitting || isReextracting} onClick={()=>setEditingId(itemId)}>Edit Draft</Button>
                                 <Button size="sm" disabled={isSubmitting || isReextracting} onClick={()=>void changeDraft(itemId,true)}>Re-verify Evidence</Button>
@@ -1928,6 +2869,28 @@ export const AdminPage: React.FC = () => {
                                 )}
                               </div>)}
 
+                          {isClarificationOnly && !isTerminal && promotingId === itemId && (
+                            <DraftEditor
+                              key={itemId}
+                              detail={detail}
+                              busy={isSubmitting}
+                              promotion
+                              cancel={() => setPromotingId(null)}
+                              save={(payload) => handlePromoteClarification(itemId, {
+                                application_cycle: payload.application_cycle ?? "",
+                                title: payload.title,
+                                description: payload.description,
+                                deadline: payload.deadline,
+                                clear_deadline: payload.clear_deadline,
+                                coverage_details: payload.coverage_details,
+                                study_destinations: payload.study_destinations,
+                                requirements: payload.requirements,
+                                required_documents: payload.required_documents,
+                                attached_document: payload.attached_document,
+                                notes: payload.notes,
+                              })}
+                            />
+                          )}
                           <div className="review-detail-grid">
                             <div className="extracted-criteria-box">
                               <span className="box-title">
@@ -2127,7 +3090,7 @@ export const AdminPage: React.FC = () => {
                               {detail.evidence_checks.length > 0 && (
                                 <>
                                   <span className="box-title" style={{ marginTop: "1rem" }}>
-                                    Jev Evidence Checks ({detail.evidence_checks.length})
+                                    Evidence Checks ({detail.evidence_checks.length})
                                   </span>
                                   <div className="extracted-criteria-list">
                                     {detail.evidence_checks.map((ev) => (
@@ -2188,11 +3151,25 @@ export const AdminPage: React.FC = () => {
                   {/* Administrator Sign-off Actions */}
                   {isClarificationOnly ? (
                     <div className="review-actions-bar" style={{ justifyContent: "space-between", gap: "0.75rem" }}>
-                      <span className="text-sm text-muted">
-                        Missing application cycle: re-extract with an open cycle before publishing,
-                        or dismiss this clarification if no longer active.
-                      </span>
-                      <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>
+                      {isTerminal ? (
+                        <span className="text-sm text-muted">
+                          Clarification finalized ({rev.review_status}).
+                          {rev.admin_notes && ` ${rev.admin_notes}`}
+                        </span>
+                      ) : (
+                        <>
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          disabled={isSubmitting || isReextracting}
+                          onClick={() => {
+                            setPromotingId(itemId);
+                            void openReviewDetail(itemId);
+                          }}
+                        >
+                          Enter Missing Info &amp; Create Draft
+                        </Button>
+                        <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>
                         <input
                           type="text"
                           className="review-notes-input"
@@ -2202,17 +3179,19 @@ export const AdminPage: React.FC = () => {
                           onChange={(e) =>
                             setNotesById((prev) => ({ ...prev, [itemId]: e.target.value }))
                           }
-                          disabled={isSubmitting}
+                          disabled={isSubmitting || isReextracting}
                         />
                         <Button
                           variant="danger"
                           size="sm"
-                          disabled={isSubmitting}
+                          disabled={isSubmitting || isReextracting}
                           onClick={() => void handleDismissClarification(itemId)}
                         >
                           <XCircle size={14} style={{ marginRight: 4 }} /> Dismiss Clarification
                         </Button>
-                      </div>
+                        </div>
+                        </>
+                      )}
                     </div>
                   ) : (
                     <>

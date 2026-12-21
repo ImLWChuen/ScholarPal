@@ -19,6 +19,7 @@ from pypdf import PdfReader
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.url_safety import UnsafeURLError, canonicalize_url, validate_public_http_url
+from app.domain.extraction_review.schemas import MAX_EXTRACTED_TEXT_CHARS
 from app.domain.scholarship_discovery.schemas import (
     ManualImportResponse,
     RetrievalIngestRequest,
@@ -118,6 +119,48 @@ def extract_pdf_snapshot(raw_bytes: bytes, *, max_bytes: int = MAX_PDF_UPLOAD_BY
             status_code=422,
         )
     return combined
+
+
+def extract_uploaded_file_snapshot(
+    raw_bytes: bytes,
+    *,
+    filename: str,
+) -> tuple[str, str, str]:
+    """
+    Validate and extract cleaned text from an admin-uploaded file (.pdf, .html/.htm, .txt/.md).
+    Returns `(cleaned_text, source_type, content_hash)`.
+    """
+    lowered = (filename or "").strip().lower()
+    if lowered.endswith(".pdf"):
+        cleaned = extract_pdf_snapshot(raw_bytes, max_bytes=MAX_PDF_UPLOAD_BYTES)
+        source_type = "pdf_attachment"
+    elif lowered.endswith((".html", ".htm", ".txt", ".md")):
+        is_html = lowered.endswith((".html", ".htm"))
+        kind_label = "HTML" if is_html else "text"
+        if not raw_bytes:
+            raise ManualImportError(f"Uploaded {kind_label} file is empty.", status_code=422)
+        if len(raw_bytes) > MAX_URL_FETCH_BYTES:
+            limit_mb = MAX_URL_FETCH_BYTES // (1024 * 1024)
+            raise ManualImportError(
+                f"{kind_label.capitalize()} file exceeds maximum allowed size ({limit_mb} MB).",
+                status_code=413,
+            )
+        decoded = raw_bytes.decode("utf-8", errors="replace")
+        cleaned = clean_html_snapshot(decoded) if is_html else _normalize_text(decoded)
+        source_type = "guideline_html"
+    else:
+        raise ManualImportError(
+            "Unsupported file type. Upload a .pdf, .txt, .md, or .html file.",
+            status_code=422,
+        )
+
+    normalized = _normalize_text(cleaned)[:MAX_EXTRACTED_TEXT_CHARS]
+    if len(normalized) < 25:
+        raise ManualImportError(
+            "Extracted content is too short (< 25 characters) to extract scholarship details.",
+            status_code=422,
+        )
+    return normalized, source_type, compute_content_hash(normalized)
 
 
 async def fetch_public_url_safely(

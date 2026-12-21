@@ -145,6 +145,7 @@ class SimulationOverrides(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     cgpa: float | None = None
+    spm_a_count: int | None = None
     household_income: float | None = None
     intended_field: str | None = Field(default=None, min_length=1, max_length=200)
     field_of_study: str | None = Field(default=None, min_length=1, max_length=200)
@@ -159,6 +160,18 @@ class SimulationOverrides(BaseModel):
     @classmethod
     def validate_cgpa(cls, value: Any) -> float | None:
         return _validate_decimal(value, minimum=Decimal("0"), maximum=Decimal("4"))
+
+    @field_validator("spm_a_count", mode="before")
+    @classmethod
+    def validate_spm_a_count(cls, value: Any) -> int | None:
+        if value is None:
+            return None
+        parsed = _validate_decimal(value, minimum=Decimal("0"), maximum=Decimal("20"))
+        if parsed is None:
+            return None
+        if not float(parsed).is_integer():
+            raise ValueError("SPM A's count must be a whole number between 0 and 20")
+        return int(parsed)
 
     @field_validator("household_income", mode="before")
     @classmethod

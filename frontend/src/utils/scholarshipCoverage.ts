@@ -71,7 +71,9 @@ export interface ParsedScholarshipCoverage {
   currency: string;
   coverageSummary: string | null;
   otherBenefits: string[];
+  bondRequired: boolean | null;
   bondYears: number | null;
+  bondSummary: string | null;
   bondLabel: string;
   notes: string | null;
 }
@@ -234,15 +236,22 @@ export function parseScholarshipCoverage(
     }
   }
 
-  // Service bond duration (Rule 5: null = Not specified, 0 = Bond-Free, >0 = N years)
+  // Service bond duration & requirement status (Rule 5: unknown stays null, never coerced to 0)
   const bondYears = toFiniteNonNegativeNumber(raw.bond_years);
+  const bondSummary = cleanText(raw.bond_summary);
+  const bondRequired =
+    typeof raw.bond_required === "boolean"
+      ? raw.bond_required
+      : bondYears !== null
+        ? bondYears > 0
+        : null;
   let bondLabel = "Not specified";
-  if (bondYears !== null) {
-    if (bondYears === 0) {
-      bondLabel = "Bond-Free";
-    } else {
-      bondLabel = `${bondYears} ${bondYears === 1 ? "year" : "years"} obligation`;
-    }
+  if (bondYears !== null && bondYears > 0) {
+    bondLabel = `${bondYears} ${bondYears === 1 ? "year" : "years"} obligation`;
+  } else if (bondYears === 0 || bondRequired === false) {
+    bondLabel = "Bond-Free";
+  } else if (bondRequired === true || bondSummary !== null) {
+    bondLabel = "Bond Required";
   }
 
   const sourceExcerpt = cleanText(raw.source_excerpt);
@@ -281,7 +290,9 @@ export function parseScholarshipCoverage(
     currency,
     coverageSummary,
     otherBenefits,
+    bondRequired,
     bondYears,
+    bondSummary,
     bondLabel,
     notes,
   };
@@ -352,9 +363,102 @@ export function formatStudyLevels(scholarship: ScholarshipRead): string {
   return rawLevels.length > 0 ? rawLevels.join(", ") : "Not specified";
 }
 
+export function extractSpmACountFromAcademicResults(
+  academicResults: Record<string, unknown> | null | undefined
+): number | null {
+  if (!academicResults || typeof academicResults !== "object") return null;
+  const raw = academicResults.spm_a_count;
+  if (typeof raw === "number" && Number.isInteger(raw) && raw >= 0 && raw <= 20) {
+    return raw;
+  }
+  if (typeof raw === "string" && /^\d{1,2}$/.test(raw.trim())) {
+    const n = Number(raw.trim());
+    if (n >= 0 && n <= 20) return n;
+  }
+  const exam = typeof academicResults.exam === "string" ? academicResults.exam.toLowerCase() : "";
+  const subjects = academicResults.subjects;
+  if (exam.includes("spm") && Array.isArray(subjects) && subjects.length > 0) {
+    const grades = subjects
+      .map((s) => (s && typeof s === "object" ? String((s as Record<string, unknown>).grade ?? "").trim() : ""))
+      .filter(Boolean);
+    if (grades.length > 0) {
+      return grades.filter((g) => /^a[+-]?$/i.test(g)).length;
+    }
+  }
+  return null;
+}
+
+export function parseSpmACountInput(raw: string): { value: number | null; error?: string } {
+  if (raw.trim() === "") return { value: null };
+  const num = Number(raw);
+  if (!Number.isInteger(num) || num < 0 || num > 20) {
+    return {
+      value: null,
+      error: "SPM A's count must be a whole number between 0 and 20.",
+    };
+  }
+  return { value: num };
+}
+
 export function formatFieldsOfStudy(scholarship: ScholarshipRead): string {
   const fields = scholarship.fields_of_study ?? [];
   return fields.length > 0 ? fields.join(", ") : "All / Not specified";
+}
+
+export const CANONICAL_DESTINATIONS: readonly string[] = [
+  "Malaysia",
+  "United Kingdom",
+  "United States",
+  "Australia",
+  "Singapore",
+  "Japan",
+  "South Korea",
+  "Germany",
+  "France",
+  "New Zealand",
+  "Overseas",
+];
+
+const DESTINATION_ALIAS_MAP: Record<string, string> = {
+  malaysia: "Malaysia",
+  local: "Malaysia",
+  uk: "United Kingdom",
+  "united kingdom": "United Kingdom",
+  us: "United States",
+  usa: "United States",
+  "united states": "United States",
+  australia: "Australia",
+  singapore: "Singapore",
+  japan: "Japan",
+  "south korea": "South Korea",
+  korea: "South Korea",
+  germany: "Germany",
+  france: "France",
+  "new zealand": "New Zealand",
+  overseas: "Overseas",
+  global: "Overseas",
+};
+
+export function normalizeDestinationLabel(raw: string | null | undefined): string {
+  if (!raw) return "";
+  const cleaned = raw.trim();
+  if (!cleaned) return "";
+  return DESTINATION_ALIAS_MAP[cleaned.toLowerCase()] ?? cleaned;
+}
+
+export function matchesStudyDestination(
+  destinations: string[] | null | undefined,
+  requested: string
+): boolean {
+  const needle = normalizeDestinationLabel(requested).toLowerCase();
+  if (!needle || needle === "all") return true;
+  const normalizedList = (destinations ?? [])
+    .map((d) => normalizeDestinationLabel(d).toLowerCase())
+    .filter(Boolean);
+  if (needle === "overseas") {
+    return normalizedList.some((d) => d !== "malaysia");
+  }
+  return normalizedList.some((d) => d === needle || d.includes(needle));
 }
 
 /**

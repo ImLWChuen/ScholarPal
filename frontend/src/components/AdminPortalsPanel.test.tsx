@@ -1,5 +1,5 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AdminPortalsPanel } from "./AdminPortalsPanel";
 import * as adminReviewsApi from "../api/adminReviews";
 import { RetrievalStatus } from "../types";
@@ -83,6 +83,10 @@ const SAMPLE_RETRIEVALS: adminReviewsApi.RetrievalHistoryItemDto[] = [
 describe("AdminPortalsPanel (Phase 4)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    cleanup();
   });
 
   it("renders source health badges, pause/resume toggle, and triggers async crawl", async () => {
@@ -169,7 +173,9 @@ describe("AdminPortalsPanel (Phase 4)", () => {
     const importBtns = screen.getAllByRole("button", { name: /Manual Import/i });
     fireEvent.click(importBtns[1]); // BNM
 
-    expect(screen.getByRole("dialog", { name: "Manual Snapshot Import" })).toBeTruthy();
+    const importDialog = screen.getByRole("dialog", { name: "Manual Snapshot Import" });
+    expect(importDialog.className).toContain("lg-modal-card");
+    expect(importDialog.parentElement?.className).toContain("lg-modal-backdrop");
     fireEvent.click(screen.getByRole("button", { name: "Import to Review Queue" }));
 
     await waitFor(() => {
@@ -180,5 +186,50 @@ describe("AdminPortalsPanel (Phase 4)", () => {
       });
     });
     expect(screen.getByText(/Manual import queued for review/i)).toBeTruthy();
+  });
+
+  it("opens Edit Portal modal with liquid-glass overlay, shows inline errors, and saves updates", async () => {
+    vi.mocked(adminReviewsApi.updateAdminSource)
+      .mockRejectedValueOnce(new Error("Invalid cron expression"))
+      .mockResolvedValueOnce({ ...SAMPLE_SOURCES[0], schedule: "0 6 * * *" });
+
+    const onRefreshAll = vi.fn();
+    render(
+      <AdminPortalsPanel
+        sources={SAMPLE_SOURCES}
+        selectedSourceId="src-yayasan-khazanah"
+        retrievals={[]}
+        loadingSources={false}
+        loadingRetrievals={false}
+        sourcesError={null}
+        retrievalsError={null}
+        onSelectSource={vi.fn()}
+        onRefreshAll={onRefreshAll}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit settings for Yayasan Khazanah" }));
+    const dialog = screen.getByRole("dialog", { name: "Edit Portal Settings" });
+    expect(dialog.className).toContain("lg-modal-card");
+    expect(dialog.parentElement?.className).toContain("lg-modal-backdrop");
+
+    // Failed save surfaces inline error inside the open modal
+    fireEvent.click(screen.getByRole("button", { name: "Save Settings" }));
+    await screen.findByText(/Failed to save source settings/i);
+
+    // Updating schedule and saving closes modal and refreshes list
+    fireEvent.change(screen.getByLabelText("Cron Schedule (MYT, 5-field)"), {
+      target: { value: "0 6 * * *" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save Settings" }));
+    await waitFor(() => {
+      expect(adminReviewsApi.updateAdminSource).toHaveBeenLastCalledWith("src-yayasan-khazanah", {
+        schedule: "0 6 * * *",
+        crawl_mode: "automated",
+        admin_notes: null,
+        seed_urls: ["https://www.yayasankhazanah.com.my/scholarship-programmes"],
+      });
+    });
+    expect(onRefreshAll).toHaveBeenCalled();
   });
 });

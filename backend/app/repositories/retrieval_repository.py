@@ -716,7 +716,7 @@ class RetrievalRepository(BaseRepository[Retrieval]):
         db: AsyncSession,
         *,
         scholarship_id: str,
-        retrieval_id: str,
+        retrieval_id: str | None,
         application_cycle: str,
         title: str,
         description: str | None,
