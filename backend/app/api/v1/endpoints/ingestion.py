@@ -7,8 +7,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db, require_admin, require_ingestion_service
 from app.clients.evidence_verifier.factory import create_evidence_verifier
-from app.clients.llm.client import LLMClient
-from app.core.config import settings
 from app.core.rate_limiter import get_client_ip
 from app.domain.extraction_review.schemas import RetrievalReextractResponse
 from app.domain.profile_preparation.models import User
@@ -20,6 +18,7 @@ from app.domain.scholarship_discovery.schemas import (
 )
 from app.repositories.audit_repository import audit_log_repository
 from app.repositories.retrieval_repository import AmbiguousScholarshipMatchError
+from app.services.extraction_review import build_extraction_llm_client
 from app.services.ingestion import (
     RetrievalNotFoundError,
     SnapshotHashMismatchError,
@@ -109,21 +108,10 @@ async def reextract_retrieval_snapshot(
     snapshot without re-crawling (administrator only; always creates a draft version).
     Supports explicit provider selection: `auto`, `gemini`, `ollama`, or `offline`.
     """
-    selected_llm: LLMClient | None = None
-    selected_verifier = None
-    if provider == "offline":
-        selected_llm = LLMClient(api_key="", ollama_fallback_enabled=False)
-        selected_verifier = create_evidence_verifier("deterministic_only")
-    elif provider == "gemini":
-        selected_llm = LLMClient(
-            api_key=settings.resolved_gemini_api_key or "",
-            ollama_fallback_enabled=False,
-        )
-    elif provider == "ollama":
-        selected_llm = LLMClient(
-            api_key="",
-            ollama_fallback_enabled=True,
-        )
+    selected_llm = build_extraction_llm_client(provider)
+    selected_verifier = (
+        create_evidence_verifier("deterministic_only") if provider == "offline" else None
+    )
 
     try:
         result = await ingestion_service.reextract_retrieval(

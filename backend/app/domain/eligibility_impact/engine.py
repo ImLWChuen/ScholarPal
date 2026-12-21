@@ -80,6 +80,9 @@ def evaluate_requirement(
             UnresolvedReason.UNSUPPORTED_REQUIREMENT,
         )
 
+    if spec.value_kind == "compound:cgpa_or_spm":
+        return _evaluate_cgpa_or_spm(profile, requirement, common)
+
     shape_error = _validate_requirement_shape(
         spec.value_kind, requirement.operator, requirement.value
     )
@@ -298,6 +301,95 @@ def evaluate_requirements(
     else:
         overall = OverallEligibility.MEETS_REQUIREMENTS
     return overall, evaluations, None, None
+
+
+def _evaluate_cgpa_or_spm(
+    profile: ProfileView,
+    requirement: RequirementView,
+    common: dict[str, Any],
+) -> RequirementEvaluation:
+    """Evaluate compound OR academic rule: CGPA meets threshold OR SPM A's meets threshold."""
+    if requirement.operator not in _NUMERIC_OPERATORS:
+        return _unresolved(
+            common,
+            "The recorded requirement uses an unsupported comparison.",
+            UnresolvedReason.UNSUPPORTED_REQUIREMENT,
+        )
+    req_val = requirement.value
+    if not isinstance(req_val, dict):
+        return _unresolved(
+            common,
+            _reason_text(UnresolvedReason.MALFORMED_REQUIREMENT),
+            UnresolvedReason.MALFORMED_REQUIREMENT,
+        )
+
+    cgpa_req = req_val.get("cgpa")
+    spm_req = req_val.get("spm_a_count")
+    has_cgpa_branch = cgpa_req is not None
+    has_spm_branch = spm_req is not None
+    if not has_cgpa_branch and not has_spm_branch:
+        return _unresolved(
+            common,
+            _reason_text(UnresolvedReason.MALFORMED_REQUIREMENT),
+            UnresolvedReason.MALFORMED_REQUIREMENT,
+        )
+    if (has_cgpa_branch and as_decimal(cgpa_req) is None) or (
+        has_spm_branch and as_decimal(spm_req) is None
+    ):
+        return _unresolved(
+            common,
+            _reason_text(UnresolvedReason.MALFORMED_REQUIREMENT),
+            UnresolvedReason.MALFORMED_REQUIREMENT,
+        )
+
+    parts: list[str] = []
+    if profile.cgpa is not None:
+        parts.append(f"CGPA {profile.cgpa:.2f}")
+    if profile.spm_a_count is not None:
+        parts.append(f"SPM {profile.spm_a_count} As")
+    eval_common = {**common, "student_value": " / ".join(parts) if parts else None, "unit": None}
+
+    branch_outcomes: list[tuple[bool | None, UnresolvedReason | None]] = []
+    if has_cgpa_branch:
+        if profile.cgpa is None:
+            branch_outcomes.append((None, UnresolvedReason.MISSING_STUDENT_DATA))
+        else:
+            branch_outcomes.append(
+                _matches("academic_cgpa", "decimal", requirement.operator, profile.cgpa, cgpa_req)
+            )
+    if has_spm_branch:
+        if profile.spm_a_count is None:
+            branch_outcomes.append((None, UnresolvedReason.MISSING_STUDENT_DATA))
+        else:
+            branch_outcomes.append(
+                _matches(
+                    "academic_spm", "decimal", requirement.operator, profile.spm_a_count, spm_req
+                )
+            )
+
+    if any(matched is True for matched, _ in branch_outcomes):
+        return RequirementEvaluation(
+            **eval_common,
+            state=RequirementOutcome.SATISFIED,
+            reason="Your recorded academic result meets at least one qualifying pathway.",
+        )
+    if any(reason == UnresolvedReason.MISSING_STUDENT_DATA for _, reason in branch_outcomes):
+        return _unresolved(
+            eval_common,
+            "Record your CGPA or SPM A's in your profile to verify this condition.",
+            UnresolvedReason.MISSING_STUDENT_DATA,
+        )
+    if any(matched is None for matched, _ in branch_outcomes):
+        first_reason = next(
+            (r for m, r in branch_outcomes if m is None and r is not None),
+            UnresolvedReason.NOT_COMPARABLE,
+        )
+        return _unresolved(eval_common, _reason_text(first_reason), first_reason)
+    return RequirementEvaluation(
+        **eval_common,
+        state=RequirementOutcome.UNMET,
+        reason="Your recorded CGPA and SPM results do not meet this condition.",
+    )
 
 
 def _unresolved(

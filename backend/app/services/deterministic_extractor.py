@@ -744,6 +744,60 @@ def _extract_nationality(body: str) -> ExtractedRequirement | None:
     return None
 
 
+_SCOPED_SPM_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"(?:(?:Obtained\s+)?(?:a\s+)?minimum(?:\s+of)?|at\s+least|sekurang-kurangnya)\s+"
+        r"(?P<count>\d{1,2})\s*A[+\-s]*[^\n.;]{0,70}?\bSPM\b[^\n.;]{0,30}",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\bSPM\b[^\n.;]{0,50}?(?:minimum(?:\s+of)?|at\s+least|sekurang-kurangnya)\s+"
+        r"(?P<count>\d{1,2})\s*A[+\-s]*",
+        re.IGNORECASE,
+    ),
+)
+_SCOPED_CGPA_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"(?:obtained\s+a\s+)?minimum\s+\*{0,2}(?:CGPA|PNGK)\s+of\s+(?P<val>[0-4]\.\d{1,2})\*{0,2}"
+        r"(?:\s*(?:/|out\s+of)\s*4(?:\.0{1,2})?)?(?:\s+for\s+[^\n.;,0-9]{2,45})?",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:at\s+least|min(?:imum)?(?:\s+of)?|sekurang-kurangnya)\s+\*{0,2}(?:CGPA|PNGK)\*{0,2}"
+        r"\s*(?:of\s*)?\*{0,2}(?P<val>[0-4]\.\d{1,2})\*{0,2}"
+        r"(?:\s*(?:/|out\s+of)\s*4(?:\.0{1,2})?)?",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\*{0,2}(?:CGPA|PNGK)\*{0,2}\s+(?:minimum|min\.?|sekurang-kurangnya)\s+"
+        r"\*{0,2}(?P<val>[0-4]\.\d{1,2})\*{0,2}(?:\s*(?:/|out\s+of)\s*4(?:\.0{1,2})?)?",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:Obtained\s+a\s+minimum\s+of\s+)?(?P<val>[0-4]\.\d{1,2})\s*/\s*4\.00"
+        r"[^\n.;]{0,70}",
+        re.IGNORECASE,
+    ),
+)
+_SCOPED_AGE_RE = re.compile(
+    r"(?P<op>Not\s+exceeding|Not\s+more\s+than|At\s+most|Maximum(?:\s+age)?(?:\s+of)?|"
+    r"Below|Under|Younger\s+than)\s+(?P<age>\d{2})\s+years?\s+of\s+age"
+    r"(?:[^\n.;0-9]{0,75})?",
+    re.IGNORECASE,
+)
+_SCOPED_ZH_AGE_RE = re.compile(
+    r"(?:(?:年龄|年齡)\s*(?P<zh_op_pre>不超过|不超過|未满|未滿)\s*(?P<zh_age_pre>\d{2})\s*(?:岁|歲|周岁)|"
+    r"(?:年龄|年齡)?\s*(?P<zh_age_post>\d{2})\s*(?:岁|歲|周岁)\s*(?P<zh_op_post>或以下|以下))",
+)
+_SCOPED_WORK_WORD_ALT = "|".join(_NUMBER_WORDS.keys())
+_SCOPED_WORK_RE = re.compile(
+    rf"(?:at\s+least|minimum(?:\s+of)?)\s+(?P<yrs>\d+|{_SCOPED_WORK_WORD_ALT})\s+years?['’]?\s+"
+    r"(?:of\s+)?(?:relevant\s+)?(?:professional\s+|work(?:ing)?\s+)"
+    r"(?:or\s+equivalent\s+)?experience",
+    re.IGNORECASE,
+)
+
+
 def _extract_scoped_requirements(
     body: str,
     sections: list[tuple[list[str] | None, str, int]],
@@ -762,72 +816,39 @@ def _extract_scoped_requirements(
             seen_keys.add(key)
             reqs.append(req)
 
-    spm_re = re.compile(
-        r"(?:(?:Obtained\s+)?(?:a\s+)?minimum(?:\s+of)?|at\s+least)\s+(?P<count>\d{1,2})\s*A[+\-s]*"
-        r"[^\n.;]{0,70}?\bSPM\b[^\n.;]{0,30}",
-        re.IGNORECASE,
-    )
-    cgpa_patterns = (
-        re.compile(
-            r"(?:obtained\s+a\s+)?minimum\s+CGPA\s+of\s+(?P<val>[0-4]\.\d{1,2})"
-            r"(?:\s*(?:/|out\s+of)\s*4(?:\.0{1,2})?)?(?:\s+for\s+[^\n.;,0-9]{2,45})?",
-            re.IGNORECASE,
-        ),
-        re.compile(
-            r"(?:at\s+least|min(?:imum)?(?:\s+of)?)\s+CGPA\s*(?:of\s*)?(?P<val>[0-4]\.\d{1,2})"
-            r"(?:\s*(?:/|out\s+of)\s*4(?:\.0{1,2})?)?",
-            re.IGNORECASE,
-        ),
-        re.compile(
-            r"(?:Obtained\s+a\s+minimum\s+of\s+)?(?P<val>[0-4]\.\d{1,2})\s*/\s*4\.00"
-            r"[^\n.;]{0,70}",
-            re.IGNORECASE,
-        ),
-    )
-    age_re = re.compile(
-        r"(?P<op>Not\s+exceeding|Not\s+more\s+than|At\s+most|Maximum(?:\s+age)?(?:\s+of)?|"
-        r"Below|Under|Younger\s+than)\s+(?P<age>\d{2})\s+years?\s+of\s+age"
-        r"(?:[^\n.;0-9]{0,75})?",
-        re.IGNORECASE,
-    )
-    zh_age_re = re.compile(
-        r"(?:(?:年龄|年齡)\s*(?P<zh_op_pre>不超过|不超過|未满|未滿)\s*(?P<zh_age_pre>\d{2})\s*(?:岁|歲|周岁)|"
-        r"(?:年龄|年齡)?\s*(?P<zh_age_post>\d{2})\s*(?:岁|歲|周岁)\s*(?P<zh_op_post>或以下|以下))",
-    )
-    word_alt = "|".join(_NUMBER_WORDS.keys())
-    work_re = re.compile(
-        rf"(?:at\s+least|minimum(?:\s+of)?)\s+(?P<yrs>\d+|{word_alt})\s+years?['’]?\s+"
-        r"(?:of\s+)?(?:relevant\s+)?(?:professional\s+|work(?:ing)?\s+)"
-        r"(?:or\s+equivalent\s+)?experience",
-        re.IGNORECASE,
-    )
+    spm_patterns = _SCOPED_SPM_PATTERNS
+    cgpa_patterns = _SCOPED_CGPA_PATTERNS
+    age_re = _SCOPED_AGE_RE
+    zh_age_re = _SCOPED_ZH_AGE_RE
+    work_re = _SCOPED_WORK_RE
 
     for sec_scope, sec_text, sec_offset in sections:
         # 1. SPM thresholds (always Pre-University scoped if inside Pre-U or mentions SPM)
-        for match in spm_re.finditer(sec_text):
-            count = int(match.group("count"))
-            if not (1 <= count <= 20):
-                continue
-            raw_excerpt = match.group(0).strip()
-            abs_start, abs_end = sec_offset + match.start(), sec_offset + match.end()
-            excerpt = (
-                raw_excerpt
-                if body.count(raw_excerpt) == 1
-                else _expand_to_unique_sentence(body, abs_start, abs_end)
-            )
-            scope = sec_scope or ["Pre-University"]
-            add_req(
-                ExtractedRequirement(
-                    type=RequirementType.ACADEMIC_SPM,
-                    operator=RequirementOperator.GTE,
-                    value=count,
-                    is_mandatory=True,
-                    is_subjective=False,
-                    source_excerpt=excerpt,
-                    study_level_scope=scope,
-                    confidence=ConfidenceLevel.HIGH,
+        for spm_re in spm_patterns:
+            for match in spm_re.finditer(sec_text):
+                count = int(match.group("count"))
+                if not (1 <= count <= 20):
+                    continue
+                raw_excerpt = match.group(0).strip()
+                abs_start, abs_end = sec_offset + match.start(), sec_offset + match.end()
+                excerpt = (
+                    raw_excerpt
+                    if body.count(raw_excerpt) == 1
+                    else _expand_to_unique_sentence(body, abs_start, abs_end)
                 )
-            )
+                scope = sec_scope or ["Pre-University"]
+                add_req(
+                    ExtractedRequirement(
+                        type=RequirementType.ACADEMIC_SPM,
+                        operator=RequirementOperator.GTE,
+                        value=count,
+                        is_mandatory=True,
+                        is_subjective=False,
+                        source_excerpt=excerpt,
+                        study_level_scope=scope,
+                        confidence=ConfidenceLevel.HIGH,
+                    )
+                )
 
         # 2. CGPA thresholds
         for pattern in cgpa_patterns:

@@ -24,6 +24,8 @@ from app.domain.extraction_review.models import (
     RequiredDocument,
 )
 from app.domain.extraction_review.schemas import (
+    AdminAttachedSourceDocument,
+    AdminClarificationPromoteRequest,
     AdminReviewAuditEntry,
     AdminReviewDecision,
     AdminReviewDecisionResponse,
@@ -48,6 +50,7 @@ from app.domain.scholarship_discovery.models import (
 )
 from app.domain.shared_enums import (
     ApplicationStatus,
+    CrawlOutcome,
     EvidenceLabel,
     FreshnessStatus,
     RecordOrigin,
@@ -284,6 +287,8 @@ def _build_clarification_queue_item(
         id=rev.id,
         version_id=None,
         clarification_id=rev.id,
+        clarification_reason=data.get("clarification_reason"),
+        admin_notes=rev.admin_notes,
         scholarship_id=scholarship.id,
         source_id=scholarship.source_id,
         retrieval_id=data.get("retrieval_id"),
@@ -375,8 +380,18 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
             .join(Scholarship, ExtractionReview.scholarship_id == Scholarship.id)
             .order_by(Scholarship.created_at.desc(), ExtractionReview.id.desc())
         )
-        if status_filter == "needs_clarification" or not include_reviewed:
+        if status_filter == VersionStatus.REJECTED.value:
+            clar_stmt = clar_stmt.where(
+                ExtractionReview.review_status == VersionStatus.REJECTED.value
+            )
+        elif status_filter == "needs_clarification" or not include_reviewed:
             clar_stmt = clar_stmt.where(ExtractionReview.review_status == "needs_clarification")
+        else:
+            clar_stmt = clar_stmt.where(
+                ExtractionReview.review_status.in_(
+                    ("needs_clarification", VersionStatus.REJECTED.value)
+                )
+            )
         if provider_filter is not None:
             clar_stmt = clar_stmt.where(Scholarship.provider == provider_filter)
 
@@ -471,7 +486,11 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
                     fetch_window=fetch_window,
                 )
             )
-        if db_status_filter in (None, "needs_clarification") and status_norm not in {
+        if db_status_filter in (
+            None,
+            "needs_clarification",
+            VersionStatus.REJECTED.value,
+        ) and status_norm not in {
             "ai_pending",
             "conflicts",
             "archived",
@@ -481,7 +500,7 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
                     db,
                     status_filter=db_status_filter,
                     provider_filter=provider_filter,
-                    include_reviewed=effective_include_reviewed,
+                    include_reviewed=include_reviewed and status_norm is None,
                     fetch_window=fetch_window,
                 )
             )
@@ -551,6 +570,9 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
 
         raw_extracted = data.get("raw_extracted_data") or data
         extracted_dict = raw_extracted if isinstance(raw_extracted, dict) else {}
+        audit_rows = await audit_log_repository.list_entity_events(
+            db, entity_type="extraction_review", entity_id=clarification_id
+        )
         return AdminReviewDetail(
             **queue_item.model_dump(),
             description=extracted_dict.get("description"),
@@ -566,7 +588,7 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
             required_documents=[],
             evidence_checks=[],
             clarification_notes=[rev.admin_notes] if rev.admin_notes else [],
-            audit_history=[],
+            audit_history=[AdminReviewAuditEntry.model_validate(entry) for entry in audit_rows],
         )
 
     async def get_review_detail(
@@ -804,6 +826,85 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
         for row in existing.values():
             await db.delete(row)
 
+    async def _attach_uploaded_document_to_version(
+        self,
+        db: AsyncSession,
+        *,
+        scholarship: Scholarship | None,
+        version: ScholarshipVersion,
+        attached_document: AdminAttachedSourceDocument | None,
+    ) -> None:
+        """Create an immutable combined Retrieval linking an uploaded file for evidence checks."""
+        if attached_document is None or scholarship is None or not scholarship.source_id:
+            return
+        from app.services.ingestion import compute_content_hash, resolve_retrieval_source_documents
+
+        existing_ret = (
+            await retrieval_repository.get_by_id(db, version.retrieval_id)
+            if version.retrieval_id
+            else None
+        )
+        existing_docs = (
+            list(resolve_retrieval_source_documents(existing_ret))
+            if existing_ret is not None
+            else []
+        )
+        if any(doc.get("content_hash") == attached_document.content_hash for doc in existing_docs):
+            return
+
+        existing_text = (existing_ret.cleaned_snapshot or "").strip() if existing_ret else ""
+        if existing_text and not existing_docs:
+            existing_docs = [
+                {
+                    "doc_id": "doc_main",
+                    "source_type": "main_html",
+                    "url": existing_ret.url if existing_ret else scholarship.official_portal_url,
+                    "title": scholarship.title,
+                    "content_hash": existing_ret.content_hash if existing_ret else None,
+                    "char_start": 0,
+                    "char_end": len(existing_text),
+                    "warnings": [],
+                }
+            ]
+
+        uploaded_text = attached_document.cleaned_text.strip()
+        if existing_text:
+            separator = "\n\n---\n\n"
+            char_start = len(existing_text) + len(separator)
+            combined_text = f"{existing_text}{separator}{uploaded_text}"
+        else:
+            char_start = 0
+            combined_text = uploaded_text
+
+        new_doc_entry = {
+            "doc_id": f"doc_upload_{attached_document.content_hash[:8]}",
+            "source_type": attached_document.source_type,
+            "url": existing_ret.url if existing_ret else scholarship.official_portal_url,
+            "title": attached_document.filename,
+            "http_status": 200,
+            "content_hash": attached_document.content_hash,
+            "char_start": char_start,
+            "char_end": char_start + len(uploaded_text),
+            "warnings": [],
+        }
+        updated_docs = [*existing_docs, new_doc_entry]
+        new_ret = Retrieval(
+            id=f"ret_{uuid.uuid4().hex[:12]}",
+            source_id=scholarship.source_id,
+            url=existing_ret.url if existing_ret else scholarship.official_portal_url,
+            status=RetrievalStatus.SUCCESS.value,
+            outcome=CrawlOutcome.SUCCESS_WITH_ITEMS.value,
+            retrieval_origin="admin_file_upload",
+            http_status_code=200,
+            content_hash=compute_content_hash(combined_text),
+            cleaned_snapshot=combined_text,
+            source_documents=updated_docs,
+            retrieved_at=datetime.now(UTC),
+        )
+        db.add(new_ret)
+        await db.flush()
+        version.retrieval_id = new_ret.id
+
     async def update_draft(
         self,
         db: AsyncSession,
@@ -835,6 +936,7 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
                 exclude_none=True,
                 exclude={
                     "clear_deadline",
+                    "attached_document",
                     "notes",
                     "expected_status",
                     "expected_revision",
@@ -852,6 +954,14 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
             )
             for key, value in updates.items():
                 setattr(version, key, value)
+            if payload.attached_document is not None:
+                scholarship = await db.get(Scholarship, version.scholarship_id)
+                await self._attach_uploaded_document_to_version(
+                    db,
+                    scholarship=scholarship,
+                    version=version,
+                    attached_document=payload.attached_document,
+                )
             for model, items in (
                 (Requirement, payload.requirements),
                 (RequiredDocument, payload.required_documents),
@@ -1593,6 +1703,196 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
         except Exception:
             await db.rollback()
             raise
+
+    async def promote_clarification_to_draft(
+        self,
+        db: AsyncSession,
+        *,
+        clarification_id: str,
+        admin_id: str,
+        payload: AdminClarificationPromoteRequest,
+        ip_address: str | None = None,
+    ) -> AdminReviewDetail:
+        """Resolve a clarification atomically by creating an unpublished version."""
+        clarification = await db.get(ExtractionReview, clarification_id)
+        if clarification is None:
+            raise ReviewNotFoundError(f"Unknown clarification '{clarification_id}'.")
+        if clarification.review_status == "resolved" and (clarification.extracted_data or {}).get(
+            "promoted_version_id"
+        ):
+            raise StaleReviewDecisionError("Clarification has already been promoted.")
+        if not _is_versionless_clarification(clarification):
+            raise ReviewNotFoundError(f"Unknown versionless clarification '{clarification_id}'.")
+        if clarification.review_status != "needs_clarification":
+            raise StaleReviewDecisionError(
+                f"Clarification is already '{clarification.review_status}'."
+            )
+        scholarship = await db.get(Scholarship, clarification.scholarship_id)
+        if scholarship is None:
+            raise ReviewNotFoundError(f"Unknown scholarship '{clarification.scholarship_id}'.")
+
+        try:
+            claimed = await db.execute(
+                update(ExtractionReview)
+                .where(
+                    ExtractionReview.id == clarification_id,
+                    ExtractionReview.review_status == "needs_clarification",
+                )
+                .values(review_status="resolved")
+            )
+            if claimed.rowcount != 1:
+                raise StaleReviewDecisionError("Clarification was already resolved.")
+
+            data = dict(clarification.extracted_data or {})
+            raw = data.get("raw_extracted_data")
+            raw = raw if isinstance(raw, dict) else {}
+            retrieval_id = data.get("retrieval_id")
+            retrieval = (
+                await retrieval_repository.get_by_id(db, str(retrieval_id))
+                if retrieval_id
+                else None
+            )
+            if (
+                retrieval is not None
+                and scholarship.source_id is not None
+                and retrieval.source_id != scholarship.source_id
+            ):
+                retrieval = None
+            resolved_description = (
+                payload.description
+                if "description" in payload.model_fields_set
+                else raw.get("description")
+            )
+            resolved_deadline = (
+                None
+                if payload.clear_deadline
+                else (
+                    payload.deadline
+                    or _parse_optional_iso_dt(data.get("deadline"))
+                    or _parse_optional_iso_dt(raw.get("deadline"))
+                    or scholarship.deadline
+                )
+            )
+            fallback_raw_data = {k: v for k, v in data.items() if k != "cleaned_snapshot"}
+            version = await retrieval_repository.create_next_version(
+                db,
+                scholarship_id=scholarship.id,
+                retrieval_id=retrieval.id if retrieval else None,
+                application_cycle=payload.application_cycle,
+                cycle_status=(
+                    CycleStatus.CLOSED.value
+                    if raw.get("cycle_status") == CycleStatus.CLOSED.value
+                    else None
+                ),
+                title=payload.title or data.get("title") or scholarship.title,
+                description=resolved_description,
+                coverage_details=(
+                    payload.coverage_details.model_dump(mode="json", exclude_none=True)
+                    if payload.coverage_details is not None
+                    else raw.get("coverage")
+                    if isinstance(raw.get("coverage"), dict)
+                    else None
+                ),
+                field_restrictions=(
+                    payload.field_restrictions.model_dump(mode="json")
+                    if payload.field_restrictions is not None
+                    else raw.get("field_restrictions")
+                    if isinstance(raw.get("field_restrictions"), dict)
+                    else None
+                ),
+                study_destinations=(
+                    list(payload.study_destinations)
+                    if payload.study_destinations is not None
+                    else raw.get("study_destinations")
+                    if isinstance(raw.get("study_destinations"), list)
+                    else None
+                ),
+                extraction_warnings=(
+                    raw.get("extraction_warnings")
+                    if isinstance(raw.get("extraction_warnings"), list)
+                    else None
+                ),
+                deadline=resolved_deadline,
+                deadline_type=payload.deadline_type,
+                raw_extracted_data=raw or fallback_raw_data or None,
+            )
+            canonical_url = clarification.source_url or scholarship.official_portal_url
+            if canonical_url:
+                version.canonical_url = await retrieval_repository.resolve_unique_canonical_url(
+                    db,
+                    canonical_url=canonical_url,
+                    application_cycle=version.application_cycle,
+                    version_number=version.version_number,
+                    scholarship_id=scholarship.id,
+                    programme_key=scholarship.programme_key,
+                )
+            await self._sync_children(db, version.id, Requirement, payload.requirements)
+            await self._sync_children(db, version.id, RequiredDocument, payload.required_documents)
+            if payload.attached_document is not None:
+                await self._attach_uploaded_document_to_version(
+                    db,
+                    scholarship=scholarship,
+                    version=version,
+                    attached_document=payload.attached_document,
+                )
+            decided_at = datetime.now(UTC)
+            notes = payload.notes or f"Promoted to draft version {version.id}."
+            updated_extracted_data = {
+                **data,
+                "scholarship_version_id": version.id,
+                "promoted_version_id": version.id,
+                "promoted_application_cycle": payload.application_cycle,
+            }
+            await db.execute(
+                update(ExtractionReview)
+                .where(ExtractionReview.id == clarification_id)
+                .values(
+                    review_status="resolved",
+                    reviewed_by=admin_id,
+                    reviewed_at=decided_at,
+                    admin_notes=notes,
+                    extracted_data=updated_extracted_data,
+                )
+            )
+            await audit_log_repository.record_event(
+                db,
+                actor_id=admin_id,
+                entity_type="extraction_review",
+                entity_id=clarification_id,
+                action="admin_promote_clarification",
+                changes={
+                    "previous_status": "needs_clarification",
+                    "new_status": "resolved",
+                    "promoted_version_id": version.id,
+                    "application_cycle": payload.application_cycle,
+                    "notes": notes,
+                },
+                ip_address=ip_address,
+                timestamp=decided_at,
+                commit=False,
+            )
+            await audit_log_repository.record_event(
+                db,
+                actor_id=admin_id,
+                entity_type="scholarship_version",
+                entity_id=version.id,
+                action="clarification_promoted_to_draft",
+                changes={
+                    "source_clarification_id": clarification_id,
+                    "application_cycle": payload.application_cycle,
+                    "notes": notes,
+                },
+                ip_address=ip_address,
+                timestamp=decided_at,
+                commit=False,
+            )
+            version_id = version.id
+            await db.commit()
+            db.expire(clarification)
+        except Exception:
+            await db.rollback()
+            raise
+        return await self.get_review_detail(db, version_id)
 
     async def get_published_scholarship(
         self,

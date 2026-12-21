@@ -18,12 +18,14 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clients.evidence_verifier import EvidenceVerifier
-from app.clients.llm.client import LLMClient
+from app.clients.llm.client import LLMClient, LLMExtractionError
 from app.core.config import settings
 from app.core.url_safety import canonicalize_url
 from app.domain.eligibility_impact.models import Requirement
 from app.domain.extraction_review.models import EvidenceCheck, ExtractionReview, RequiredDocument
 from app.domain.extraction_review.schemas import (
+    MAX_EXTRACTED_TEXT_CHARS,
+    AdminFileExtractionPreviewResponse,
     CycleStatus,
     EvidenceVerificationHandoff,
     RequirementOperator,
@@ -94,6 +96,20 @@ def _derive_cycle_independent_title_key(title: str) -> str | None:
         return slug
     fallback = _NON_SLUG_RE.sub("-", title.lower()).strip("-")
     return fallback or None
+
+
+def build_extraction_llm_client(provider: str = "auto") -> LLMClient | None:
+    """Resolve an explicit extraction LLM client for `auto`, `gemini`, `ollama`, or `offline`."""
+    if provider == "offline":
+        return LLMClient(api_key="", ollama_fallback_enabled=False)
+    if provider == "gemini":
+        return LLMClient(
+            api_key=settings.resolved_gemini_api_key or "",
+            ollama_fallback_enabled=False,
+        )
+    if provider == "ollama":
+        return LLMClient(api_key="", ollama_fallback_enabled=True)
+    return None
 
 
 @dataclass
@@ -755,6 +771,95 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
                 await db.commit()
 
         return result
+
+    async def preview_extraction_from_text(
+        self,
+        cleaned_text: str,
+        *,
+        filename: str,
+        source_type: str,
+        content_hash: str,
+        provider: str = "auto",
+        default_provider: str | None = None,
+        llm_client: LLMClient | None = None,
+    ) -> AdminFileExtractionPreviewResponse:
+        """
+        Run structured extraction on an admin-uploaded file strictly as a non-persistent
+        form preview (Rule 3: writes nothing to the database and never auto-publishes).
+        """
+        selected_client = (
+            llm_client
+            if llm_client is not None
+            else (build_extraction_llm_client(provider) or self.llm_client)
+        )
+        warnings: list[str] = []
+        provider_used = "offline"
+        extracted: StructuredScholarshipExtraction | None = None
+
+        use_llm = provider != "offline" and (
+            bool(selected_client.is_configured)
+            if hasattr(selected_client, "is_configured")
+            else (llm_client is not None)
+        )
+        if use_llm:
+            try:
+                extracted = await selected_client.extract_structured(
+                    cleaned_text,
+                    StructuredScholarshipExtraction,
+                )
+                provider_used = provider if provider in {"gemini", "ollama"} else "llm"
+            except LLMExtractionError as exc:
+                if provider in {"gemini", "ollama"}:
+                    raise
+                warnings.append(
+                    f"AI extraction unavailable ({exc}); used offline deterministic extractor."
+                )
+
+        if extracted is None:
+            extracted = extract_structured_deterministically(
+                cleaned_text,
+                default_provider=default_provider,
+                source_documents=[
+                    {
+                        "doc_id": f"doc_upload_{content_hash[:8]}",
+                        "source_type": source_type,
+                        "url": filename,
+                        "title": filename,
+                        "content_hash": content_hash,
+                        "char_start": 0,
+                        "char_end": len(cleaned_text),
+                    }
+                ],
+            )
+            provider_used = "offline"
+
+        cycle_res = resolve_cycle_info(
+            cleaned_text,
+            model_cycle=extracted.application_cycle,
+            model_cycle_status=extracted.cycle_status,
+        )
+        resolved_cycle = cycle_res.application_cycle
+        for w in extracted.extraction_warnings:
+            if w.message and w.message not in warnings:
+                warnings.append(w.message)
+
+        return AdminFileExtractionPreviewResponse(
+            filename=filename,
+            source_type=source_type,
+            content_hash=content_hash,
+            extracted_chars=len(cleaned_text),
+            provider_used=provider_used,
+            title=extracted.title,
+            application_cycle=resolved_cycle,
+            description=extracted.description,
+            deadline=extracted.deadline,
+            coverage_details=extracted.coverage,
+            study_destinations=list(extracted.study_destinations),
+            requirements=list(extracted.requirements),
+            required_documents=list(extracted.required_documents),
+            warnings=warnings,
+            cleaned_text=cleaned_text[:MAX_EXTRACTED_TEXT_CHARS],
+        )
 
     def build_evidence_handoffs(
         self,

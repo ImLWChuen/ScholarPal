@@ -1633,6 +1633,7 @@ export interface ScholarshipRead {
   description?: string | null;
   coverage_details?: Record<string, any> | null;
   study_levels?: string[];
+  study_destinations?: string[];
   fields_of_study?: string[];
   last_checked_at?: string | null;
   last_reviewed_at?: string | null;
@@ -1709,6 +1710,7 @@ export interface ScholarshipVersionUpdate {
  */
 export interface SimulationOverrides {
   cgpa?: number | null;
+  spm_a_count?: number | null;
   household_income?: number | null;
   intended_field?: string | null;
   field_of_study?: string | null;

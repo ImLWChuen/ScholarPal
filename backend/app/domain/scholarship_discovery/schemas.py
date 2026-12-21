@@ -279,6 +279,7 @@ class ScholarshipRead(ScholarshipBase):
     description: str | None = None
     coverage_details: dict[str, Any] | None = None
     study_levels: list[str] = Field(default_factory=list)
+    study_destinations: list[str] = Field(default_factory=list)
     fields_of_study: list[str] = Field(default_factory=list)
     last_checked_at: datetime | None = None
     last_reviewed_at: datetime | None = None

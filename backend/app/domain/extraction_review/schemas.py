@@ -614,6 +614,8 @@ class AdminReviewQueueItem(BaseModel):
     id: str
     version_id: str | None = None
     clarification_id: str | None = None
+    clarification_reason: str | None = None
+    admin_notes: str | None = None
     scholarship_id: str
     source_id: str | None = None
     retrieval_id: str | None = None
@@ -709,35 +711,115 @@ class DraftRequiredDocumentPatch(BaseModel):
         return _strip_optional_text(value)
 
 
-class AdminReviewDraftUpdateRequest(BaseModel):
+def _normalize_draft_deadline(val: Any) -> datetime | None:
+    from app.services.deadline_status import parse_deadline_myt
+
+    if val is None:
+        return None
+    if isinstance(val, str):
+        cleaned = _strip_optional_text(val)
+        if cleaned is None:
+            return None
+        val = cleaned
+    return parse_deadline_myt(val)
+
+
+def _validate_unique_child_ids(
+    requirements: list[DraftRequirementPatch] | None,
+    required_documents: list[DraftRequiredDocumentPatch] | None,
+) -> None:
+    for items in (requirements, required_documents):
+        ids = [item.id for item in items or [] if item.id is not None]
+        if len(set(ids)) != len(ids):
+            raise ValueError("Duplicate child ID in draft correction.")
+
+
+MAX_EXTRACTED_TEXT_CHARS = 200_000
+
+
+class AdminAttachedSourceDocument(BaseModel):
+    """Cleaned text & provenance from an admin-uploaded file attached on draft save/promote."""
+
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    filename: str = Field(..., min_length=1, max_length=255)
+    source_type: str = Field(default="pdf_attachment", min_length=1, max_length=32)
+    content_hash: str = Field(..., min_length=16, max_length=64)
+    cleaned_text: str = Field(..., min_length=20, max_length=MAX_EXTRACTED_TEXT_CHARS)
+
+
+def _clean_string_list(val: Any) -> list[str] | None:
+    if val is None:
+        return None
+    raw_items = [val] if isinstance(val, str) else list(val) if isinstance(val, list) else None
+    if raw_items is None:
+        raise ValueError("Expected a list of strings or null.")
+    cleaned_items: list[str] = []
+    seen_lower: set[str] = set()
+    for item in raw_items:
+        cleaned = _strip_optional_text(item)
+        if cleaned is None:
+            continue
+        key = cleaned.lower()
+        if key not in seen_lower:
+            seen_lower.add(key)
+            cleaned_items.append(cleaned)
+    return cleaned_items
+
+
+class AdminFileExtractionPreviewResponse(BaseModel):
+    """Non-persistent extraction preview returned from POST /admin/reviews/extract-file."""
+
+    filename: str
+    source_type: str
+    content_hash: str
+    extracted_chars: int
+    provider_used: str
+    title: str | None = None
+    application_cycle: str | None = None
+    description: str | None = None
+    deadline: datetime | None = None
+    coverage_details: ExtractedCoverageDetails | None = None
+    study_destinations: list[str] = Field(default_factory=list)
+    requirements: list[ExtractedRequirement] = Field(default_factory=list)
+    required_documents: list[ExtractedRequiredDocument] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    cleaned_text: str
+
+
+class _AdminDraftFieldsBase(BaseModel):
+    """Shared editable fields and validators for draft updates and clarification promotion."""
+
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
     title: str | None = Field(default=None, min_length=1, max_length=255)
     description: str | None = Field(default=None, max_length=10000)
-    application_cycle: str | None = Field(default=None, min_length=1, max_length=64)
     deadline: datetime | None = None
     deadline_type: str | None = Field(default=None, pattern="^(fixed|rolling|unknown)$")
     clear_deadline: bool = False
     coverage_details: ExtractedCoverageDetails | None = None
+    study_destinations: list[str] | None = None
     field_restrictions: ExtractedFieldRestrictions | None = None
-    requirements: list[DraftRequirementPatch] | None = None
-    required_documents: list[DraftRequiredDocumentPatch] | None = None
+    attached_document: AdminAttachedSourceDocument | None = None
     notes: str | None = Field(default=None, max_length=2000)
-    expected_status: VersionStatus | None = None
-    expected_revision: str | None = Field(default=None, min_length=1, max_length=128)
+
+    @field_validator("study_destinations", mode="before")
+    @classmethod
+    def clean_destinations(cls, val: Any) -> list[str] | None:
+        return _clean_string_list(val)
 
     @field_validator("deadline", mode="before")
     @classmethod
     def normalize_draft_deadline(cls, val: Any) -> datetime | None:
-        from app.services.deadline_status import parse_deadline_myt
+        return _normalize_draft_deadline(val)
 
-        if val is None:
-            return None
-        if isinstance(val, str):
-            cleaned = _strip_optional_text(val)
-            if cleaned is None:
-                return None
-            val = cleaned
-        return parse_deadline_myt(val)
+
+class AdminReviewDraftUpdateRequest(_AdminDraftFieldsBase):
+    application_cycle: str | None = Field(default=None, min_length=1, max_length=64)
+    requirements: list[DraftRequirementPatch] | None = None
+    required_documents: list[DraftRequiredDocumentPatch] | None = None
+    expected_status: VersionStatus | None = None
+    expected_revision: str | None = Field(default=None, min_length=1, max_length=128)
 
     @model_validator(mode="after")
     def validate_patch(self):
@@ -749,10 +831,35 @@ class AdminReviewDraftUpdateRequest(BaseModel):
             - {"expected_status", "expected_revision", "clear_deadline"}
         ):
             raise ValueError("Supply a draft correction or revision notes.")
-        for items in (self.requirements, self.required_documents):
-            ids = [item.id for item in items or [] if item.id is not None]
-            if len(set(ids)) != len(ids):
-                raise ValueError("Duplicate child ID in draft correction.")
+        _validate_unique_child_ids(self.requirements, self.required_documents)
+        return self
+
+
+class AdminClarificationPromoteRequest(_AdminDraftFieldsBase):
+    """Administrator-supplied information for creating an unpublished draft."""
+
+    application_cycle: str = Field(min_length=1, max_length=64)
+    requirements: list[DraftRequirementPatch] = Field(default_factory=list)
+    required_documents: list[DraftRequiredDocumentPatch] = Field(default_factory=list)
+
+    @field_validator("application_cycle", mode="before")
+    @classmethod
+    def validate_cycle(cls, value: Any) -> str:
+        cleaned = _strip_optional_text(value)
+        if cleaned is None:
+            raise ValueError("Enter a valid application cycle (e.g. '2026' or '2026/2027').")
+        return cleaned
+
+    @field_validator("title", "description", "notes", mode="before")
+    @classmethod
+    def clean_optional_text(cls, value: Any) -> str | None:
+        return _strip_optional_text(value, preserve_whitespace=True)
+
+    @model_validator(mode="after")
+    def validate_children(self):
+        if self.deadline is not None and self.clear_deadline:
+            raise ValueError("Choose a deadline or clear it.")
+        _validate_unique_child_ids(self.requirements, self.required_documents)
         return self
 
 

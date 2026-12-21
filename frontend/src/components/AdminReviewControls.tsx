@@ -30,7 +30,8 @@ import { EvidenceLabel } from "../types";
 import { formatMytDateTime } from "../utils/mytDate";
 
 export const PHASE5_TRIAGE_TABS: { value: AdminTriageStatus; label: string }[] = [
-  { value: "pending_review", label: "Pending Review" },
+  { value: "needs_clarification", label: "Needs Clarification" },
+  { value: "draft", label: "Drafts" },
   { value: "ai_pending", label: "AI Unavailable" },
   { value: "conflicts", label: "Conflicts Flagged" },
   { value: "deferred", label: "Deferred" },

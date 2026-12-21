@@ -475,7 +475,7 @@ describe("Frontend Component Suite (ReadinessBar, ProposalCard, DashboardPage, N
     );
 
     assert.match(html, /Visit Official Portal/);
-    assert.match(html, /Rule 7: ScholarPal is an advisory tool/);
+    assert.match(html, /ScholarPal is an advisory tool/);
     assert.match(html, /Save Scholarship/);
     assert.match(html, /Start Application/);
   });

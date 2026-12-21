@@ -93,6 +93,290 @@ async def _seed_admin_review_fixtures(async_db) -> dict[str, str]:
 
 
 @pytest.mark.asyncio
+async def test_clarification_dismissal_and_promotion(async_client, async_db):
+    ctx = await _seed_admin_review_fixtures(async_db)
+    headers = {"Authorization": f"Bearer {ctx['admin1_token']}"}
+    student_headers = {"Authorization": f"Bearer {ctx['student_token']}"}
+    queue_url = "/api/v1/admin/reviews"
+    async with async_db() as db:
+        for key in ("dismiss", "promote"):
+            scholarship = Scholarship(
+                id=f"sch-{key}",
+                source_id="src-yayasan-khazanah",
+                title=f"Scholarship {key}",
+                provider="Yayasan Khazanah",
+                official_portal_url=f"{ctx['detail_url']}/{key}",
+                freshness=FreshnessStatus.UNCERTAIN.value,
+                deadline=datetime(2020, 1, 1, tzinfo=UTC) if key == "dismiss" else None,
+            )
+            db.add(scholarship)
+            await db.flush()
+            db.add(
+                ExtractionReview(
+                    id=key,
+                    scholarship_id=scholarship.id,
+                    source_url=scholarship.official_portal_url,
+                    review_status="needs_clarification",
+                    extracted_data={
+                        "retrieval_id": None,
+                        "clarification_reason": "application_cycle_missing",
+                    },
+                )
+            )
+        await db.commit()
+
+    dismiss_url = f"{queue_url}/clarifications/dismiss/dismiss"
+    assert (
+        await async_client.post(dismiss_url, headers=headers, params={"notes": "Outdated"})
+    ).status_code == 200
+    assert (await async_client.post(dismiss_url, headers=headers)).status_code == 409
+    for status in (
+        "pending_review",
+        "needs_clarification",
+        "freshness_uncertain",
+        "deadline_passed",
+    ):
+        response = await async_client.get(queue_url, headers=headers, params={"status": status})
+        assert response.status_code == 200
+        assert all(item["id"] != "dismiss" for item in response.json())
+    for status in ("rejected", "all"):
+        response = await async_client.get(queue_url, headers=headers, params={"status": status})
+        item = next(item for item in response.json() if item["id"] == "dismiss")
+        assert item["review_status"] == "rejected"
+        assert item["admin_notes"] == "Outdated"
+        assert item["clarification_reason"] == "application_cycle_missing"
+    detail = (await async_client.get(f"{queue_url}/dismiss", headers=headers)).json()
+    assert any(
+        entry["action"] == "admin_dismiss_clarification" for entry in detail["audit_history"]
+    )
+
+    promote_url = f"{queue_url}/clarifications/promote/promote"
+    for payload in ({}, {"application_cycle": "TBD"}, {"application_cycle": ""}):
+        assert (
+            await async_client.post(promote_url, headers=headers, json=payload)
+        ).status_code == 422
+    payload = {
+        "application_cycle": "2099",
+        "title": "Reviewed Scholarship",
+        "deadline": "2099-05-31",
+        "requirements": [{"type": "study_level", "operator": "eq", "value": "Undergraduate"}],
+        "required_documents": [{"name": "Transcript"}],
+        "notes": "Cycle verified against provider.",
+    }
+    assert (
+        await async_client.post(promote_url, headers=student_headers, json=payload)
+    ).status_code == 403
+    assert (
+        await async_client.post(
+            f"{queue_url}/clarifications/unknown/promote", headers=headers, json=payload
+        )
+    ).status_code == 404
+    response = await async_client.post(promote_url, headers=headers, json=payload)
+    assert response.status_code == 201, response.text
+    created = response.json()
+    version_id = created["version_id"]
+    assert created["review_status"] == "draft"
+    assert created["retrieval_id"] is None
+    assert created["application_cycle"] == "2099"
+    assert len(created["requirements"]) == len(created["required_documents"]) == 1
+    assert any(
+        entry["action"] == "clarification_promoted_to_draft" for entry in created["audit_history"]
+    )
+    async with async_db() as db:
+        clarification = await db.get(ExtractionReview, "promote")
+        assert clarification.review_status == "resolved"
+        assert clarification.extracted_data["scholarship_version_id"] == version_id
+        assert await review_repository.get_published_scholarship(db, "sch-promote") is None
+    assert (await async_client.post(promote_url, headers=headers, json=payload)).status_code == 409
+    for status in ("needs_clarification", "all"):
+        response = await async_client.get(queue_url, headers=headers, params={"status": status})
+        assert all(item["id"] != "promote" for item in response.json())
+    decision = await async_client.post(
+        f"{queue_url}/{version_id}/decision",
+        headers=headers,
+        json={"decision": "approve", "expected_status": "draft"},
+    )
+    assert decision.status_code == 200, decision.text
+    async with async_db() as db:
+        published = await review_repository.get_published_scholarship(db, "sch-promote")
+        assert published is not None
+        assert published[1].id == version_id
+
+    # Clearing stale pre-filled deadline & description during promotion must not revert to old data
+    async with async_db() as db:
+        stale_sch = Scholarship(
+            id="sch-promote-clear",
+            source_id="src-yayasan-khazanah",
+            title="Stale Clarification Scholarship",
+            provider="Yayasan Khazanah",
+            official_portal_url=f"{ctx['detail_url']}/clear",
+            freshness=FreshnessStatus.UNCERTAIN.value,
+            deadline=datetime(2020, 1, 1, tzinfo=UTC),
+        )
+        db.add(stale_sch)
+        await db.flush()
+        db.add(
+            ExtractionReview(
+                id="promote-clear",
+                scholarship_id=stale_sch.id,
+                source_url=stale_sch.official_portal_url,
+                review_status="needs_clarification",
+                extracted_data={
+                    "retrieval_id": None,
+                    "cleaned_snapshot": "Huge snapshot text should not bloat raw_extracted_data",
+                    "clarification_reason": "application_cycle_missing",
+                    "raw_extracted_data": {"description": "Old stale description"},
+                },
+            )
+        )
+        await db.commit()
+
+    clear_url = f"{queue_url}/clarifications/promote-clear/promote"
+    assert (
+        await async_client.post(
+            clear_url,
+            headers=headers,
+            json={"application_cycle": "2099", "deadline": "2099-05-31", "clear_deadline": True},
+        )
+    ).status_code == 422
+    clear_resp = await async_client.post(
+        clear_url,
+        headers=headers,
+        json={"application_cycle": "2099", "description": "", "clear_deadline": True},
+    )
+    assert clear_resp.status_code == 201, clear_resp.text
+    cleared = clear_resp.json()
+    assert cleared["deadline"] is None
+    assert cleared["description"] is None
+    assert "cleaned_snapshot" not in (cleared.get("raw_extracted_data") or {})
+
+
+@pytest.mark.asyncio
+async def test_admin_extract_file_preview_and_provenance_attachment(async_client, async_db):
+    ctx = await _seed_admin_review_fixtures(async_db)
+    headers = {"Authorization": f"Bearer {ctx['admin1_token']}"}
+    student_headers = {"Authorization": f"Bearer {ctx['student_token']}"}
+    extract_url = "/api/v1/admin/reviews/extract-file"
+
+    brochure_text = (
+        b"Khazanah Global Scholarship Programme 2027 Intake\n\n"
+        b"Scholarship Coverage\nFull\n"
+        b"The scholarship covers full tuition fees, monthly living allowance, and return airfare.\n"
+        b"Service bond: 5-year service bond upon graduation.\n\n"
+        b"Eligibility Requirements:\n"
+        b"- Malaysian citizen\n"
+        b"- Minimum CGPA of 3.50 for Undergraduate study\n"
+        b"- Must submit Official Academic Transcript and MyKad copy\n"
+    )
+
+    # RBAC and file-type validation
+    assert (
+        await async_client.post(
+            extract_url,
+            headers=student_headers,
+            files={"file": ("brochure.txt", brochure_text, "text/plain")},
+            data={"provider": "offline"},
+        )
+    ).status_code == 403
+    assert (
+        await async_client.post(
+            extract_url,
+            headers=headers,
+            files={"file": ("payload.exe", b"not allowed", "application/octet-stream")},
+            data={"provider": "offline"},
+        )
+    ).status_code == 422
+    assert (
+        await async_client.post(
+            extract_url,
+            headers=headers,
+            files={"file": ("fake.pdf", b"not a real pdf header", "application/pdf")},
+            data={"provider": "offline"},
+        )
+    ).status_code == 422
+
+    # Seed an initial draft version so we can test provenance attachment after preview
+    ingest_resp = await async_client.post(
+        "/api/v1/ingestion/retrievals",
+        headers=ctx["service_headers"],
+        json={
+            "source_id": "src-yayasan-khazanah",
+            "url": ctx["detail_url"],
+            "status": "success",
+            "http_status_code": 200,
+            "cleaned_snapshot": (
+                "# Khazanah Global Scholarship Programme\n\n"
+                "2027 intake closing date: 31 March 2027.\n"
+                "Minimum CGPA 3.50. See brochure PDF for full coverage details."
+            ),
+            "title": "Khazanah Global Scholarship Programme",
+            "programme_key": "khazanah-global-scholarship-programme",
+            "application_cycle": "2027",
+            "retrieved_at": "2026-12-01T02:00:00+00:00",
+        },
+    )
+    assert ingest_resp.status_code == 201, ingest_resp.text
+
+    # Valid file returns complete preview (cycle, requirements, financial value) without writing DB
+    async with async_db() as db:
+        versions = (await db.scalars(select(ScholarshipVersion))).all()
+        versions_before = len(versions)
+        draft_version_id = versions[0].id
+        original_retrieval_id = versions[0].retrieval_id
+
+    resp = await async_client.post(
+        extract_url,
+        headers=headers,
+        files={"file": ("khazanah-2027.txt", brochure_text, "text/plain")},
+        data={"provider": "offline", "default_provider": "Yayasan Khazanah"},
+    )
+    assert resp.status_code == 200, resp.text
+    preview = resp.json()
+    assert preview["filename"] == "khazanah-2027.txt"
+    assert preview["provider_used"] == "offline"
+    assert preview["application_cycle"] == "2027"
+    assert preview["coverage_details"] is not None
+    assert preview["coverage_details"]["bond_years"] == 5
+    assert preview["requirements"]
+    assert len(preview["content_hash"]) == 64
+
+    async with async_db() as db:
+        versions_after = len((await db.scalars(select(ScholarshipVersion))).all())
+        assert versions_after == versions_before
+
+    # Saving draft with attached_document creates an immutable retrieval containing the file text
+    patch_resp = await async_client.patch(
+        f"/api/v1/admin/reviews/{draft_version_id}",
+        headers=headers,
+        json={
+            "expected_status": "draft",
+            "coverage_details": {
+                "tuition": "Full tuition fees",
+                "monthly_allowance": 2500,
+                "currency": "RM",
+                "bond_required": True,
+                "bond_years": 5,
+            },
+            "attached_document": {
+                "filename": preview["filename"],
+                "source_type": preview["source_type"],
+                "content_hash": preview["content_hash"],
+                "cleaned_text": preview["cleaned_text"],
+            },
+        },
+    )
+    assert patch_resp.status_code == 200, patch_resp.text
+    patched = patch_resp.json()
+    assert patched["coverage_details"]["monthly_allowance"] == 2500
+    assert patched["coverage_details"]["bond_years"] == 5
+    assert patched["retrieval_id"] != original_retrieval_id
+    assert "Khazanah Global Scholarship Programme 2027 Intake" in (
+        patched["cleaned_snapshot"] or ""
+    )
+    assert any(doc["title"] == "khazanah-2027.txt" for doc in patched["source_documents"])
+
+
+@pytest.mark.asyncio
 async def test_admin_reviews_rbac_and_detail_with_jev_evidence(
     async_client: AsyncClient,
     async_db,

@@ -39,7 +39,16 @@ services:
       SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-}
       SEED_ADMIN_FULL_NAME: ${SEED_ADMIN_FULL_NAME:-ScholarPal Admin}
       INGESTION_API_KEY: ${INGESTION_API_KEY:-dev-internal-ingestion-key}
+      CRAWLER_WORKDIR: /app/crawler
+      BACKEND_INGESTION_URL: http://backend:8000/api/v1/ingestion/retrievals
+      SECRET_KEY: ${SECRET_KEY:-change-this-in-production-super-secret-key-at-least-32-bytes-long}
+      ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-15}
+      REFRESH_TOKEN_EXPIRE_DAYS: ${REFRESH_TOKEN_EXPIRE_DAYS:-7}
+      REFRESH_COOKIE_SECURE: ${REFRESH_COOKIE_SECURE:-false}
+      REFRESH_COOKIE_SAMESITE: ${REFRESH_COOKIE_SAMESITE:-lax}
       BACKEND_CORS_ORIGINS: '["http://localhost:5173","http://localhost:3000","http://localhost"]'
+      BACKEND_CORS_ALLOW_METHODS: '${BACKEND_CORS_ALLOW_METHODS:-["GET","POST","PUT","PATCH","DELETE","OPTIONS"]}'
+      BACKEND_CORS_ALLOW_HEADERS: '${BACKEND_CORS_ALLOW_HEADERS:-["Authorization","Content-Type","Accept","Origin","X-Requested-With","X-Ingestion-Token"]}'
       FRONTEND_BASE_URL: ${FRONTEND_BASE_URL:-http://localhost:5173}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
@@ -56,6 +65,15 @@ services:
       SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:-no-reply@scholarpal.local}
       SMTP_USE_TLS: ${SMTP_USE_TLS:-true}
       LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-gemini-2.5-flash}
+      LLM_OLLAMA_FALLBACK_ENABLED: ${LLM_OLLAMA_FALLBACK_ENABLED:-false}
+      TYPESAFE_API_KEY: ${TYPESAFE_API_KEY:-}
+      TYPESAFE_SYSTEM_ONE_URL: ${TYPESAFE_SYSTEM_ONE_URL:-https://api.typesafe.ai/v1/systemone}
+      TYPESAFE_SYSTEM_ONE_MODEL: ${TYPESAFE_SYSTEM_ONE_MODEL:-system-one}
+      TYPESAFE_TIMEOUT_SECONDS: ${TYPESAFE_TIMEOUT_SECONDS:-30}
+      EVIDENCE_VERIFIER_PROVIDER: ${EVIDENCE_VERIFIER_PROVIDER:-gemini_decision}
+      AUTO_EXTRACT_ON_INGEST: ${AUTO_EXTRACT_ON_INGEST:-true}
+      AUTO_VERIFY_ON_EXTRACT: ${AUTO_VERIFY_ON_EXTRACT:-true}
       JEV_API_KEY: ${JEV_API_KEY:-}
       CHAT_ENABLED: ${CHAT_ENABLED:-false}
       CHAT_PROVIDER_ORDER: ${CHAT_PROVIDER_ORDER:-ollama,gemini}
@@ -99,6 +117,7 @@ services:
       POSTGRES_PORT: 5432
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-scholarpal}
       ENVIRONMENT: ${ENVIRONMENT:-development}
+      SECRET_KEY: ${SECRET_KEY:-change-this-in-production-super-secret-key-at-least-32-bytes-long}
       SCHEDULER_INTERVAL_SECONDS: ${SCHEDULER_INTERVAL_SECONDS:-60}
       SCHEDULER_HEARTBEAT_FILE: /tmp/scheduler_heartbeat
       CRAWLER_WORKDIR: /app/crawler
@@ -134,7 +153,7 @@ services:
     networks:
       - scholarpal-net
     healthcheck:
-      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost/ || exit 1"]
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://127.0.0.1/ || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 3

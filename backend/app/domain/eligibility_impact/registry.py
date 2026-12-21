@@ -23,6 +23,10 @@ class AttributeSpec:
 
 ATTRIBUTE_REGISTRY: dict[str, AttributeSpec] = {
     "academic_cgpa": AttributeSpec(("cgpa",), "CGPA", "decimal"),
+    "academic_spm": AttributeSpec(("spm_a_count",), "SPM A's", "decimal", "As"),
+    "academic_cgpa_or_spm": AttributeSpec(
+        ("cgpa", "spm_a_count"), "CGPA or SPM A's", "compound:cgpa_or_spm"
+    ),
     "household_income": AttributeSpec(
         ("household_income",), "Household income", "decimal", "RM/month"
     ),
@@ -109,12 +113,99 @@ _STATE_ALIASES = {
 }
 
 
+_SPM_GRADE_A_RE = re.compile(r"^\s*A[+-]?\s*$", re.IGNORECASE)
+_SPM_COUNT_TOKEN_RE = re.compile(r"(?<!\d)(\d{1,2})\s*A(?:\+|-|s)?(?![a-zA-Z])", re.IGNORECASE)
+
+
+def _parse_spm_a_count_text(raw: str) -> int | None:
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    if re.fullmatch(r"\d{1,2}", cleaned):
+        n = int(cleaned)
+        return n if 0 <= n <= 20 else None
+    matches = _SPM_COUNT_TOKEN_RE.findall(cleaned)
+    if matches:
+        total = sum(int(m) for m in matches)
+        return total if 0 <= total <= 20 else None
+    return None
+
+
+def _coerce_spm_a_count(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        n = int(value)
+        return n if float(value) == float(n) and 0 <= n <= 20 else None
+    if isinstance(value, str):
+        return _parse_spm_a_count_text(value)
+    return None
+
+
+def _count_spm_a_grades(subjects: Any) -> int | None:
+    if not isinstance(subjects, list) or not subjects:
+        return None
+    grade_values = [
+        str(item.get("grade") or "").strip()
+        for item in subjects
+        if isinstance(item, dict) and item.get("grade") is not None
+    ]
+    if not grade_values:
+        return None
+    return sum(1 for g in grade_values if _SPM_GRADE_A_RE.match(g))
+
+
+def extract_spm_a_count(
+    academic_results: dict[str, Any] | None,
+    supplementary_data: dict[str, Any] | None = None,
+) -> int | None:
+    """Derive SPM A-count from structured academic_results or supplementary qualifications."""
+    if isinstance(academic_results, dict):
+        parsed = _coerce_spm_a_count(academic_results.get("spm_a_count"))
+        if parsed is not None:
+            return parsed
+
+        exam = str(academic_results.get("exam") or "").strip().lower()
+        if "spm" in exam:
+            counted = _count_spm_a_grades(academic_results.get("subjects"))
+            if counted is not None:
+                return counted
+
+        for k, v in academic_results.items():
+            if k != "spm_a_count" and "spm" in str(k).lower():
+                parsed = _coerce_spm_a_count(v)
+                if parsed is not None:
+                    return parsed
+
+    if isinstance(supplementary_data, dict):
+        parsed = _coerce_spm_a_count(supplementary_data.get("spm_a_count"))
+        if parsed is not None:
+            return parsed
+        quals = supplementary_data.get("qualifications")
+        if isinstance(quals, list):
+            for qual in quals:
+                if not isinstance(qual, dict):
+                    continue
+                label = f"{qual.get('level') or ''} {qual.get('program') or ''}".lower()
+                if "spm" not in label:
+                    continue
+                counted = _count_spm_a_grades(qual.get("subjects"))
+                if counted is not None:
+                    return counted
+                parsed = _coerce_spm_a_count(qual.get("gradeOrCgpa"))
+                if parsed is not None:
+                    return parsed
+
+    return None
+
+
 class ProfileView(BaseModel):
     """Immutable detached profile values consumed by the pure eligibility engine."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     cgpa: float | None = None
+    spm_a_count: int | None = None
     household_income: float | None = None
     intended_field: str | None = None
     field_of_study: str | None = None
@@ -131,6 +222,11 @@ class ProfileView(BaseModel):
     def from_profile(cls, profile: Any) -> ProfileView:
         data: dict[str, Any] = {name: getattr(profile, name, None) for name in cls.model_fields}
         supp = getattr(profile, "supplementary_data", None)
+        if data["spm_a_count"] is None:
+            data["spm_a_count"] = extract_spm_a_count(
+                data.get("academic_results"),
+                supp if isinstance(supp, dict) else None,
+            )
         if isinstance(supp, dict):
             raw_dob = supp.get("dateOfBirth") or supp.get("date_of_birth")
             if data["age"] is None and isinstance(raw_dob, str) and raw_dob.strip():

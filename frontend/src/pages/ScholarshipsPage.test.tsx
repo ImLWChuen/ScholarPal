@@ -269,4 +269,43 @@ describe("ScholarshipsPage study level display and filtering", () => {
       refetch: vi.fn(),
     }));
   });
+
+  it("filters scholarships by study destination from URL query and toolbar dropdown", async () => {
+    const user = userEvent.setup();
+    const withDestinations: ScholarshipRead[] = [
+      { ...sampleScholarships[0], study_destinations: ["Malaysia"] },
+      { ...sampleScholarships[1], study_destinations: ["United Kingdom", "United States"] },
+      { ...sampleScholarships[2], study_destinations: ["Malaysia", "Australia"] },
+    ];
+    mockUsePublishedScholarships.mockImplementation(() => ({
+      data: withDestinations,
+      isLoading: false,
+      isError: false,
+      error: null,
+      refetch: vi.fn(),
+    }));
+
+    renderDirectory("/scholarships?destination=Malaysia");
+    expect(screen.getByText("Showing 2 of 3 scholarships")).toBeTruthy();
+
+    const destSelect = screen.getByLabelText("Filter by study destination") as HTMLSelectElement;
+    expect(destSelect.value).toBe("Malaysia");
+
+    await user.selectOptions(destSelect, "United Kingdom");
+    expect(screen.getByText("Showing 1 of 3 scholarships")).toBeTruthy();
+
+    await user.selectOptions(destSelect, "Overseas");
+    expect(screen.getByText("Showing 2 of 3 scholarships")).toBeTruthy();
+
+    await user.selectOptions(destSelect, "ALL");
+    expect(screen.getByText("Showing 3 of 3 scholarships")).toBeTruthy();
+
+    mockUsePublishedScholarships.mockImplementation(() => ({
+      data: sampleScholarships,
+      isLoading: false,
+      isError: false,
+      error: null,
+      refetch: vi.fn(),
+    }));
+  });
 });

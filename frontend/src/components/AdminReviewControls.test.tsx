@@ -40,7 +40,7 @@ describe("AdminReviewControls (Phase 5)", () => {
 
     render(
       <AdminTriageBar
-        activeStatus="pending_review"
+        activeStatus="draft"
         searchQuery=""
         selectedSourceId=""
         sources={[
@@ -61,8 +61,14 @@ describe("AdminReviewControls (Phase 5)", () => {
       />
     );
 
+    fireEvent.click(screen.getByRole("button", { name: "Drafts" }));
+    expect(onStatus).toHaveBeenCalledWith("draft");
+
     fireEvent.click(screen.getByRole("button", { name: "AI Unavailable" }));
     expect(onStatus).toHaveBeenCalledWith("ai_pending");
+
+    fireEvent.click(screen.getByRole("button", { name: "Needs Clarification" }));
+    expect(onStatus).toHaveBeenCalledWith("needs_clarification");
 
     fireEvent.click(screen.getByRole("button", { name: "Deadline Passed" }));
     expect(onStatus).toHaveBeenCalledWith("deadline_passed");

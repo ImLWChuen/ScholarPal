@@ -23,6 +23,13 @@ async def list_published_scholarships(
             "Optional study level filter (Secondary, Pre-University, Undergraduate, Postgraduate)."
         ),
     ),
+    destination: str | None = Query(
+        default=None,
+        description=(
+            "Optional study destination filter (e.g. Malaysia, United Kingdom, United States, "
+            "Australia, Overseas)."
+        ),
+    ),
     include_closed: bool = Query(
         default=False,
         description="Include expired, closed, and historical past-cycle scholarships.",
@@ -36,6 +43,7 @@ async def list_published_scholarships(
             db,
             limit=limit,
             study_level=study_level,
+            destination=destination,
             include_closed=include_closed,
         )
     except ValueError as exc:

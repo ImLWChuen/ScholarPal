@@ -28,3 +28,4 @@ class AcademicResults(BaseModel):
 
     exam: str = Field(min_length=1, max_length=50)
     subjects: list[AcademicSubjectResult] = Field(min_length=1, max_length=50)
+    spm_a_count: int | None = Field(default=None, ge=0, le=20)
