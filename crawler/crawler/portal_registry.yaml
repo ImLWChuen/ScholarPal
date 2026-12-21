@@ -125,28 +125,3 @@ portals:
     schedule: "0 9 * * *"
     is_active: true
     harvest_secondary_sources: true
-
-  - key: "sin_chew_edu_fund"
-    source_id: "src-sin-chew-edu-fund"
-    provider_name: "Sin Chew Daily Education Fund"
-    base_url: "https://scedufund.sinchew.com.my"
-    allowed_domains:
-      - "scedufund.sinchew.com.my"
-    start_urls:
-      - "https://scedufund.sinchew.com.my/en/index.php"
-    mode: "hub_and_details"
-    include_path_patterns:
-      - "/en/"
-    exclude_path_patterns:
-      - "/contact"
-      - "/news"
-    title_suffixes:
-      - " - Sin Chew Daily Education Fund"
-      - " | Sin Chew Daily Education Fund"
-    languages:
-      - "en"
-      - "zh"
-    schedule: "0 9 * * *"
-    is_active: false
-    harvest_secondary_sources: true
-    notes: "Gated by Cloudflare HTTP 403 anti-bot challenge; kept inactive until manual snapshot upload or non-gated endpoint is available."

@@ -56,7 +56,7 @@ async def test_public_catalogue_hydrates_approved_coverage_bond_and_hides_draft_
         await _seed_sample_database(db)
         ret = Retrieval(
             id="ret-bnm-live-1",
-            source_id="src-bank-negara-malaysia",
+            source_id="src-kuok-foundation",
             url="https://www.bnm.gov.my/careers/scholarships",
             status=RetrievalStatus.SUCCESS.value,
             http_status_code=200,
@@ -64,7 +64,7 @@ async def test_public_catalogue_hydrates_approved_coverage_bond_and_hides_draft_
         )
         sch = Scholarship(
             id="sch-bnm-kijang-live",
-            source_id="src-bank-negara-malaysia",
+            source_id="src-kuok-foundation",
             title="BNM Kijang Scholarship",
             provider="Bank Negara Malaysia",
             programme_key="bnm-kijang-live",
@@ -103,7 +103,7 @@ async def test_public_catalogue_hydrates_approved_coverage_bond_and_hides_draft_
         )
         draft_only_sch = Scholarship(
             id="sch-unapproved-draft-only",
-            source_id="src-bank-negara-malaysia",
+            source_id="src-kuok-foundation",
             title="Draft Only Scholarship",
             provider="Bank Negara Malaysia",
             programme_key="bnm-draft-only",
@@ -243,7 +243,7 @@ async def test_catalogue_recognizes_prefixed_cycle_and_preserves_null_version_de
         old_deadline = datetime(2026, 8, 31, 23, 59, tzinfo=UTC)
         sch = Scholarship(
             id="sch-fy-prefixed-null-deadline",
-            source_id="src-bank-negara-malaysia",
+            source_id="src-kuok-foundation",
             title="BNM Prefixed Cycle Scholarship",
             provider="Bank Negara Malaysia",
             programme_key="bnm-prefixed-cycle",
@@ -702,7 +702,7 @@ async def test_catalogue_url_fallback_and_structured_study_levels(async_client, 
         db.add(
             Retrieval(
                 id="ret-bnm-hub",
-                source_id="src-bank-negara-malaysia",
+                source_id="src-kuok-foundation",
                 url=shared_url,
                 status=RetrievalStatus.SUCCESS.value,
                 http_status_code=200,
@@ -717,7 +717,7 @@ async def test_catalogue_url_fallback_and_structured_study_levels(async_client, 
             [
                 Scholarship(
                     id="sch-bnm-preu-raw",
-                    source_id="src-bank-negara-malaysia",
+                    source_id="src-kuok-foundation",
                     title="Kijang Pre-University Scholarship",
                     provider="Bank Negara Malaysia",
                     programme_key="bnm-kijang-preu",
@@ -728,7 +728,7 @@ async def test_catalogue_url_fallback_and_structured_study_levels(async_client, 
                 ),
                 Scholarship(
                     id="sch-bnm-ug-raw",
-                    source_id="src-bank-negara-malaysia",
+                    source_id="src-kuok-foundation",
                     title="Kijang Undergraduate Scholarship",
                     provider="Bank Negara Malaysia",
                     programme_key="bnm-kijang-ug",
@@ -938,7 +938,7 @@ async def test_catalogue_edge_cases_negation_hub_isolation_and_colon_fields(
         db.add(
             Retrieval(
                 id="ret-mixed-hub",
-                source_id="src-bank-negara-malaysia",
+                source_id="src-kuok-foundation",
                 url=mixed_url,
                 status=RetrievalStatus.SUCCESS.value,
                 http_status_code=200,
@@ -949,7 +949,7 @@ async def test_catalogue_edge_cases_negation_hub_isolation_and_colon_fields(
             [
                 Scholarship(
                     id="sch-mixed-keyed",
-                    source_id="src-bank-negara-malaysia",
+                    source_id="src-kuok-foundation",
                     title="BNM Mixed Programme A",
                     provider="Bank Negara Malaysia",
                     programme_key="bnm-mixed-a",
@@ -960,7 +960,7 @@ async def test_catalogue_edge_cases_negation_hub_isolation_and_colon_fields(
                 ),
                 Scholarship(
                     id="sch-mixed-unkeyed",
-                    source_id="src-bank-negara-malaysia",
+                    source_id="src-kuok-foundation",
                     title="BNM Mixed Programme B",
                     provider="Bank Negara Malaysia",
                     programme_key=None,
@@ -976,7 +976,7 @@ async def test_catalogue_edge_cases_negation_hub_isolation_and_colon_fields(
         # inference while preserving their own approved coverage fields.
         hub_ret = Retrieval(
             id="ret-shared-linked-hub",
-            source_id="src-bank-negara-malaysia",
+            source_id="src-kuok-foundation",
             url="https://www.bnm.gov.my/careers/linked-hub",
             status=RetrievalStatus.SUCCESS.value,
             http_status_code=200,
@@ -984,7 +984,7 @@ async def test_catalogue_edge_cases_negation_hub_isolation_and_colon_fields(
         )
         sch_hub_a = Scholarship(
             id="sch-linked-hub-a",
-            source_id="src-bank-negara-malaysia",
+            source_id="src-kuok-foundation",
             title="Linked Hub Programme A",
             provider="Bank Negara Malaysia",
             programme_key="linked-hub-a",
@@ -995,7 +995,7 @@ async def test_catalogue_edge_cases_negation_hub_isolation_and_colon_fields(
         )
         sch_hub_b = Scholarship(
             id="sch-linked-hub-b",
-            source_id="src-bank-negara-malaysia",
+            source_id="src-kuok-foundation",
             title="Linked Hub Programme B",
             provider="Bank Negara Malaysia",
             programme_key="linked-hub-b",
@@ -1059,7 +1059,7 @@ async def test_list_published_catalogue_caps_study_level_scan_budget(async_db, m
             rows.append(
                 Scholarship(
                     id=f"sch-scan-{idx}",
-                    source_id="src-bank-negara-malaysia",
+                    source_id="src-kuok-foundation",
                     title=title,
                     provider="Bank Negara Malaysia",
                     programme_key=f"scan-{idx}",

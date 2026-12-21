@@ -25,7 +25,7 @@ def _html_response(url: str, body: str, status: int = 200) -> HtmlResponse:
     )
 
 
-def test_portal_registry_loads_six_malaysia_portals():
+def test_portal_registry_loads_five_active_malaysia_portals():
     registry = load_portal_registry()
     expected = {
         "kuok_foundation",
@@ -33,11 +33,9 @@ def test_portal_registry_loads_six_malaysia_portals():
         "ytar",
         "yayasan_gamuda",
         "huazong_education_fund",
-        "sin_chew_edu_fund",
     }
-    assert expected <= set(registry)
-    assert registry["sin_chew_edu_fund"]["is_active"] is False
-    assert registry["kuok_foundation"]["is_active"] is True
+    assert set(registry) == expected
+    assert all(entry["is_active"] is True for entry in registry.values())
 
 
 def test_generic_spider_requires_valid_portal_key():
