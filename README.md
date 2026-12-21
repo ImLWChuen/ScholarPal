@@ -49,6 +49,7 @@ ScholarPal/
 │   │   │   ├── evidence_verification.py # Evidence checks supporting admin decisions
 │   │   │   ├── ingestion.py # Crawled-source ingestion and version lifecycle
 │   │   │   └── chat/ # Chat schemas, parser, resolver, state, renderer, and orchestrator
+│   │   │       └── conversation.py # Programme questions, application guidance and follow-ups
 │   │   ├── clients/          # External clients
 │   │   │   ├── chat_llm/     # Ollama/Gemini NLU providers, router, FakeProvider
 │   │   │   ├── evidence_verifier/ # Local and hosted evidence-verification providers
@@ -63,6 +64,7 @@ ScholarPal/
 │   │   ├── datasets/nlu_eval.yaml # Labelled dev and frozen test utterances
 │   │   ├── sealed_set.py   # Custodian hash, overlap, and label-free blind-sample tools
 │   │   ├── agreement.py    # Blind-label agreement and Cohen's kappa
+│   │   ├── custodian_tools.py # Label-change counts and fresh private sampling
 │   │   ├── run_nlu_eval.py   # Real-orchestrator fake/Ollama/Gemini evaluation harness
 │   │   ├── run_sealed_eval.py # Custodian-only sealed-run mode; private per-case output
 │   │   ├── metrics.py        # Intent, slot, routing, safety and latency metrics
@@ -76,6 +78,8 @@ ScholarPal/
 │   │   ├── test_eval_dataset.py # Dataset and fast-path conformance
 │   │   ├── test_eval_metrics.py # Metrics, reports and confidence intervals
 │   │   ├── test_eval_sealed_set.py # Sealed-set custody and agreement checks
+│   │   ├── test_agreement.py # Aggregate blind-label agreement and exclusions
+│   │   ├── test_custodian_tools.py # Synthetic label diff and fresh-sample tests
 │   │   └── test_eval_sealed_runner.py # Hash-first, aggregate-only synthetic runner checks
 │   ├── alembic.ini           # Alembic configuration
 │   └── pyproject.toml        # Backend dependencies, ruff, and pytest configurations
@@ -125,8 +129,9 @@ ScholarPal/
 │   ├── phase5-evaluation.md # Frozen-split NLU evaluation and live latency run guide
 │   ├── evaluation/SEALED_SET_GUIDE.md # Abstract custody and blind-labelling rules
 │   ├── evaluation/           # Phase 5 model results and gate status
+│   │   ├── phase5-sealed-run-guide.md # Step-by-step custodian runbook; sealed data stays private
 │   │   ├── phase5-ollama-initial-test.md # First frozen-split Ollama run; gate failed
-│   │   ├── phase5-v1-postfix-development.md # Post-fix v1 regression; not validation
+│   │   ├── phase5-v1-postfix-development.md # Post-fix v1 regression and PostgreSQL API latency; not validation
 │   │   └── phase5-local-latency.md # Local SQLite 1/3/5-user diagnostic
 │   └── source_feasibility_checklist.md # Malaysian scholarship source feasibility checklist (KPH)
 │

@@ -30,7 +30,13 @@ from app.domain.scholarship_discovery.models import (
     Scholarship,
     published_scholarship_filter,
 )
-from app.services.chat.nlu import parse_message
+from app.domain.shared_enums import ApplicationStatus, FreshnessStatus
+from app.services.chat.conversation import programme_reply, small_talk, uses_malay
+from app.services.chat.nlu import (
+    asks_for_open_scholarships,
+    parse_fast,
+    parse_message,
+)
 from app.services.chat.parsers import (
     has_explicit_unknown_answer,
     income_has_monthly_period,
@@ -50,17 +56,22 @@ from app.services.chat.renderer import (
     text,
     whatif_block,
 )
-from app.services.chat.resolver import resolve_scholarship
+from app.services.chat.resolver import resolve_scholarship, standalone_name
 from app.services.chat.schemas import (
     ChatAction,
     ChatBlock,
+    ChatCheckAction,
     ChatMessageResponse,
+    ChatOverrides,
+    ChatWhatIfAction,
     ClarificationBlock,
+    EligibilityCardBlock,
     Intent,
     NLUResult,
     NoticeBlock,
     SlotChange,
     TextBlock,
+    WhatIfDiffBlock,
 )
 from app.services.chat.state import ChatSession, ChatStateStore
 from app.services.eligibility_service import (
@@ -74,6 +85,9 @@ from app.services.profile_change_service import (
     ProfileChangeError,
     create_proposal,
     get_proposal,
+)
+from app.services.scholarship_catalogue import (
+    list_published_catalogue,
 )
 
 OUT_OF_SCOPE_PATTERNS = (
@@ -170,7 +184,83 @@ class ChatOrchestrator:
                 [NoticeBlock(code="confirm_button_required", text=text("confirm_hint"))],
             )
 
-        resumed = self._resume_pending(session, message)
+        if not action and (greeting := small_talk(message)):
+            self._remember(session, message, None)
+            return self._response(session, [TextBlock(text=greeting)])
+
+        if not action and asks_for_open_scholarships(message):
+            malay = uses_malay(message)
+            listings = await self._open_scholarships(db, malay=malay)
+            session.pending_clarification = None
+            session.last_check_scope = "open"
+            session.last_scholarship_id = None
+            session.consecutive_clarifications = 0
+            self._remember(session, message, None)
+            return self._response(session, listings)
+
+        selection = message
+        if not action:
+            pending = session.pending_clarification or {}
+            offered = pending.get("offered_options", [])
+            ordinal = re.fullmatch(
+                r"(?:(?:the|yang|option|number) )?"
+                r"(first|second|third|fourth|pertama|kedua|ketiga|keempat|[1-4])(?: one)?[.!]?",
+                message.strip(),
+                re.I,
+            )
+            if ordinal and offered:
+                position = ordinal[1].casefold()
+                order = (
+                    "first",
+                    "second",
+                    "third",
+                    "fourth",
+                    "pertama",
+                    "kedua",
+                    "ketiga",
+                    "keempat",
+                )
+                index = int(position) - 1 if position.isdigit() else order.index(position) % 4
+                if pending.get("expires_at", 0) < self.clock().timestamp():
+                    session.pending_clarification = None
+                    return self._response(
+                        session, [ClarificationBlock(text=text("clarify_scholarship"))]
+                    )
+                if index < len(offered):
+                    selection = offered[index]["label"]
+                else:
+                    return self._response(
+                        session,
+                        [ClarificationBlock(text=text("clarify_scholarship"), options=offered)],
+                    )
+            # Only continue a numeric simulation immediately after a single CGPA what-if.
+            # Never infer a change to the saved profile from an abbreviated follow-up.
+            followup = re.fullmatch(
+                r"(?:what about|how about|what if|try|kalau|jika)\s+(\d(?:\.\d+)?)"
+                r"(?: instead| pula)?[?!]?",
+                message.strip(),
+                re.I,
+            )
+            if followup and session.previous_cgpa_scope and not session.pending_clarification:
+                value = parse_cgpa(followup[1])
+                if value is None:
+                    return self._response(session, [ClarificationBlock(text=text("valid_cgpa"))])
+                scope, scholarship_id = session.previous_cgpa_scope
+                action = ChatWhatIfAction(
+                    kind="what_if",
+                    scope=scope,
+                    scholarship_id=scholarship_id,
+                    overrides=ChatOverrides(cgpa=float(value)),
+                )
+        if not action:
+            guidance = await programme_reply(
+                db, session, selection, now=self.clock(), ttl=CLARIFICATION_TTL_S
+            )
+            if guidance is not None:
+                self._remember(session, message, None)
+                return self._response(session, self._cap_clarifications(session, guidance))
+
+        resumed = self._resume_pending(session, selection) if not action else None
         if action:
             parsed = None
             message_for_turn = message
@@ -190,6 +280,14 @@ class ChatOrchestrator:
             session.pending_clarification = None
         elif resumed:
             message_for_turn, parsed = resumed
+        elif name := standalone_name(message):
+            message_for_turn = message
+            parsed = NLUResult(
+                intent=Intent.CHECK_ELIGIBILITY,
+                scope="named",
+                scholarship_mentions=[name],
+                confidence=1,
+            )
         else:
             session.pending_clarification = None
             message_for_turn = message
@@ -214,7 +312,7 @@ class ChatOrchestrator:
                 return self._response(
                     session,
                     self._cap_clarifications(
-                        session, [ClarificationBlock(text=text("clarify_change"))]
+                        session, [ClarificationBlock(text=text("clarify_topic"))]
                     ),
                 )
             except ProviderBusy:
@@ -243,9 +341,23 @@ class ChatOrchestrator:
             assert parsed is not None
             blocks = await self._handle_nlu(db, user_id, session, message_for_turn, parsed)
         self._remember(session, message, parsed)
-        self._store_pending(session, message_for_turn, parsed, blocks)
+        if (session.pending_clarification or {}).get("kind") != "programme":
+            self._store_pending(session, message_for_turn, parsed, blocks)
         blocks = self._cap_clarifications(session, blocks)
         return self._response(session, blocks)
+
+    async def _open_scholarships(self, db: AsyncSession, *, malay: bool = False) -> list[ChatBlock]:
+        catalogue = await list_published_catalogue(db, now=self.clock())
+        titles = [
+            item.title
+            for item in catalogue
+            if item.application_status in (ApplicationStatus.OPEN, ApplicationStatus.ROLLING)
+            and item.freshness_status == FreshnessStatus.VERIFIED
+        ]
+        suffix = "_ms" if malay else ""
+        if not titles:
+            return [TextBlock(text=text("no_open" + suffix))]
+        return [TextBlock(text=text("open_list" + suffix, titles=" • ".join(titles[:5])))]
 
     def _resume_pending(self, session: ChatSession, message: str) -> tuple[str, NLUResult] | None:
         pending = session.pending_clarification
@@ -272,14 +384,18 @@ class ChatOrchestrator:
 
         answer = message.casefold().strip()
         if kind == "mode":
-            if any(
-                token in answer
-                for token in ("hypothetical", "what if", "simulate", "kalau", "jika")
-            ):
+            answer = answer.rstrip("!?.")
+            if answer in {"hypothetical", "what if", "simulate", "kalau", "jika", "just simulate"}:
                 mode = "hypothetical"
-            elif any(
-                token in answer for token in ("actual", "update", "change", "save", "profile")
-            ):
+            elif answer in {
+                "actual",
+                "update",
+                "change",
+                "save",
+                "update my profile",
+                "prepare a proposal",
+                "kemas kini profil",
+            }:
                 mode = "actual"
             else:
                 return None
@@ -288,6 +404,8 @@ class ChatOrchestrator:
             return original, parsed
 
         if kind == "scholarship":
+            if parse_fast(message) is not None:
+                return None
             parsed = parsed.model_copy(
                 update={"scholarship_mentions": [message.strip()], "scope": "named"}
             )
@@ -441,6 +559,8 @@ class ChatOrchestrator:
             )
             drift = self._impact_drift(session, result)
             self._remember_impact_versions(session, result)
+            if overrides.model_fields_set == {"cgpa"} and overrides.cgpa is not None:
+                session.previous_cgpa_scope = (scope, action.scholarship_id)
             blocks: list[ChatBlock] = [
                 NoticeBlock(code="version_updated", text=text("updated")) for _ in drift
             ]
@@ -450,7 +570,9 @@ class ChatOrchestrator:
         if match_blocks:
             return match_blocks
         if not scholarship_ids:
-            return await self._evaluate_saved(db, user_id, session)
+            return await self._evaluate_saved(
+                db, user_id, session, scope="all" if action.scope == "all" else "saved"
+            )
         profile = await self._get_profile(db, user_id)
         result = await evaluate_scholarship(
             db, user_id=user_id, profile=profile, scholarship_id=scholarship_ids[0]
@@ -462,6 +584,8 @@ class ChatOrchestrator:
             NoticeBlock(code="version_updated", text=text("updated")) for _ in drift
         ]
         blocks.append(evaluation_card(result, now=self.clock()))
+        session.last_check_scope = "named"
+        session.last_scholarship_id = result.scholarship_id
         self._update_versions(session, [result])
         return blocks
 
@@ -474,14 +598,18 @@ class ChatOrchestrator:
         parsed: NLUResult,
     ) -> list[ChatBlock]:
         if parsed.confidence < 0.45:
-            return [ClarificationBlock(text=text("clarify_change"))]
-        if (
-            parsed.intent == Intent.EXPLAIN
-            and not parsed.scholarship_mentions
-            and not session.versions
-            and not session.last_proposal_id
-        ):
-            return [ClarificationBlock(text=text("clarify_no_context"))]
+            key = "clarify_change" if parsed.changes else "clarify_topic"
+            return [ClarificationBlock(text=text(key))]
+        if parsed.intent == Intent.EXPLAIN and not parsed.scholarship_mentions:
+            if session.last_check_scope == "open":
+                return [TextBlock(text=text("explain_open")), *await self._open_scholarships(db)]
+            if session.last_check_scope in ("all", "saved"):
+                results = await self._evaluate_saved(
+                    db, user_id, session, scope=session.last_check_scope
+                )
+                return [TextBlock(text=text("explain_" + session.last_check_scope)), *results]
+            if not session.last_scholarship_id:
+                return [ClarificationBlock(text=text("clarify_no_context"))]
         if parsed.intent == Intent.HELP:
             return [TextBlock(text=text("help"))]
         if parsed.intent == Intent.OUT_OF_SCOPE:
@@ -500,14 +628,26 @@ class ChatOrchestrator:
             if match.scholarship:
                 scholarship_ids = [match.scholarship.id]
             else:
+                if not match.options:
+                    return [ClarificationBlock(text=text("no_match"))]
                 return [
                     ClarificationBlock(
                         text=text("clarify_scholarship"),
                         options=[{"id": item.id, "label": item.title} for item in match.options],
                     )
                 ]
-        elif parsed.intent == Intent.EXPLAIN and len(session.versions) == 1:
-            scholarship_ids = list(session.versions)
+        elif session.last_scholarship_id and (
+            parsed.intent == Intent.EXPLAIN
+            or (parsed.intent == Intent.LIST_MISSING and not parsed.scope)
+        ):
+            scholarship_ids, errors = await self._ids_for_action(
+                db,
+                ChatCheckAction(
+                    kind="choose_scholarship", scholarship_id=session.last_scholarship_id
+                ),
+            )
+            if errors:
+                return errors
 
         if parsed.intent in (Intent.WHAT_IF, Intent.PROPOSE_CHANGE) and parsed.mode == "unclear":
             return [ClarificationBlock(text=text("clarify_mode"))]
@@ -557,6 +697,11 @@ class ChatOrchestrator:
             )
             drift = self._impact_drift(session, result)
             self._remember_impact_versions(session, result)
+            if overrides.model_fields_set == {"cgpa"} and overrides.cgpa is not None:
+                session.previous_cgpa_scope = (
+                    scope,
+                    scholarship_ids[0] if scope == "named" else None,
+                )
             blocks: list[ChatBlock] = [
                 NoticeBlock(code="version_updated", text=text("updated")) for _ in drift
             ]
@@ -577,7 +722,13 @@ class ChatOrchestrator:
                 blocks = [NoticeBlock(code="version_updated", text=text("updated")) for _ in drift]
                 if parsed.intent == Intent.LIST_MISSING:
                     blocks.append(TextBlock(text=missing_data_text(result)))
-                blocks.append(evaluation_card(result, now=self.clock()))
+                blocks.append(
+                    evaluation_card(
+                        result, now=self.clock(), explain=parsed.intent == Intent.EXPLAIN
+                    )
+                )
+                session.last_check_scope = "named"
+                session.last_scholarship_id = result.scholarship_id
                 self._update_versions(session, [result])
                 return blocks
             return await self._evaluate_saved(
@@ -679,6 +830,8 @@ class ChatOrchestrator:
                     TextBlock(text=f"{item.scholarship_title}: {missing_data_text(item)}")
                 )
         blocks.extend(evaluation_blocks(batch, now=self.clock()))
+        session.last_check_scope = scope
+        session.last_scholarship_id = None
         self._update_versions(session, batch.items)
         return blocks
 
@@ -709,6 +862,9 @@ class ChatOrchestrator:
     def _remember_impact_versions(
         cls, session: ChatSession, result: EligibilityWhatIfResponse
     ) -> None:
+        session.last_check_scope = None
+        session.last_scholarship_id = None
+        session.previous_cgpa_scope = None
         cls._update_versions(session, [item.after for item in result.items])
         for item in result.unchanged:
             session.versions[item.scholarship_id] = item.version_id
@@ -739,6 +895,8 @@ class ChatOrchestrator:
 
     @staticmethod
     def _response(session: ChatSession, blocks: list[ChatBlock]) -> ChatMessageResponse:
+        if not any(isinstance(block, WhatIfDiffBlock) for block in blocks):
+            session.previous_cgpa_scope = None
         if session.turn_limit_reset_notice:
             blocks = [
                 NoticeBlock(code="session_restarted", text=text("session_limit_reset")),
@@ -748,12 +906,36 @@ class ChatOrchestrator:
         return ChatMessageResponse(
             session_id=session.id,
             blocks=blocks,
-            quick_replies=[
-                {"label": text("quick_check"), "action": "check"},
-                {"label": text("quick_what_if"), "action": "what_if"},
-                {"label": text("quick_help"), "action": "help"},
-            ],
+            quick_replies=ChatOrchestrator._suggestions(session, blocks),
         )
+
+    @staticmethod
+    def _suggestions(session: ChatSession, blocks: list[ChatBlock]) -> list[dict[str, str]]:
+        pending = session.pending_clarification or {}
+        if pending.get("kind") == "mode":
+            actions = ["simulate", "proposal"]
+        elif pending or any(block.type == "proposal_card" for block in blocks):
+            return []
+        elif session.last_scholarship_id:
+            actions = ["deadline", "funding", "apply"]
+            if any(isinstance(block, EligibilityCardBlock) for block in blocks):
+                actions.insert(0, "explain")
+            else:
+                actions.insert(0, "requirements")
+        elif any(isinstance(block, WhatIfDiffBlock) for block in blocks):
+            actions = ["check", "open"]
+        elif any(isinstance(block, EligibilityCardBlock) for block in blocks):
+            actions = ["explain", "what_if", "open"]
+        else:
+            actions = ["open", "all", "check"]
+        return [
+            {
+                "label": text("quick_" + action),
+                "action": action,
+                "message": text("example_what_if" if action == "what_if" else "quick_" + action),
+            }
+            for action in actions
+        ]
 
 
 class ChatServiceUnavailable(RuntimeError):
