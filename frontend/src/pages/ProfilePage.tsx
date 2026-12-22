@@ -645,14 +645,13 @@ export const ProfilePage: React.FC = () => {
       return;
     }
 
-    // For existing profiles, commit ONLY the photo via merge=true so unsaved draft fields are not uploaded
+    // For existing profiles, persist ONLY the photo via merge=true so unsaved draft fields are not uploaded
     const nextSavedExtras: SupplementaryProfileData = {
       ...extras,
       avatarDataUrl: croppedUrl,
     };
     setExtras(nextSavedExtras);
     setExtrasDraft((prev) => ({ ...prev, avatarDataUrl: croppedUrl }));
-    saveSupplementaryProfile(user?.id, nextSavedExtras);
 
     try {
       await updateSupplementaryMutation.mutateAsync({
@@ -662,8 +661,13 @@ export const ProfilePage: React.FC = () => {
         expected_profile_id: profile.id,
         expected_supplementary_hash: profile.supplementary_hash ?? undefined,
       });
+      clearUnsyncedSupplementaryProfile(user?.id);
+      setHasUnsyncedExtras(false);
+      saveSupplementaryProfile(user?.id, nextSavedExtras);
       setStatusMsg("Profile picture cropped and saved to your account.");
     } catch (err) {
+      saveUnsyncedSupplementaryProfile(user?.id, nextSavedExtras);
+      setHasUnsyncedExtras(true);
       setApiError(parseProfileApiError(err));
     }
   };

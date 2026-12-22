@@ -1,5 +1,9 @@
 services:
+  # Optional local PostgreSQL container — disabled by default so developers connect
+  # to the shared Supabase PostgreSQL database configured in `.env`.
+  # Run `docker compose --profile local-db up` only for offline local-only testing.
   db:
+    profiles: ["local-db"]
     image: postgres:16-alpine
     container_name: scholarpal-db
     environment:
@@ -26,12 +30,18 @@ services:
       dockerfile: backend/Dockerfile
     container_name: scholarpal-backend
     environment:
-      POSTGRES_SERVER: db
-      POSTGRES_PORT: 5432
+      SUPABASE_URL: ${SUPABASE_URL:-}
+      POSTGRES_SERVER: ${POSTGRES_SERVER:-}
+      POSTGRES_PORT: ${POSTGRES_PORT:-5432}
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
-      POSTGRES_DB: ${POSTGRES_DB:-scholarpal}
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-scholarpal}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+      POSTGRES_DB: ${POSTGRES_DB:-postgres}
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env to your shared Supabase PostgreSQL connection string}
+      DB_SSL_MODE: ${DB_SSL_MODE:-auto}
+      DB_USE_PGBOUNCER: ${DB_USE_PGBOUNCER:-false}
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-5}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-10}
+      DB_POOL_RECYCLE_SECONDS: ${DB_POOL_RECYCLE_SECONDS:-300}
       ENVIRONMENT: ${ENVIRONMENT:-development}
       RUN_MIGRATIONS: "true"
       SEED_DATA: ${SEED_DATA:-true}
@@ -94,9 +104,6 @@ services:
       - "9000:8000"
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    depends_on:
-      db:
-        condition: service_healthy
     networks:
       - scholarpal-net
     healthcheck:
@@ -114,9 +121,15 @@ services:
     container_name: scholarpal-scheduler
     command: ["python", "-m", "app.jobs.runner"]
     environment:
-      POSTGRES_SERVER: db
-      POSTGRES_PORT: 5432
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-scholarpal}
+      SUPABASE_URL: ${SUPABASE_URL:-}
+      POSTGRES_SERVER: ${POSTGRES_SERVER:-}
+      POSTGRES_PORT: ${POSTGRES_PORT:-5432}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+      POSTGRES_DB: ${POSTGRES_DB:-postgres}
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env to your shared Supabase PostgreSQL connection string}
+      DB_SSL_MODE: ${DB_SSL_MODE:-auto}
+      DB_USE_PGBOUNCER: ${DB_USE_PGBOUNCER:-false}
       ENVIRONMENT: ${ENVIRONMENT:-development}
       SECRET_KEY: ${SECRET_KEY:-change-this-in-production-super-secret-key-at-least-32-bytes-long}
       SCHEDULER_INTERVAL_SECONDS: ${SCHEDULER_INTERVAL_SECONDS:-60}

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
   Bell,
@@ -102,16 +102,32 @@ export const SidebarNav: React.FC = () => {
     }
   });
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
-  const [profileExtras, setProfileExtras] = useState(() =>
+  const { data: sidebarProfile } = useMyProfile(Boolean(user) && user?.role !== "administrator");
+  const [cachedExtras, setCachedExtras] = useState(() =>
     loadSupplementaryProfile(user?.id)
   );
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    const sync = () => setProfileExtras(loadSupplementaryProfile(user?.id));
+    const sync = () => setCachedExtras(loadSupplementaryProfile(user?.id));
     sync();
     return subscribeProfileMediaChanges(sync);
   }, [user?.id]);
+
+  const profileExtras = useMemo(() => {
+    if (
+      sidebarProfile &&
+      user?.id &&
+      sidebarProfile.user_id === user.id &&
+      !hasUnsyncedSupplementaryProfile(user.id) &&
+      sidebarProfile.supplementary_data &&
+      typeof sidebarProfile.supplementary_data === "object" &&
+      Object.keys(sidebarProfile.supplementary_data as Record<string, unknown>).length > 0
+    ) {
+      return normalizeSupplementaryProfile(sidebarProfile.supplementary_data);
+    }
+    return cachedExtras;
+  }, [sidebarProfile, user?.id, cachedExtras]);
 
   useEffect(() => {
     setAccountMenuOpen(false);

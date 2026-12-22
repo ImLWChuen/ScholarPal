@@ -28,13 +28,21 @@ class Settings(BaseSettings):
     API_V1_STR: str = "/api/v1"
     ENVIRONMENT: str = "development"
 
-    # Database
+    # Database (Shared Supabase PostgreSQL or local PostgreSQL)
+    SUPABASE_URL: str | None = None
     POSTGRES_SERVER: str | None = None
     POSTGRES_PORT: int = 5432
     POSTGRES_USER: str = "postgres"
     POSTGRES_PASSWORD: str = "postgres"
-    POSTGRES_DB: str = "scholarpal"
+    POSTGRES_DB: str = "postgres"
     DATABASE_URL: str = DEFAULT_DATABASE_URL
+    DB_SSL_MODE: Literal["auto", "disable", "require", "verify-ca", "verify-full"] = "auto"
+    DB_SSL_ROOT_CERT: str | None = None
+    DB_USE_PGBOUNCER: bool = False
+    DB_POOL_SIZE: int = Field(default=5, ge=1, le=50)
+    DB_MAX_OVERFLOW: int = Field(default=10, ge=0, le=100)
+    DB_POOL_RECYCLE_SECONDS: int = Field(default=300, ge=30)
+    DB_CONNECT_TIMEOUT_SECONDS: int = Field(default=15, ge=3)
 
     # Operational & Startup flags
     RUN_MIGRATIONS: bool = False
@@ -251,34 +259,69 @@ class Settings(BaseSettings):
     @model_validator(mode="before")
     @classmethod
     def assemble_database_url(cls, values: dict[str, Any]) -> dict[str, Any]:
-        if isinstance(values, dict):
-            server = values.get("POSTGRES_SERVER")
-            db_url = values.get("DATABASE_URL")
+        if not isinstance(values, dict):
+            return values
 
-            if server:
-                is_default = (not db_url) or (db_url == DEFAULT_DATABASE_URL)
-                is_localhost = False
-                if db_url and not is_default:
-                    try:
-                        parsed = make_url(db_url)
-                        is_localhost = parsed.host in ("localhost", "127.0.0.1")
-                    except Exception:
-                        pass
+        server = (values.get("POSTGRES_SERVER") or "").strip() or None
+        raw_db_url = (values.get("DATABASE_URL") or "").strip()
 
-                if is_default or is_localhost:
-                    user = values.get("POSTGRES_USER", "postgres")
-                    pwd = values.get("POSTGRES_PASSWORD", "postgres")
-                    port = values.get("POSTGRES_PORT", 5432)
-                    db = values.get("POSTGRES_DB", "scholarpal")
-                    url = URL.create(
-                        drivername="postgresql+asyncpg",
-                        username=user,
-                        password=pwd,
-                        host=server,
-                        port=int(port) if port else None,
-                        database=db,
-                    )
-                    values["DATABASE_URL"] = url.render_as_string(hide_password=False)
+        # Normalize standard postgres:// or postgresql:// connection strings (e.g. Supabase)
+        if raw_db_url.startswith("postgres://"):
+            raw_db_url = "postgresql+asyncpg://" + raw_db_url[len("postgres://") :]
+        elif raw_db_url.startswith("postgresql://"):
+            raw_db_url = "postgresql+asyncpg://" + raw_db_url[len("postgresql://") :]
+
+        is_default = (not raw_db_url) or (raw_db_url == DEFAULT_DATABASE_URL)
+        is_localhost = False
+        if raw_db_url and not is_default:
+            try:
+                parsed_existing = make_url(raw_db_url)
+                is_localhost = parsed_existing.host in ("localhost", "127.0.0.1")
+            except Exception:
+                pass
+
+        # Only synthesize from POSTGRES_* when DATABASE_URL is unset/default/localhost.
+        # An explicit remote DATABASE_URL (such as Supabase) always takes precedence.
+        if server and (is_default or is_localhost):
+            user = values.get("POSTGRES_USER") or "postgres"
+            pwd = values.get("POSTGRES_PASSWORD") or "postgres"
+            port = values.get("POSTGRES_PORT") or 5432
+            db = values.get("POSTGRES_DB") or "postgres"
+            url = URL.create(
+                drivername="postgresql+asyncpg",
+                username=user,
+                password=pwd,
+                host=server,
+                port=int(port) if port else None,
+                database=db,
+            )
+            raw_db_url = url.render_as_string(hide_password=False)
+
+        # Strip asyncpg-incompatible query params (?sslmode=..., ?pgbouncer=true) into settings
+        if raw_db_url and raw_db_url.startswith("postgresql+asyncpg://"):
+            try:
+                parsed = make_url(raw_db_url)
+                query = dict(parsed.query)
+                changed = False
+                if "sslmode" in query:
+                    raw_ssl = str(query.pop("sslmode")).strip().lower()
+                    if raw_ssl in {"disable", "require", "verify-ca", "verify-full"} and not (
+                        values.get("DB_SSL_MODE") and values.get("DB_SSL_MODE") != "auto"
+                    ):
+                        values["DB_SSL_MODE"] = raw_ssl
+                    changed = True
+                if "pgbouncer" in query:
+                    raw_pgb = str(query.pop("pgbouncer")).strip().lower()
+                    if raw_pgb in {"1", "true", "yes"}:
+                        values["DB_USE_PGBOUNCER"] = True
+                    changed = True
+                if changed:
+                    raw_db_url = parsed.set(query=query).render_as_string(hide_password=False)
+            except Exception:
+                pass
+
+        if raw_db_url:
+            values["DATABASE_URL"] = raw_db_url
 
         return values
 
