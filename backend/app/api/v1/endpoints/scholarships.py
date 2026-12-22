@@ -17,6 +17,7 @@ router = APIRouter()
 @router.get("", response_model=list[ScholarshipRead])
 async def list_published_scholarships(
     limit: int = Query(default=100, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
     study_level: str | None = Query(
         default=None,
         description=(
@@ -42,6 +43,7 @@ async def list_published_scholarships(
         return await list_published_catalogue(
             db,
             limit=limit,
+            offset=offset,
             study_level=study_level,
             destination=destination,
             include_closed=include_closed,

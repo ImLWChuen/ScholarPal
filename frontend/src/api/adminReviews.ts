@@ -259,6 +259,7 @@ export interface AdminFileExtractionPreviewDto {
   deadline?: string | null;
   coverage_details?: AdminCoverageDetailsPatchDto | null;
   study_destinations?: string[];
+  field_restrictions?: Record<string, unknown> | null;
   requirements: DraftRequirementPatchDto[];
   required_documents: DraftRequiredDocumentPatchDto[];
   warnings: string[];
@@ -269,9 +270,11 @@ interface AdminDraftContentFieldsDto {
   clear_deadline?: boolean;
   coverage_details?: AdminCoverageDetailsPatchDto | Record<string, unknown>;
   study_destinations?: string[];
+  field_restrictions?: Record<string, unknown>;
   requirements?: DraftRequirementPatchDto[];
   required_documents?: DraftRequiredDocumentPatchDto[];
   attached_document?: AdminAttachedSourceDocumentDto | null;
+  attached_documents?: AdminAttachedSourceDocumentDto[];
 }
 
 export interface AdminReviewDraftUpdateRequestDto extends AdminDraftContentFieldsDto {

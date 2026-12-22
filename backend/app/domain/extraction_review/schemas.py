@@ -781,6 +781,7 @@ class AdminFileExtractionPreviewResponse(BaseModel):
     deadline: datetime | None = None
     coverage_details: ExtractedCoverageDetails | None = None
     study_destinations: list[str] = Field(default_factory=list)
+    field_restrictions: ExtractedFieldRestrictions | None = None
     requirements: list[ExtractedRequirement] = Field(default_factory=list)
     required_documents: list[ExtractedRequiredDocument] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
@@ -801,7 +802,20 @@ class _AdminDraftFieldsBase(BaseModel):
     study_destinations: list[str] | None = None
     field_restrictions: ExtractedFieldRestrictions | None = None
     attached_document: AdminAttachedSourceDocument | None = None
+    attached_documents: list[AdminAttachedSourceDocument] = Field(default_factory=list)
     notes: str | None = Field(default=None, max_length=2000)
+
+    def resolved_attached_documents(self) -> list[AdminAttachedSourceDocument]:
+        docs: list[AdminAttachedSourceDocument] = []
+        seen: set[str] = set()
+        for doc in [
+            *self.attached_documents,
+            *([self.attached_document] if self.attached_document is not None else []),
+        ]:
+            if doc.content_hash not in seen:
+                seen.add(doc.content_hash)
+                docs.append(doc)
+        return docs
 
     @field_validator("study_destinations", mode="before")
     @classmethod
@@ -825,11 +839,12 @@ class AdminReviewDraftUpdateRequest(_AdminDraftFieldsBase):
     def validate_patch(self):
         if self.deadline is not None and self.clear_deadline:
             raise ValueError("Choose a deadline or clear it.")
-        if not self.clear_deadline and not any(
-            getattr(self, k) is not None
+        has_payload_field = any(
+            (bool(getattr(self, k)) if k == "attached_documents" else getattr(self, k) is not None)
             for k in self.model_fields_set
             - {"expected_status", "expected_revision", "clear_deadline"}
-        ):
+        )
+        if not self.clear_deadline and not has_payload_field:
             raise ValueError("Supply a draft correction or revision notes.")
         _validate_unique_child_ids(self.requirements, self.required_documents)
         return self
@@ -839,8 +854,8 @@ class AdminClarificationPromoteRequest(_AdminDraftFieldsBase):
     """Administrator-supplied information for creating an unpublished draft."""
 
     application_cycle: str = Field(min_length=1, max_length=64)
-    requirements: list[DraftRequirementPatch] = Field(default_factory=list)
-    required_documents: list[DraftRequiredDocumentPatch] = Field(default_factory=list)
+    requirements: list[DraftRequirementPatch] | None = None
+    required_documents: list[DraftRequiredDocumentPatch] | None = None
 
     @field_validator("application_cycle", mode="before")
     @classmethod

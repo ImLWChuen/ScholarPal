@@ -1036,20 +1036,36 @@ export const ComparisonPage: React.FC = () => {
                   <strong>Service Bond &amp; Obligations</strong>
                   <span className="feature-sub">Post-graduation service bond or commitments</span>
                 </td>
-                {options.map((opt) => (
-                  <td key={`${opt.item_type}:${opt.item_id}`}>
-                    {opt.bond_duration_years === 0 ? (
-                      <Badge variant="success">Bond-Free (0 years)</Badge>
-                    ) : opt.bond_duration_years !== null && opt.bond_duration_years !== undefined ? (
-                      <Badge variant="warning">
-                        {opt.bond_duration_years} year{opt.bond_duration_years === 1 ? "" : "s"} bond
-                      </Badge>
-                    ) : (
-                      <span className="text-muted">Not disclosed</span>
-                    )}
-                    {opt.bond_notes && <p className="cell-note">{opt.bond_notes}</p>}
-                  </td>
-                ))}
+                {options.map((opt) => {
+                  const matchedCov =
+                    opt.item_type === "award_offer"
+                      ? parseScholarshipCoverage(
+                          (opt.offer_id ? offerById.get(opt.offer_id)?.coverage_terms : null) ?? null
+                        )
+                      : parseScholarshipCoverage(
+                          scholarshipById.get(opt.scholarship_id)?.coverage_details ?? null
+                        );
+                  return (
+                    <td key={`${opt.item_type}:${opt.item_id}`}>
+                      {opt.bond_duration_years === 0 || matchedCov.bondRequired === false ? (
+                        <Badge variant="success">
+                          {opt.bond_duration_years === 0 ? "Bond-Free (0 years)" : "Bond-Free"}
+                        </Badge>
+                      ) : opt.bond_duration_years !== null &&
+                        opt.bond_duration_years !== undefined ? (
+                        <Badge variant="warning">
+                          {opt.bond_duration_years} year{opt.bond_duration_years === 1 ? "" : "s"}{" "}
+                          bond
+                        </Badge>
+                      ) : matchedCov.bondRequired === true || matchedCov.bondSummary ? (
+                        <Badge variant="warning">Bond Required</Badge>
+                      ) : (
+                        <span className="text-muted">Not disclosed</span>
+                      )}
+                      {opt.bond_notes && <p className="cell-note">{opt.bond_notes}</p>}
+                    </td>
+                  );
+                })}
               </tr>
 
               <tr>

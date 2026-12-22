@@ -183,7 +183,7 @@ def validate_academic_results_dict(results: Any) -> dict[str, Any] | None:
     if "exam" in results or "subjects" in results:
         from app.domain.academic_results import AcademicResults
 
-        return AcademicResults.model_validate(results).model_dump(mode="json")
+        return AcademicResults.model_validate(results).model_dump(mode="json", exclude_unset=True)
 
     entry_count = 0
 

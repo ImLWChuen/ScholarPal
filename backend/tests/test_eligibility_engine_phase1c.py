@@ -355,6 +355,7 @@ def test_extract_spm_a_count_and_markdown_malay_academic_patterns() -> None:
         )
         == 2
     )
+    # Explicit spm_a_count=None suppresses fallback derivation from subjects/supplementary
     assert (
         extract_spm_a_count(
             {
@@ -365,11 +366,32 @@ def test_extract_spm_a_count_and_markdown_malay_academic_patterns() -> None:
                     {"name": "Math", "grade": "A"},
                     {"name": "Physics", "grade": "B+"},
                 ],
-            }
+            },
+            {"spm_a_count": 9},
         )
-        == 2
+        is None
     )
+    # PSPM (Matriculation) must not be misclassified as SPM; subject score must not be an A-count
+    assert (
+        extract_spm_a_count(
+            {"exam": "PSPM (Matriculation)", "subjects": [{"name": "Math", "grade": "A"}]}
+        )
+        is None
+    )
+    assert extract_spm_a_count({"SPM: Mathematics": 9}) is None
+    assert extract_spm_a_count({"SPM": 9}) == 9
     assert extract_spm_a_count(None, {"spm_a_count": "9A"}) == 9
+    assert (
+        extract_spm_a_count(
+            None,
+            {
+                "academicQualifications": [
+                    {"level": "High School", "examType": "SPM", "gradeOrCgpa": "9As"}
+                ]
+            },
+        )
+        == 9
+    )
     assert (
         extract_spm_a_count(
             None,
@@ -378,24 +400,56 @@ def test_extract_spm_a_count_and_markdown_malay_academic_patterns() -> None:
         == 9
     )
 
+    from app.domain.eligibility_impact.schemas import SimulationOverrides
+    from app.domain.eligibility_impact.whatif import apply_overrides
+
+    pv_supp = ProfileView(
+        spm_a_count=9, supplementary_spm_a_count=9, academic_results={"Mathematics": "A"}
+    )
+    assert (
+        apply_overrides(pv_supp, SimulationOverrides(academic_results={"Physics": "A"})).spm_a_count
+        == 9
+    )
+    pv_from_res = ProfileView(
+        spm_a_count=8, supplementary_spm_a_count=None, academic_results={"SPM": 8}
+    )
+    assert (
+        apply_overrides(
+            pv_from_res, SimulationOverrides(academic_results={"Physics": "A"})
+        ).spm_a_count
+        is None
+    )
+
     from app.services.scholarship_catalogue import _resolve_study_destinations
 
+    assert _resolve_study_destinations(["U.K."], "Award", None, None) == ["United Kingdom"]
+    assert _resolve_study_destinations(["Malaysia and Overseas"], "Award", None, None) == [
+        "Malaysia",
+        "Overseas",
+    ]
     assert _resolve_study_destinations(
         None,
         "Global Scholarship",
         "Eligible for top universities in the U.K. and U.S.A.",
         None,
     ) == ["United Kingdom", "United States"]
+    assert _resolve_study_destinations(
+        None,
+        "UK Award",
+        None,
+        "Where To Study\nUnited Kingdom\nEligibility\nOpen to citizens of Malaysia.",
+    ) == ["United Kingdom"]
 
     text = (
         "Biasiswa Malaysia 2027\n"
         "| Eligibility | Minimum **CGPA of 3.67** in Foundation/STPM |\n"
         "Calon Sarjana: CGPA minimum 3.75 daripada universiti diiktiraf.\n"
         "Calon lepasan SPM sekurang-kurangnya 8A dalam peperiksaan SPM.\n"
+        "SPM applicants must have at least 2 awards and at least 3 A-level subjects.\n"
     )
     extracted = extract_structured_deterministically(text)
     cgpas = sorted(r.value for r in extracted.requirements if r.type.value == "academic_cgpa")
     spms = sorted(r.value for r in extracted.requirements if r.type.value == "academic_spm")
     assert 3.67 in cgpas
     assert 3.75 in cgpas
-    assert 8 in spms
+    assert spms == [8]

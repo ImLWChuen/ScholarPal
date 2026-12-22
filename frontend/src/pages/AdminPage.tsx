@@ -344,6 +344,11 @@ function DraftEditor({detail,busy,cancel,save,promotion = false}: {
     detail.required_documents.map((d) => ({ key: d.id, row: d }))
   );
 
+  const formRef = useRef<HTMLFormElement | null>(null);
+  const [fieldRestrictions, setFieldRestrictions] = useState<Record<string, unknown> | null>(
+    () => (detail.field_restrictions ? (detail.field_restrictions as unknown as Record<string, unknown>) : null)
+  );
+
   function upsertQuickAcademicRule(
     type: "academic_cgpa" | "academic_spm",
     rawValue: string,
@@ -374,13 +379,25 @@ function DraftEditor({detail,busy,cancel,save,promotion = false}: {
       type === "academic_cgpa"
         ? `Minimum CGPA of ${parsed.toFixed(2)}${scope ? ` (${scope})` : ""}`
         : `Minimum ${parsed}As in SPM${scope ? ` (${scope})` : ""}`;
+    const liveFormData = formRef.current ? new FormData(formRef.current) : null;
     setRules((prev) => {
       const scopeKey = (normalizedScope ?? []).join("|");
-      const matchIdx = prev.findIndex(
-        (item) =>
-          item.row?.type === type &&
-          (item.row?.study_level_scope ?? []).join("|") === scopeKey
-      );
+      const matchIdx = prev.findIndex((item) => {
+        const liveType = liveFormData
+          ? String(liveFormData.get(item.key + "-type") ?? "").trim() || item.row?.type
+          : item.row?.type;
+        const liveRawScope = liveFormData
+          ? String(liveFormData.get(item.key + "-scope") ?? "").trim()
+          : (item.row?.study_level_scope ?? []).join(", ");
+        const liveScopeKey = parseDelimitedList(liveRawScope).join("|");
+        return liveType === type && liveScopeKey === scopeKey;
+      });
+      const existingExcerpt =
+        matchIdx >= 0
+          ? (liveFormData
+              ? String(liveFormData.get(prev[matchIdx].key + "-excerpt") ?? "").trim()
+              : "") || prev[matchIdx].row?.source_excerpt
+          : null;
       const nextRow: DraftRequirementPatchDto = {
         id: matchIdx >= 0 ? prev[matchIdx].row?.id : undefined,
         type,
@@ -388,7 +405,7 @@ function DraftEditor({detail,busy,cancel,save,promotion = false}: {
         value: type === "academic_cgpa" ? Math.round(parsed * 100) / 100 : parsed,
         is_mandatory: true,
         is_subjective: false,
-        source_excerpt: (matchIdx >= 0 ? prev[matchIdx].row?.source_excerpt : null) || excerpt,
+        source_excerpt: existingExcerpt || excerpt,
         study_level_scope: normalizedScope,
       };
       if (matchIdx >= 0) {
@@ -412,7 +429,7 @@ function DraftEditor({detail,busy,cancel,save,promotion = false}: {
     kind: "success" | "warning" | "error";
     text: string;
   } | null>(null);
-  const [attachedDoc, setAttachedDoc] = useState<AdminAttachedSourceDocumentDto | null>(null);
+  const [attachedDocs, setAttachedDocs] = useState<AdminAttachedSourceDocumentDto[]>([]);
 
   async function handleExtractFile() {
     if (!uploadFile) {
@@ -443,6 +460,9 @@ function DraftEditor({detail,busy,cancel,save,promotion = false}: {
       if (preview.study_destinations && preview.study_destinations.length > 0) {
         setDestinationsVal((prev) => mergeDelimitedList(prev, preview.study_destinations ?? [], replace));
       }
+      if (preview.field_restrictions && (replace || !fieldRestrictions)) {
+        setFieldRestrictions(preview.field_restrictions);
+      }
 
       const pc = preview.coverage_details;
       if (pc) {
@@ -467,19 +487,25 @@ function DraftEditor({detail,busy,cancel,save,promotion = false}: {
       }
 
       if (preview.requirements.length > 0 || replace) {
+        const ruleSig = (row?: DraftRequirementPatchDto) => {
+          const scopeKey = (row?.study_level_scope ?? [])
+            .map((s) => s.trim().toLowerCase())
+            .filter(Boolean)
+            .sort()
+            .join(",");
+          return `${row?.type}|${row?.operator}|${JSON.stringify(row?.value)}|${scopeKey}`;
+        };
         setRules((prev) => {
           const incoming: EditableRuleRow[] = preview.requirements.map((r) => ({
             key: crypto.randomUUID(),
             row: r,
           }));
           if (replace) return incoming;
-          const seen = new Set(
-            prev.map((x) => `${x.row?.type}|${x.row?.operator}|${JSON.stringify(x.row?.value)}`)
-          );
+          const seen = new Set(prev.map((x) => ruleSig(x.row)));
           return [
             ...prev,
             ...incoming.filter((x) => {
-              const sig = `${x.row?.type}|${x.row?.operator}|${JSON.stringify(x.row?.value)}`;
+              const sig = ruleSig(x.row);
               if (seen.has(sig)) return false;
               seen.add(sig);
               return true;
@@ -508,11 +534,18 @@ function DraftEditor({detail,busy,cancel,save,promotion = false}: {
         });
       }
 
-      setAttachedDoc({
+      const nextAttachment: AdminAttachedSourceDocumentDto = {
         filename: preview.filename,
         source_type: preview.source_type,
         content_hash: preview.content_hash,
         cleaned_text: preview.cleaned_text,
+      };
+      setAttachedDocs((prev) => {
+        if (replace) return [nextAttachment];
+        if (prev.some((doc) => doc.content_hash === nextAttachment.content_hash)) {
+          return prev;
+        }
+        return [...prev, nextAttachment];
       });
 
       const warnSuffix = preview.warnings.length > 0 ? ` Note: ${preview.warnings.join(" ")}` : "";
@@ -621,6 +654,7 @@ function DraftEditor({detail,busy,cancel,save,promotion = false}: {
           is_mandatory: data.has(key + "-mandatory"),
           description: read(key + "-description") || null,
           format_instructions: read(key + "-format") || null,
+          study_level_scope: row?.study_level_scope ?? null,
         })),
       };
       if (hasCoverageValues || hadInitialCoverage) {
@@ -629,8 +663,12 @@ function DraftEditor({detail,busy,cancel,save,promotion = false}: {
       if (parsedDestinations.length > 0 || hadInitialDestinations) {
         payload.study_destinations = parsedDestinations;
       }
-      if (attachedDoc) {
-        payload.attached_document = attachedDoc;
+      if (fieldRestrictions) {
+        payload.field_restrictions = fieldRestrictions;
+      }
+      if (attachedDocs.length > 0) {
+        payload.attached_document = attachedDocs[0];
+        payload.attached_documents = attachedDocs;
       }
       const initialMytDate = toMytDateInputValue(detail.deadline);
       if (!deadline) payload.clear_deadline = true;
@@ -647,7 +685,7 @@ function DraftEditor({detail,busy,cancel,save,promotion = false}: {
   }
 
   return (
-    <form className="review-editor" onSubmit={submit}>
+    <form ref={formRef} className="review-editor" onSubmit={submit}>
       <fieldset disabled={busy || extractingFile}>
         <legend>{promotion ? "Enter missing information" : "Edit draft"}</legend>
 
@@ -2884,9 +2922,11 @@ export const AdminPage: React.FC = () => {
                                 clear_deadline: payload.clear_deadline,
                                 coverage_details: payload.coverage_details,
                                 study_destinations: payload.study_destinations,
+                                field_restrictions: payload.field_restrictions,
                                 requirements: payload.requirements,
                                 required_documents: payload.required_documents,
                                 attached_document: payload.attached_document,
+                                attached_documents: payload.attached_documents,
                                 notes: payload.notes,
                               })}
                             />

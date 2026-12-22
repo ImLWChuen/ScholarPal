@@ -116,13 +116,28 @@ def _merge_profile_update_payload(
     payload = dict(changes)
     if "spm_a_count" in payload:
         spm_val = payload.pop("spm_a_count")
-        base_results = dict(
-            payload.get("academic_results")
-            if isinstance(payload.get("academic_results"), dict)
-            else (profile.academic_results if isinstance(profile.academic_results, dict) else {})
-        )
+        if "academic_results" in payload:
+            raw_override = payload["academic_results"]
+            base_results = dict(raw_override) if isinstance(raw_override, dict) else {}
+        else:
+            base_results = (
+                dict(profile.academic_results) if isinstance(profile.academic_results, dict) else {}
+            )
         if spm_val is None:
-            base_results.pop("spm_a_count", None)
+            without_override = {k: v for k, v in base_results.items() if k != "spm_a_count"}
+            has_fallback = (
+                extract_spm_a_count(
+                    without_override,
+                    profile.supplementary_data
+                    if isinstance(profile.supplementary_data, dict)
+                    else None,
+                )
+                is not None
+            )
+            if has_fallback:
+                base_results["spm_a_count"] = None
+            else:
+                base_results.pop("spm_a_count", None)
         else:
             base_results["spm_a_count"] = int(spm_val)
         payload["academic_results"] = base_results or None

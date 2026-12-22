@@ -28,6 +28,17 @@ def apply_overrides(profile: ProfileView, overrides: SimulationOverrides) -> Pro
         updates["nationality"] = updates["citizenship"]
 
     if "academic_results" in updates and "spm_a_count" not in updates:
-        updates["spm_a_count"] = extract_spm_a_count(updates["academic_results"])
+        new_results = updates["academic_results"]
+        if (
+            isinstance(new_results, dict)
+            and "spm_a_count" in new_results
+            and new_results["spm_a_count"] is None
+        ):
+            updates["spm_a_count"] = None
+        else:
+            derived = extract_spm_a_count(new_results)
+            updates["spm_a_count"] = (
+                derived if derived is not None else profile.supplementary_spm_a_count
+            )
 
     return profile.model_copy(update=updates)

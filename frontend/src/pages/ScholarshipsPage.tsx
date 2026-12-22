@@ -315,37 +315,38 @@ export const ScholarshipsPage: React.FC = () => {
   }, [scholarshipMetaById]);
 
   const destinationOptions = useMemo(() => {
-    const counts = new Map<string, number>();
+    const displayByLower = new Map<string, string>();
+    for (const label of CANONICAL_DESTINATIONS) {
+      displayByLower.set(label.toLowerCase(), label);
+    }
     for (const sch of scholarships) {
-      const seen = new Set<string>();
       for (const raw of sch.study_destinations ?? []) {
         const label = normalizeDestinationLabel(raw);
-        if (!label || seen.has(label)) continue;
-        seen.add(label);
-        counts.set(label, (counts.get(label) ?? 0) + 1);
-      }
-      if (matchesStudyDestination(sch.study_destinations, "Overseas")) {
-        counts.set("Overseas", (counts.get("Overseas") ?? 0) + (seen.has("Overseas") ? 0 : 1));
-      }
-    }
-    const ordered: string[] = [];
-    for (const label of CANONICAL_DESTINATIONS) {
-      if ((counts.get(label) ?? 0) > 0 || destinationFilter === label) {
-        ordered.push(label);
+        if (!label) continue;
+        const key = label.toLowerCase();
+        if (!displayByLower.has(key)) {
+          displayByLower.set(key, label);
+        }
       }
     }
-    for (const label of counts.keys()) {
-      if (!ordered.includes(label)) {
-        ordered.push(label);
+    if (destinationFilter !== "ALL") {
+      const key = destinationFilter.toLowerCase();
+      if (!displayByLower.has(key)) {
+        displayByLower.set(key, destinationFilter);
       }
     }
-    if (destinationFilter !== "ALL" && !ordered.includes(destinationFilter)) {
-      ordered.push(destinationFilter);
+
+    const ordered: { value: string; count: number }[] = [];
+    const selectedLower = destinationFilter !== "ALL" ? destinationFilter.toLowerCase() : "";
+    for (const [key, displayLabel] of displayByLower.entries()) {
+      const count = scholarships.filter((sch) =>
+        matchesStudyDestination(sch.study_destinations, displayLabel)
+      ).length;
+      if (count > 0 || key === selectedLower) {
+        ordered.push({ value: displayLabel, count });
+      }
     }
-    return ordered.map((value) => ({
-      value,
-      count: counts.get(value) ?? 0,
-    }));
+    return ordered;
   }, [scholarships, destinationFilter]);
 
   const filtered = useMemo(() => {
