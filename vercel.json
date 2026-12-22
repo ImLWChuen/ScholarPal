@@ -29,15 +29,7 @@
         "service.py": {
           "excludeFiles": "{tests/**}"
         }
-      },
-      "bindings": [
-        {
-          "type": "service",
-          "service": "backend",
-          "format": "url",
-          "env": "BACKEND_URL"
-        }
-      ]
+      }
     },
     "frontend": {
       "root": "frontend",

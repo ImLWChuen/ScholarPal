@@ -56,9 +56,9 @@ def test_vercel_json_services_rewrites_and_bindings():
             assert isinstance(binding["env"], str) and binding["env"].strip()
 
     backend_bindings = {b["env"]: b["service"] for b in services["backend"]["bindings"]}
-    crawler_bindings = {b["env"]: b["service"] for b in services["crawler"]["bindings"]}
+    crawler_bindings = {b["env"]: b["service"] for b in services["crawler"].get("bindings", [])}
     assert backend_bindings == {"CRAWLER_URL": "crawler"}
-    assert crawler_bindings == {"BACKEND_URL": "backend"}
+    assert crawler_bindings == {}  # Acyclic DAG: no circular crawler -> backend binding
 
     # Validate rewrites: specific before catch-all, crawler stays internal
     rewrites = config["rewrites"]

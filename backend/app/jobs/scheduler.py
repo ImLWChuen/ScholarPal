@@ -385,6 +385,21 @@ async def _launch_remote_crawler_service(
             error=f"Crawler service returned HTTP {resp.status_code}: {detail}",
         )
 
+    raw_retrievals = body.get("retrievals")
+    if isinstance(raw_retrievals, list) and raw_retrievals:
+        async with AsyncSessionLocal() as db:
+            for raw_item in raw_retrievals:
+                if not isinstance(raw_item, dict):
+                    continue
+                try:
+                    ingest_req = RetrievalIngestRequest.model_validate(raw_item)
+                    await ingestion_service.ingest_retrieval(db, ingest_req)
+                except Exception:
+                    logger.exception(
+                        "Failed to ingest retrieval returned by crawler service for source %s",
+                        source.id,
+                    )
+
     exit_code = int(body.get("exit_code", 0))
     error = body.get("error")
     return CrawlLaunchResult(exit_code=exit_code, error=str(error) if error else None)

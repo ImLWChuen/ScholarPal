@@ -1,8 +1,9 @@
 """Internal Vercel Python ASGI entrypoint for the ScholarPal crawler service.
 
 This service stays internal (not exposed via public rewrites in `vercel.json`) and is
-invoked by `backend` over the `CRAWLER_URL` service binding. Scraped snapshots are
-delivered back to `backend` over the `BACKEND_URL` service binding.
+invoked by `backend` over the one-way `CRAWLER_URL` service binding. Scraped retrieval
+payloads are returned directly in the `POST /crawl` response JSON so `backend` can ingest
+them in-process without a circular service binding (`backend -> crawler` DAG only).
 """
 
 from __future__ import annotations
@@ -13,10 +14,11 @@ import hmac
 import json
 import os
 import sys
+import tempfile
+import uuid
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
-from urllib.parse import urljoin
 
 CRAWLER_ROOT = Path(__file__).resolve().parent
 SPIDERS_DIR = CRAWLER_ROOT / "crawler" / "spiders"
@@ -49,17 +51,6 @@ def discover_allowed_spiders(spiders_dir: Path = SPIDERS_DIR) -> set[str]:
                 ):
                     names.add(stmt.value.value.strip())
     return names
-
-
-def resolve_ingestion_url() -> str | None:
-    """Resolve backend ingestion URL from `BACKEND_INGESTION_URL` or Vercel `BACKEND_URL`."""
-    explicit = (os.getenv("BACKEND_INGESTION_URL") or "").strip()
-    if explicit:
-        return explicit
-    backend_url = (os.getenv("BACKEND_URL") or "").strip()
-    if backend_url:
-        return urljoin(backend_url.rstrip("/") + "/", "api/v1/ingestion/retrievals")
-    return None
 
 
 def _expected_token() -> str:
@@ -95,14 +86,31 @@ async def _read_body(receive: Callable[[], Awaitable[dict[str, Any]]]) -> bytes:
     return b"".join(chunks)
 
 
+def _read_captured_retrievals(capture_path: Path) -> list[dict[str, Any]]:
+    if not capture_path.is_file():
+        return []
+    records: list[dict[str, Any]] = []
+    for line in capture_path.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        try:
+            parsed = json.loads(stripped)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(parsed, dict):
+            records.append(parsed)
+    return records
+
+
 async def run_spider_subprocess(
     *,
     source_id: str,
     spider_name: str,
     listing_url: str | None = None,
     portal_key: str | None = None,
-) -> tuple[int, str | None]:
-    """Execute Scrapy spider with `shell=False` and bound backend ingestion URL."""
+) -> tuple[int, str | None, list[dict[str, Any]]]:
+    """Execute Scrapy spider with `shell=False` and capture retrieval payloads for RPC return."""
     cmd = [
         sys.executable,
         "-m",
@@ -117,30 +125,36 @@ async def run_spider_subprocess(
     if portal_key and spider_name == "generic_malaysia":
         cmd.extend(["-a", f"portal_key={portal_key}"])
 
+    capture_path = Path(tempfile.gettempdir()) / f"scholarpal_crawl_{uuid.uuid4().hex}.jsonl"
     env = os.environ.copy()
-    ingestion_url = resolve_ingestion_url()
-    if ingestion_url:
-        env["BACKEND_INGESTION_URL"] = ingestion_url
-    token = _expected_token()
-    if token:
-        env["BACKEND_INGESTION_TOKEN"] = token
+    env.pop("BACKEND_INGESTION_URL", None)
+    env.pop("BACKEND_URL", None)
+    env["CRAWLER_CAPTURE_PATH"] = str(capture_path)
 
-    proc = await asyncio.create_subprocess_exec(
-        *cmd,
-        cwd=str(CRAWLER_ROOT),
-        env=env,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    stdout_bytes, stderr_bytes = await proc.communicate()
-    if proc.returncode != 0:
-        err_text = (
-            stderr_bytes.decode("utf-8", errors="replace").strip()
-            or stdout_bytes.decode("utf-8", errors="replace").strip()
-            or f"Scrapy exited with status {proc.returncode}"
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            cwd=str(CRAWLER_ROOT),
+            env=env,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
         )
-        return int(proc.returncode or 1), err_text[-1000:]
-    return 0, None
+        stdout_bytes, stderr_bytes = await proc.communicate()
+        retrievals = _read_captured_retrievals(capture_path)
+        if proc.returncode != 0:
+            err_text = (
+                stderr_bytes.decode("utf-8", errors="replace").strip()
+                or stdout_bytes.decode("utf-8", errors="replace").strip()
+                or f"Scrapy exited with status {proc.returncode}"
+            )
+            return int(proc.returncode or 1), err_text[-1000:], retrievals
+        return 0, None, retrievals
+    finally:
+        try:
+            if capture_path.exists():
+                capture_path.unlink()
+        except OSError:
+            pass
 
 
 async def app(
@@ -156,15 +170,7 @@ async def app(
     path = str(scope.get("path", "/")).rstrip("/") or "/"
 
     if method == "GET" and path in {"/", "/health"}:
-        await _send_json(
-            send,
-            200,
-            {
-                "status": "ok",
-                "service": "crawler",
-                "backend_bound": bool(resolve_ingestion_url()),
-            },
-        )
+        await _send_json(send, 200, {"status": "ok", "service": "crawler"})
         return
 
     if method == "POST" and path == "/crawl":
@@ -224,7 +230,7 @@ async def app(
             )
             return
 
-        exit_code, err = await run_spider_subprocess(
+        exit_code, err, retrievals = await run_spider_subprocess(
             source_id=source_id,
             spider_name=spider_name,
             listing_url=listing_url or None,
@@ -238,6 +244,7 @@ async def app(
                 "exit_code": exit_code,
                 "source_id": source_id,
                 "spider_name": spider_name,
+                "retrievals": retrievals,
                 "error": err,
             },
         )

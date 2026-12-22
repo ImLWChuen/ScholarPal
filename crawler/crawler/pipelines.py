@@ -559,6 +559,7 @@ class BackendSyncPipeline:
         *,
         ingestion_token: str | None = None,
         spool_path: str | Path | None = None,
+        capture_path: str | Path | None = None,
         max_retries: int = 2,
         retry_backoff_seconds: float = 0.5,
         crawler: Any = None,
@@ -575,11 +576,25 @@ class BackendSyncPipeline:
             Path(tempfile.gettempdir()) / "scholarpal_ingestion_spool.jsonl"
         )
         self.spool_path = Path(spool_path) if spool_path is not None else Path(default_spool)
+        raw_capture = (
+            capture_path if capture_path is not None else os.getenv("CRAWLER_CAPTURE_PATH")
+        )
+        self.capture_path: Path | None = (
+            Path(raw_capture) if raw_capture and str(raw_capture).strip() else None
+        )
         self.max_retries = max(0, max_retries)
         self.retry_backoff_seconds = max(0.0, retry_backoff_seconds)
         self._crawler = crawler
         self.failed_deliveries = 0
         self.items_seen = 0
+
+    def _append_capture(self, payload: dict[str, Any]) -> None:
+        """Append retrieval payload to JSONL capture file for direct RPC return to backend."""
+        if self.capture_path is None:
+            return
+        self.capture_path.parent.mkdir(parents=True, exist_ok=True)
+        with self.capture_path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(payload, sort_keys=True) + "\n")
 
     @classmethod
     def from_crawler(cls, crawler) -> BackendSyncPipeline:
@@ -606,7 +621,7 @@ class BackendSyncPipeline:
         if (
             active_spider is not None
             and self.items_seen == 0
-            and self.ingestion_url
+            and (self.ingestion_url or self.capture_path is not None)
             and getattr(active_spider, "source_id", None)
         ):
             start_urls = getattr(active_spider, "start_urls", None) or []
@@ -625,11 +640,14 @@ class BackendSyncPipeline:
                 "crawled_at": datetime.now(UTC).isoformat(),
             }
             payload = self.build_retrieval_payload(zero_item)
-            ok, retryable, _ = self._post_with_retry(payload)
-            if not ok:
-                if retryable:
-                    self._append_spool(payload)
-                self._record_delivery_failure()
+            if self.capture_path is not None:
+                self._append_capture(payload)
+            if self.ingestion_url:
+                ok, retryable, _ = self._post_with_retry(payload)
+                if not ok:
+                    if retryable:
+                        self._append_spool(payload)
+                    self._record_delivery_failure()
 
         if self._crawler is not None and self.failed_deliveries > 0:
             self._crawler.stats.set_value("finish_reason_error", True)
@@ -801,7 +819,7 @@ class BackendSyncPipeline:
         status = item.get("retrieval_status") or ("failed" if item.get("error") else "success")
         logger.info(f"Processed {status} retrieval from {source_url}")
 
-        if not self.ingestion_url:
+        if not self.ingestion_url and self.capture_path is None:
             return item
 
         if not item.get("source_id"):
@@ -809,9 +827,12 @@ class BackendSyncPipeline:
             return item
 
         payload = self.build_retrieval_payload(item)
-        ok, retryable, _status_code = self._post_with_retry(payload)
-        if not ok:
-            if retryable:
-                self._append_spool(payload)
-            self._record_delivery_failure()
+        if self.capture_path is not None:
+            self._append_capture(payload)
+        if self.ingestion_url:
+            ok, retryable, _status_code = self._post_with_retry(payload)
+            if not ok:
+                if retryable:
+                    self._append_spool(payload)
+                self._record_delivery_failure()
         return item

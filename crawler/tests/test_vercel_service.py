@@ -75,17 +75,30 @@ def test_resolve_backend_ingestion_url_priority(monkeypatch):
     )
 
 
-def test_crawler_service_health_reports_binding_state(monkeypatch):
-    monkeypatch.delenv("BACKEND_INGESTION_URL", raising=False)
-    monkeypatch.delenv("BACKEND_URL", raising=False)
+def test_crawler_service_health_reports_ok():
     status, data = asyncio.run(_call_asgi("GET", "/health"))
     assert status == 200
-    assert data == {"status": "ok", "service": "crawler", "backend_bound": False}
+    assert data == {"status": "ok", "service": "crawler"}
 
-    monkeypatch.setenv("BACKEND_URL", "https://backend.internal.vercel.local")
-    status, data = asyncio.run(_call_asgi("GET", "/health"))
-    assert status == 200
-    assert data["backend_bound"] is True
+
+def test_backend_sync_pipeline_captures_payloads_to_jsonl(tmp_path):
+    capture_file = tmp_path / "capture.jsonl"
+    pipeline = BackendSyncPipeline(ingestion_url="", capture_path=capture_file)
+    pipeline.process_item(
+        {
+            "source_id": "src-kuok",
+            "source_url": "https://kuokfoundation.com/study-awards/",
+            "retrieval_status": "success",
+            "http_status": 200,
+            "extracted_text": "Malaysian students eligible",
+            "content_hash": "abc123",
+        }
+    )
+    lines = capture_file.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1
+    record = json.loads(lines[0])
+    assert record["source_id"] == "src-kuok"
+    assert record["content_hash"] == "abc123"
 
 
 def test_crawler_service_crawl_auth_and_validation(monkeypatch):
@@ -134,7 +147,11 @@ def test_crawler_service_dispatches_allowed_spider(monkeypatch):
 
     async def fake_run_spider(**kwargs):
         called.update(kwargs)
-        return 0, None
+        return (
+            0,
+            None,
+            [{"source_id": "src-kuok", "url": "https://kuokfoundation.com/study-awards/"}],
+        )
 
     monkeypatch.setattr(crawler_service, "run_spider_subprocess", fake_run_spider)
 
@@ -155,6 +172,7 @@ def test_crawler_service_dispatches_allowed_spider(monkeypatch):
     )
     assert status == 200
     assert data["exit_code"] == 0
+    assert len(data["retrievals"]) == 1
     assert called == {
         "source_id": "src-kuok",
         "spider_name": "generic_malaysia",
