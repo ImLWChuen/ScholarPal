@@ -12,7 +12,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 from typing_extensions import TypedDict
 
 from app.domain.common_validators import (
@@ -361,11 +361,17 @@ class ExtractedRequirement(BaseModel):
 
     @field_validator("value", mode="before")
     @classmethod
-    def reject_boolean_cgpa(cls, value: Any) -> Any:
+    def validate_raw_requirement_value(cls, value: Any, info: ValidationInfo) -> Any:
         # A typed numeric union can coerce a nested JSON boolean before range validation.
         if isinstance(value, dict):
             if isinstance(value.get("cgpa"), bool):
                 raise ValueError("CGPA must be a finite number, got boolean.")
+            if info.data.get("type") == RequirementType.ACADEMIC_SPM:
+                extra_keys = set(value) - {"count", "min_grade"}
+                if extra_keys:
+                    raise ValueError(
+                        f"Unsupported keys for academic_spm: {', '.join(sorted(extra_keys))}."
+                    )
             if isinstance(value.get("count"), bool):
                 raise ValueError("SPM count must be an integer, got boolean.")
         return value
@@ -404,12 +410,6 @@ class ExtractedRequirement(BaseModel):
             if req_type == RequirementType.ACADEMIC_CGPA.value:
                 self.value = validate_cgpa_range(self.value)
             elif req_type == RequirementType.ACADEMIC_SPM.value and isinstance(self.value, dict):
-                allowed_keys = {"count", "min_grade"}
-                extra_keys = set(self.value.keys()) - allowed_keys
-                if extra_keys:
-                    raise ValueError(
-                        f"Unsupported keys for academic_spm: {', '.join(sorted(extra_keys))}."
-                    )
                 count = _parse_non_negative_exact_int(self.value.get("count"), "count")
                 if count > 20:
                     raise ValueError("SPM count cannot exceed 20.")

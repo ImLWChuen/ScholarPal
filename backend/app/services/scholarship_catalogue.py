@@ -387,6 +387,14 @@ def _resolve_study_destinations(
                     and not _STUDY_LOCATION_OVERRIDE_RE.search(candidate)
                 ):
                     break
+                # Accept country lists, but stop before unrelated residence or eligibility prose.
+                remainder = candidate
+                for _, pattern in _DESTINATION_PATTERNS:
+                    remainder = pattern.sub(" ", remainder)
+                remainder = _OVERSEAS_HINT_RE.sub(" ", remainder)
+                remainder = re.sub(r"\b(?:and|or|dan|atau)\b", "", remainder, flags=re.IGNORECASE)
+                if re.search(r"\w", remainder) and not _STUDY_LOCATION_LINE_RE.search(candidate):
+                    break
                 location_lines.append(raw_lines[lookahead])
                 captured += 1
                 lookahead += 1

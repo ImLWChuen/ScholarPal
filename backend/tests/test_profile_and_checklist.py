@@ -1300,3 +1300,32 @@ async def test_supplementary_profile_persistence_and_rule6_guard(
             )
         ).all()
         assert len(logs) == 2
+
+
+@pytest.mark.asyncio
+async def test_supplementary_edit_reassesses_before_commit(
+    async_client, seeded_student, monkeypatch
+):
+    headers = {"Authorization": f"Bearer {seeded_student['token_a']}"}
+    created = await async_client.post(
+        "/api/v1/profiles", headers=headers, json={"study_level": "Undergraduate", "cgpa": 3.7}
+    )
+    assert created.status_code == 201
+    calls = []
+
+    async def record_reassessment(db, *, user_id, proposal_id, before_profile, after_profile):
+        assert db.in_transaction()
+        assert user_id == seeded_student["user_a_id"]
+        assert proposal_id.startswith("supplementary_")
+        calls.append((before_profile.spm_a_count, after_profile.spm_a_count))
+
+    monkeypatch.setattr(
+        "app.services.reassessment_service.reassess_after_profile_change", record_reassessment
+    )
+    response = await async_client.put(
+        "/api/v1/profiles/me/supplementary",
+        headers=headers,
+        json={"supplementary_data": {"spm_a_count": 7}},
+    )
+    assert response.status_code == 200, response.text
+    assert calls == [(None, 7)]

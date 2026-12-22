@@ -10,6 +10,14 @@ from app.domain.eligibility_impact.registry import (
 from app.domain.eligibility_impact.schemas import SimulationOverrides
 
 
+def explicit_spm_breakdown(results: object, total: int | None) -> dict[str, int] | None:
+    """A total override can only retain matching tiers supplied in the same edit."""
+    if total is None or not isinstance(results, dict):
+        return None
+    tiers = extract_spm_grade_breakdown({"spm_grade_breakdown": results.get("spm_grade_breakdown")})
+    return tiers if tiers is not None and sum(tiers.values()) == total else None
+
+
 def apply_overrides(profile: ProfileView, overrides: SimulationOverrides) -> ProfileView:
     """Return a copied profile view; explicit null values clear both canonical and alias fields."""
 
@@ -31,31 +39,18 @@ def apply_overrides(profile: ProfileView, overrides: SimulationOverrides) -> Pro
     elif "citizenship" in updates and "nationality" not in updates:
         updates["nationality"] = updates["citizenship"]
 
-    if "spm_a_count" in updates and "academic_results" not in updates:
-        # Plain total override clears stale breakdown so tiered checks stay honest.
-        updates["spm_grade_breakdown"] = None
-
-    if "academic_results" in updates:
-        new_results = updates["academic_results"]
-        is_explicit_clear = (
-            isinstance(new_results, dict)
-            and "spm_a_count" in new_results
-            and new_results["spm_a_count"] is None
-        )
-        if "spm_a_count" not in updates:
-            if is_explicit_clear:
-                updates["spm_a_count"] = None
-            else:
-                derived = extract_spm_a_count(new_results)
-                updates["spm_a_count"] = (
-                    derived if derived is not None else profile.supplementary_spm_a_count
-                )
-        if is_explicit_clear:
-            updates["spm_grade_breakdown"] = None
-        else:
-            derived_bd = extract_spm_grade_breakdown(new_results)
-            updates["spm_grade_breakdown"] = (
-                derived_bd if derived_bd is not None else profile.supplementary_spm_grade_breakdown
-            )
+    if "spm_a_count" in updates:
+        total = updates["spm_a_count"]
+        results = updates.get("academic_results")
+        breakdown = explicit_spm_breakdown(results, total)
+        updates["spm_grade_breakdown"] = breakdown
+    elif "academic_results" in updates:
+        results = updates["academic_results"]
+        supplementary = {
+            "spm_a_count": profile.supplementary_spm_a_count,
+            "spm_grade_breakdown": profile.supplementary_spm_grade_breakdown,
+        }
+        updates["spm_a_count"] = extract_spm_a_count(results, supplementary)
+        updates["spm_grade_breakdown"] = extract_spm_grade_breakdown(results, supplementary)
 
     return profile.model_copy(update=updates)

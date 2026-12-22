@@ -191,7 +191,7 @@ make docker-up
 On container startup, `entrypoint.sh`:
 1. Waits for `scholarpal-db` health check to pass.
 2. Runs database migrations automatically when `RUN_MIGRATIONS=true`.
-3. Seeds initial Malaysian scholarship data and deterministic eligibility rules when `SEED_DATA=true` via `python -m app.core.seed`.
+3. With `SEED_DATA=true`, startup seeds scholarship sources only by default. Set `SEED_INCLUDE_DEMO=true` as well to load demo scholarships and eligibility rules.
 
 ---
 

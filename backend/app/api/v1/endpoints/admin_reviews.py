@@ -220,7 +220,7 @@ async def clone_version_to_draft(
     current_admin: User = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
-    """Copy-on-write clone of an approved/archived version into a brand-new editable draft."""
+    """Resume a personal editable clone or create a new draft. Rollbacks are separate."""
     try:
         return await review_repository.clone_published_to_draft(
             db,

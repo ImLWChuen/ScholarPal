@@ -214,10 +214,16 @@ async def update_my_supplementary_profile(
         ip_address=get_client_ip(request),
         commit=False,
     )
+    if after_elig_inputs != before_elig_inputs:
+        await reassess_after_profile_change(
+            db,
+            user_id=current_user.id,
+            proposal_id=f"supplementary_{uuid.uuid4().hex}",
+            before_profile=before_view,
+            after_profile=after_view,
+        )
     await db.commit()
     await db.refresh(profile)
-    if after_elig_inputs != before_elig_inputs:
-        await reassess_after_profile_change(db, user_id=current_user.id)
     return profile
 
 

@@ -429,9 +429,10 @@ export function extractSpmBreakdownFromAcademicResults(
   academicResults: Record<string, unknown> | null | undefined
 ): SpmGradeBreakdown | null {
   if (!academicResults || typeof academicResults !== "object") return null;
-  if ("spm_a_count" in academicResults && academicResults.spm_a_count === null) return null;
+  if (isExplicitSpmClear(academicResults)) return null;
   const explicit = coerceSpmBreakdownObject(academicResults.spm_grade_breakdown);
   if (explicit) return explicit;
+  if (academicResults.spm_a_count != null) return null;
   const exam = typeof academicResults.exam === "string" ? academicResults.exam.trim() : "";
   const subjects = academicResults.subjects;
   if (SPM_TOKEN_RE.test(exam) && Array.isArray(subjects) && subjects.length > 0) {

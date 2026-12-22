@@ -426,7 +426,7 @@ function buildDraftFromProfile(
     state_of_origin: profile?.state_of_origin ?? "",
     study_level: profile?.study_level ?? StudyLevel.UNDERGRADUATE,
     cgpaDraft: profile?.cgpa != null ? String(profile.cgpa) : "",
-    spmACountDraft: spmCount != null ? String(spmCount) : "",
+    spmACountDraft: !spmBreakdown && spmCount != null ? String(spmCount) : "",
     spmAPlusDraft: spmBreakdown ? String(spmBreakdown.a_plus) : "",
     spmASolidDraft: spmBreakdown ? String(spmBreakdown.a) : "",
     spmAMinusDraft: spmBreakdown ? String(spmBreakdown.a_minus) : "",
@@ -1922,6 +1922,28 @@ export const ProfilePage: React.FC = () => {
               </div>
               {showEditMode ? (
                 <div style={{ display: "flex", flexDirection: "column", gap: "0.35rem" }}>
+                  <label className="lg-about-label">
+                    Total As (if you don’t know the breakdown)
+                    <input
+                      type="number"
+                      min="0"
+                      max="20"
+                      step="1"
+                      className="lg-about-input"
+                      value={draft.spmACountDraft}
+                      onChange={(event) => {
+                        const total = event.target.value;
+                        setDraft((previous) => ({
+                          ...previous,
+                          spmACountDraft: total,
+                          spmAPlusDraft: "",
+                          spmASolidDraft: "",
+                          spmAMinusDraft: "",
+                        }));
+                      }}
+                    />
+                  </label>
+                  <span>Or enter the breakdown by grade</span>
                   <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: "0.45rem" }}>
                     <label style={{ display: "flex", flexDirection: "column", gap: "0.18rem", fontSize: "0.75rem", color: "#5c574e" }}>
                       <span>A+</span>
@@ -1986,7 +2008,7 @@ export const ProfilePage: React.FC = () => {
                         return `Total: ${sum} As (leave all blank if not applicable)`;
                       }
                       if (draft.spmACountDraft.trim() !== "") {
-                        return `Saved total: ${draft.spmACountDraft} As — enter A+ / A / A- above to specify tiers`;
+                        return `Total: ${draft.spmACountDraft} As (breakdown unknown)`;
                       }
                       return "Optional — enter counts for A+, A, A- (leave blank if Degree/Postgrad)";
                     })()}

@@ -1575,41 +1575,52 @@ export const AdminPage: React.FC = () => {
           skip: targetPage * PAGE_SIZE,
           limit: PAGE_SIZE + 1,
         });
-      if (queueReqIdRef.current !== reqId) return;
-      cacheGenRef.current += 1;
-      const visible = queueItems.slice(0, PAGE_SIZE);
-      if (visible.length === 0 && targetPage > 0) {
-        setPage(targetPage - 1);
-        return;
-      }
-      setHasMoreReviews(queueItems.length > PAGE_SIZE);
-      setReviews(visible);
-      detailsByIdRef.current = {};
-      setDetailsById({});
-      setEditingId(null);
-      setPromotingId(null);
-      setExpandedId(null);
-      const pendingId = pendingExpandIdRef.current;
-      const shouldOpenEditor = pendingId !== null && pendingEditIdRef.current === pendingId;
-      pendingExpandIdRef.current = null;
-      pendingEditIdRef.current = null;
-      if (pendingId && visible.some((row) => row.id === pendingId)) {
-        if (shouldOpenEditor) {
-          setEditingId(pendingId);
+        if (queueReqIdRef.current !== reqId) return;
+        const visible = queueItems.slice(0, PAGE_SIZE);
+        const pendingId = pendingExpandIdRef.current;
+        const shouldOpenEditor = pendingId !== null && pendingEditIdRef.current === pendingId;
+        const found = visible.some((item) => item.id === pendingId);
+        if (shouldOpenEditor && !found) {
+          // A reused working copy may be older than the first page of drafts.
+          if (queueItems.length > PAGE_SIZE) {
+            setPage(targetPage + 1);
+            return;
+          }
+          setBanner({ kind: "danger", message: "The requested draft is no longer in this queue." });
         }
-        void openReviewDetail(pendingId, true);
+        cacheGenRef.current += 1;
+        if (visible.length === 0 && targetPage > 0) {
+          setPage(targetPage - 1);
+          return;
+        }
+        setHasMoreReviews(queueItems.length > PAGE_SIZE);
+        setReviews(visible);
+        detailsByIdRef.current = {};
+        setDetailsById({});
+        setEditingId(null);
+        setPromotingId(null);
+        setExpandedId(null);
+        pendingExpandIdRef.current = null;
+        pendingEditIdRef.current = null;
+        if (pendingId && found) {
+          if (shouldOpenEditor) {
+            setEditingId(pendingId);
+          }
+          void openReviewDetail(pendingId, true);
+        }
+      } catch (err) {
+        if (queueReqIdRef.current !== reqId) return;
+        const msg = err instanceof ApiError ? err.message : "Failed to load admin review queue.";
+        setReviewsError(msg);
+        throw err;
+      } finally {
+        if (queueReqIdRef.current === reqId) {
+          setLoadingReviews(false);
+        }
       }
-    } catch (err) {
-      if (queueReqIdRef.current !== reqId) return;
-      const msg = err instanceof ApiError ? err.message : "Failed to load admin review queue.";
-      setReviewsError(msg);
-      throw err;
-    } finally {
-      if (queueReqIdRef.current === reqId) {
-        setLoadingReviews(false);
-      }
-    }
-  }, [openReviewDetail]);
+    },
+    [openReviewDetail]
+  );
 
   const reloadCurrentQueue = useCallback(
     (overrides?: {
