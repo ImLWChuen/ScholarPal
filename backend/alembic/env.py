@@ -3,13 +3,12 @@ from logging.config import fileConfig
 
 from sqlalchemy import pool
 from sqlalchemy.engine import Connection
-from sqlalchemy.ext.asyncio import async_engine_from_config
 
 # Import all domain models so Alembic autogenerate detects tables
 import app.domain  # noqa: F401
 from alembic import context
 from app.core.config import settings
-from app.core.db import Base
+from app.core.db import Base, create_scholar_async_engine
 
 config = context.config
 
@@ -48,16 +47,12 @@ def do_run_migrations(connection: Connection) -> None:
 
 
 async def run_async_migrations() -> None:
-    """Run migrations in 'online' mode with async engine."""
-    configuration = config.get_section(config.config_ini_section) or {}
-    configuration["sqlalchemy.url"] = (
-        config.get_main_option("sqlalchemy.url") or settings.DATABASE_URL
-    )
-
-    connectable = async_engine_from_config(
-        configuration,
-        prefix="sqlalchemy.",
-        poolclass=pool.NullPool,
+    """Run migrations in 'online' mode with shared async engine config (Supabase TLS-safe)."""
+    target_url = config.get_main_option("sqlalchemy.url") or settings.DATABASE_URL
+    connectable = create_scholar_async_engine(
+        target_url,
+        echo=False,
+        use_null_pool=True,
     )
 
     async with connectable.connect() as connection:

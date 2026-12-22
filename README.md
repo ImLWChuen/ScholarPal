@@ -125,6 +125,7 @@ ScholarPal/
 │   ├── non_negotiable_rules.md # The 8 core invariant rules
 │   ├── modules.md            # Detailed breakdown of the 6 domain modules
 │   ├── setup.md              # Local developer environment setup guide
+│   ├── supabase_migration.md # Shared Supabase PostgreSQL setup, RLS & data migration guide
 │   ├── phase4-frontend-alignment.md # Phase 4 screen/component alignment for teammate review
 │   ├── phase5-evaluation.md # Frozen-split NLU evaluation and live latency run guide
 │   ├── evaluation/SEALED_SET_GUIDE.md # Abstract custody and blind-labelling rules
@@ -162,16 +163,22 @@ ScholarPal/
 
 ---
 
-## ⚡ One-Command Docker Stack
+## ⚡ Shared Supabase Database & Docker Stack
 
-The complete ScholarPal platform (PostgreSQL database, FastAPI backend, background scheduler daemon, and React Nginx frontend) runs with one command:
+All developers connect to the centralized **Supabase PostgreSQL** database configured in their local `.env` file (copied from `.env.example`, never committed to Git). See [docs/supabase_migration.md](docs/supabase_migration.md) for full setup, IPv4 Session Pooler notes, RLS details, and local-to-Supabase data migration instructions.
 
 ```bash
+cp .env.example .env
+# Edit .env and set your shared Supabase DATABASE_URL / POSTGRES_PASSWORD
 docker compose up --build
 ```
 or via Makefile:
 ```bash
 make docker-up
+```
+*(Need an offline local PostgreSQL container instead? Override both `DATABASE_URL` and `DB_SSL_MODE` so `backend` and `scheduler` connect to the local `db` container without SSL:)*
+```bash
+DATABASE_URL=postgresql+asyncpg://postgres:postgres@db:5432/scholarpal DB_SSL_MODE=disable docker compose --profile local-db up --build
 ```
 
 ### Stack Components & Endpoints

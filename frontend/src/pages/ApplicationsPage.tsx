@@ -51,7 +51,9 @@ import { useMyProfile } from "../features/profile/hooks";
 import { ApplicationStage } from "../types";
 import type { ApplicationRead } from "../types/api";
 import {
+  hasUnsyncedSupplementaryProfile,
   loadSupplementaryProfile,
+  normalizeSupplementaryProfile,
   subscribeProfileMediaChanges,
 } from "../utils/profileMedia";
 import { sanitizeExternalPortalUrl } from "../utils/scholarshipCoverage";
@@ -116,16 +118,32 @@ export const ApplicationsPage: React.FC = () => {
   const [hubNotice, setHubNotice] = useState<string | null>(null);
   const [pendingDeleteApp, setPendingDeleteApp] = useState<ApplicationRead | null>(null);
 
-  const [qualifications, setQualifications] = useState(
+  const [cachedQualifications, setCachedQualifications] = useState(
     () => loadSupplementaryProfile(user?.id).academicQualifications
   );
 
   useEffect(() => {
     const sync = () =>
-      setQualifications(loadSupplementaryProfile(user?.id).academicQualifications);
+      setCachedQualifications(loadSupplementaryProfile(user?.id).academicQualifications);
     sync();
     return subscribeProfileMediaChanges(sync);
   }, [user?.id]);
+
+  // Authoritatively prefer server-persisted supplementary_data from PostgreSQL when no local edits are pending
+  const qualifications = useMemo(() => {
+    if (user?.id && hasUnsyncedSupplementaryProfile(user.id)) {
+      return cachedQualifications;
+    }
+    const rawServer = studentProfile?.supplementary_data;
+    if (
+      rawServer &&
+      typeof rawServer === "object" &&
+      Object.keys(rawServer as Record<string, unknown>).length > 0
+    ) {
+      return normalizeSupplementaryProfile(rawServer).academicQualifications;
+    }
+    return cachedQualifications;
+  }, [studentProfile?.supplementary_data, cachedQualifications, user?.id]);
 
   useEffect(() => {
     if (hash === "#checklists") setActiveTab("checklists");

@@ -3,30 +3,34 @@ set -e
 
 echo "==> Starting ScholarPal Backend service..."
 
-# Wait for database availability
+# Wait for database availability (uses shared Supabase TLS / PgBouncer engine config)
 echo "==> Checking database connection..."
 python -c "
-import asyncio, sys, os
-from sqlalchemy.ext.asyncio import create_async_engine
+import asyncio, sys, time
 from sqlalchemy import text
 from app.core.config import settings
+from app.core.db import create_scholar_async_engine
 
 async def check():
-    engine = create_async_engine(settings.DATABASE_URL)
-    try:
-        async with engine.connect() as conn:
-            await conn.execute(text('SELECT 1'))
-        print('==> Database connection successful!')
-        sys.exit(0)
-    except Exception as e:
-        print(f'==> Database not ready yet: {e}')
-        sys.exit(1)
+    engine = create_scholar_async_engine(settings.DATABASE_URL, echo=False, use_null_pool=True)
+    last_err = None
+    for attempt in range(1, 6):
+        try:
+            async with engine.connect() as conn:
+                await conn.execute(text('SELECT 1'))
+            print('==> Database connection successful!')
+            await engine.dispose()
+            sys.exit(0)
+        except Exception as exc:
+            last_err = exc
+            print(f'==> Database connection attempt {attempt}/5 failed: {exc}')
+            await asyncio.sleep(2)
+    await engine.dispose()
+    print(f'==> Could not connect to database after 5 attempts: {last_err}', file=sys.stderr)
+    sys.exit(1)
 
 asyncio.run(check())
-" || {
-    echo "==> Waiting 3 seconds for database..."
-    sleep 3
-}
+"
 
 # Run database migrations if enabled
 if [ "$RUN_MIGRATIONS" = "true" ]; then

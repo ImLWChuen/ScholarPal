@@ -204,6 +204,10 @@ function unsyncedStorageKey(userId?: string | null): string {
   return `sp_profile_extras_unsynced_${userId || "default"}`;
 }
 
+function unsyncedAvatarStorageKey(userId?: string | null): string {
+  return `sp_profile_avatar_unsynced_${userId || "default"}`;
+}
+
 function toSafeString(value: unknown, fallback = ""): string {
   return typeof value === "string" ? value : fallback;
 }
@@ -352,6 +356,39 @@ export function clearUnsyncedSupplementaryProfile(userId?: string | null): void 
   if (typeof window === "undefined") return;
   try {
     window.localStorage.removeItem(unsyncedStorageKey(userId));
+  } catch {
+    // Ignore storage removal errors
+  }
+}
+
+export function loadUnsyncedAvatar(userId?: string | null): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(unsyncedAvatarStorageKey(userId));
+    return raw && raw.startsWith("data:image/") ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveUnsyncedAvatar(
+  userId: string | null | undefined,
+  avatarDataUrl: string
+): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    window.localStorage.setItem(unsyncedAvatarStorageKey(userId), avatarDataUrl);
+    window.dispatchEvent(new CustomEvent(EVENT_NAME));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function clearUnsyncedAvatar(userId?: string | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(unsyncedAvatarStorageKey(userId));
   } catch {
     // Ignore storage removal errors
   }

@@ -51,6 +51,7 @@ import {
 } from "../utils/scholarshipCoverage";
 import {
   AcademicQualificationItem,
+  clearUnsyncedAvatar,
   clearUnsyncedSupplementaryProfile,
   DEFAULT_SUPPLEMENTARY_PROFILE,
   DISABILITY_SEVERITY_OPTIONS,
@@ -62,12 +63,14 @@ import {
   hasUnsyncedSupplementaryProfile,
   LeadershipHighlightItem,
   loadSupplementaryProfile,
+  loadUnsyncedAvatar,
   loadUnsyncedSupplementaryProfile,
   normalizeSupplementaryProfile,
   QUALIFICATION_LEVELS,
   QualificationLevel,
   QualificationStatus,
   saveSupplementaryProfile,
+  saveUnsyncedAvatar,
   saveUnsyncedSupplementaryProfile,
   SupplementaryProfileData,
 } from "../utils/profileMedia";
@@ -546,6 +549,12 @@ export const ProfilePage: React.FC = () => {
   const [hasUnsyncedExtras, setHasUnsyncedExtras] = useState<boolean>(() =>
     hasUnsyncedSupplementaryProfile(user?.id)
   );
+  const [inMemoryPendingExtras, setInMemoryPendingExtras] =
+    useState<SupplementaryProfileData | null>(null);
+  const [pendingUnsyncedAvatar, setPendingUnsyncedAvatar] = useState<string | null>(() =>
+    loadUnsyncedAvatar(user?.id)
+  );
+  const [storageFallbackWarning, setStorageFallbackWarning] = useState<boolean>(false);
 
   const isFirstTimeSetup = profile === null;
   const initials = getUserInitials(effectiveFullName, effectiveEmail);
@@ -553,8 +562,13 @@ export const ProfilePage: React.FC = () => {
 
   useEffect(() => {
     const unsynced = loadUnsyncedSupplementaryProfile(user?.id);
-    const loaded = unsynced ?? loadSupplementaryProfile(user?.id);
+    const pendingAvatar = loadUnsyncedAvatar(user?.id);
+    const baseLoaded = unsynced ?? loadSupplementaryProfile(user?.id);
+    const loaded = pendingAvatar ? { ...baseLoaded, avatarDataUrl: pendingAvatar } : baseLoaded;
     setHasUnsyncedExtras(Boolean(unsynced));
+    setInMemoryPendingExtras(null);
+    setPendingUnsyncedAvatar(pendingAvatar);
+    setStorageFallbackWarning(false);
     setExtras(loaded);
     setExtrasDraft(loaded);
   }, [user?.id]);
@@ -563,12 +577,14 @@ export const ProfilePage: React.FC = () => {
   useEffect(() => {
     if (!profile || !user?.id || profile.user_id !== user.id) return;
 
-    const unsynced = loadUnsyncedSupplementaryProfile(user.id);
+    const unsynced = loadUnsyncedSupplementaryProfile(user.id) ?? inMemoryPendingExtras;
+    const pendingAvatar = loadUnsyncedAvatar(user.id) ?? pendingUnsyncedAvatar;
     if (unsynced) {
+      const merged = pendingAvatar ? { ...unsynced, avatarDataUrl: pendingAvatar } : unsynced;
       setHasUnsyncedExtras(true);
-      setExtras(unsynced);
+      setExtras(merged);
       if (!isEditing) {
-        setExtrasDraft(unsynced);
+        setExtrasDraft(merged);
       }
       return;
     }
@@ -581,9 +597,12 @@ export const ProfilePage: React.FC = () => {
 
     if (hasServerData) {
       const normalized = normalizeSupplementaryProfile(rawServer);
-      setExtras(normalized);
+      const displayExtras = pendingAvatar
+        ? { ...normalized, avatarDataUrl: pendingAvatar }
+        : normalized;
+      setExtras(displayExtras);
       if (!isEditing) {
-        setExtrasDraft(normalized);
+        setExtrasDraft(displayExtras);
       }
       saveSupplementaryProfile(user.id, normalized);
       return;
@@ -602,7 +621,7 @@ export const ProfilePage: React.FC = () => {
         expected_supplementary_hash: profile.supplementary_hash ?? undefined,
       });
     }
-  }, [profile, user?.id, isEditing]);
+  }, [profile, user?.id, isEditing, inMemoryPendingExtras, pendingUnsyncedAvatar]);
 
   useEffect(() => {
     if (!isEditing && profile !== undefined) {
@@ -645,14 +664,13 @@ export const ProfilePage: React.FC = () => {
       return;
     }
 
-    // For existing profiles, commit ONLY the photo via merge=true so unsaved draft fields are not uploaded
+    // For existing profiles, persist ONLY the photo via merge=true so unsaved draft fields are not uploaded
     const nextSavedExtras: SupplementaryProfileData = {
       ...extras,
       avatarDataUrl: croppedUrl,
     };
     setExtras(nextSavedExtras);
     setExtrasDraft((prev) => ({ ...prev, avatarDataUrl: croppedUrl }));
-    saveSupplementaryProfile(user?.id, nextSavedExtras);
 
     try {
       await updateSupplementaryMutation.mutateAsync({
@@ -662,33 +680,83 @@ export const ProfilePage: React.FC = () => {
         expected_profile_id: profile.id,
         expected_supplementary_hash: profile.supplementary_hash ?? undefined,
       });
+      // Clear only photo-only retry state; preserve any unrelated pending full-profile snapshot
+      clearUnsyncedAvatar(user?.id);
+      setPendingUnsyncedAvatar(null);
+      const existingUnsynced =
+        loadUnsyncedSupplementaryProfile(user?.id) ?? inMemoryPendingExtras;
+      if (existingUnsynced) {
+        const updatedUnsynced = { ...existingUnsynced, avatarDataUrl: croppedUrl };
+        const stored = saveUnsyncedSupplementaryProfile(user?.id, updatedUnsynced);
+        setInMemoryPendingExtras(stored ? null : updatedUnsynced);
+        setHasUnsyncedExtras(true);
+        setStorageFallbackWarning(!stored);
+      } else {
+        setStorageFallbackWarning(false);
+        saveSupplementaryProfile(user?.id, nextSavedExtras);
+      }
       setStatusMsg("Profile picture cropped and saved to your account.");
     } catch (err) {
+      // Track failed photo upload separately so Retry Sync sends a photo-only merge patch
+      const storedAvatar = saveUnsyncedAvatar(user?.id, croppedUrl);
+      setPendingUnsyncedAvatar(croppedUrl);
+      setStorageFallbackWarning(!storedAvatar);
       setApiError(parseProfileApiError(err));
     }
   };
 
   const handleRetrySyncSupplementary = async () => {
     if (!profile || !user?.id) return;
-    const unsynced = loadUnsyncedSupplementaryProfile(user.id);
-    if (!unsynced) {
+    const unsyncedFull = loadUnsyncedSupplementaryProfile(user.id) ?? inMemoryPendingExtras;
+    const unsyncedPhoto = loadUnsyncedAvatar(user.id) ?? pendingUnsyncedAvatar;
+    if (!unsyncedFull && !unsyncedPhoto) {
       setHasUnsyncedExtras(false);
+      setPendingUnsyncedAvatar(null);
+      setStorageFallbackWarning(false);
       return;
     }
     setApiError(null);
     try {
-      await updateSupplementaryMutation.mutateAsync({
-        supplementary_data: unsynced as unknown as Record<string, unknown>,
-        expected_user_id: user.id,
-        expected_profile_id: profile.id,
-        expected_supplementary_hash: profile.supplementary_hash ?? undefined,
-      });
-      clearUnsyncedSupplementaryProfile(user.id);
-      saveSupplementaryProfile(user.id, unsynced);
-      setHasUnsyncedExtras(false);
-      setExtras(unsynced);
-      setExtrasDraft(unsynced);
-      setStatusMsg("Unsynchronized profile details have now been saved to your account.");
+      if (unsyncedFull) {
+        const payloadToSync: SupplementaryProfileData = unsyncedPhoto
+          ? { ...unsyncedFull, avatarDataUrl: unsyncedPhoto }
+          : unsyncedFull;
+        await updateSupplementaryMutation.mutateAsync({
+          supplementary_data: payloadToSync as unknown as Record<string, unknown>,
+          expected_user_id: user.id,
+          expected_profile_id: profile.id,
+          expected_supplementary_hash: profile.supplementary_hash ?? undefined,
+        });
+        clearUnsyncedSupplementaryProfile(user.id);
+        clearUnsyncedAvatar(user.id);
+        saveSupplementaryProfile(user.id, payloadToSync);
+        setHasUnsyncedExtras(false);
+        setInMemoryPendingExtras(null);
+        setPendingUnsyncedAvatar(null);
+        setStorageFallbackWarning(false);
+        setExtras(payloadToSync);
+        setExtrasDraft(payloadToSync);
+        setStatusMsg("Unsynchronized profile details have now been saved to your account.");
+      } else if (unsyncedPhoto) {
+        // Photo-only retry: use merge=true so edits from other devices are preserved
+        const updatedProfile = await updateSupplementaryMutation.mutateAsync({
+          supplementary_data: { avatarDataUrl: unsyncedPhoto },
+          merge: true,
+          expected_user_id: user.id,
+          expected_profile_id: profile.id,
+          expected_supplementary_hash: profile.supplementary_hash ?? undefined,
+        });
+        clearUnsyncedAvatar(user.id);
+        setPendingUnsyncedAvatar(null);
+        setStorageFallbackWarning(false);
+        const normalized = normalizeSupplementaryProfile(updatedProfile.supplementary_data);
+        saveSupplementaryProfile(user.id, normalized);
+        setExtras(normalized);
+        if (!isEditing) {
+          setExtrasDraft(normalized);
+        }
+        setStatusMsg("Profile picture has now been saved to your account.");
+      }
     } catch (err) {
       setApiError(parseProfileApiError(err));
     }
@@ -1199,7 +1267,11 @@ export const ProfilePage: React.FC = () => {
       try {
         await createProfileMutation.mutateAsync(payload);
         clearUnsyncedSupplementaryProfile(user?.id);
+        clearUnsyncedAvatar(user?.id);
         setHasUnsyncedExtras(false);
+        setInMemoryPendingExtras(null);
+        setPendingUnsyncedAvatar(null);
+        setStorageFallbackWarning(false);
         setExtras(nextExtras);
         setExtrasDraft(nextExtras);
         saveSupplementaryProfile(user?.id, nextExtras);
@@ -1233,7 +1305,11 @@ export const ProfilePage: React.FC = () => {
           expected_supplementary_hash: profile.supplementary_hash ?? undefined,
         });
         clearUnsyncedSupplementaryProfile(user?.id);
+        clearUnsyncedAvatar(user?.id);
         setHasUnsyncedExtras(false);
+        setInMemoryPendingExtras(null);
+        setPendingUnsyncedAvatar(null);
+        setStorageFallbackWarning(false);
         setExtras(nextExtras);
         setExtrasDraft(nextExtras);
         saveSupplementaryProfile(user?.id, nextExtras);
@@ -1280,13 +1356,19 @@ export const ProfilePage: React.FC = () => {
             expected_supplementary_hash: profile?.supplementary_hash ?? undefined,
           });
           clearUnsyncedSupplementaryProfile(user?.id);
+          clearUnsyncedAvatar(user?.id);
           setHasUnsyncedExtras(false);
+          setInMemoryPendingExtras(null);
+          setPendingUnsyncedAvatar(null);
+          setStorageFallbackWarning(false);
           saveSupplementaryProfile(user?.id, mergedExtras);
           setExtras(mergedExtras);
           setExtrasDraft(mergedExtras);
           setPendingExtrasForProposal(null);
         } catch {
-          saveUnsyncedSupplementaryProfile(user?.id, mergedExtras);
+          const stored = saveUnsyncedSupplementaryProfile(user?.id, mergedExtras);
+          setInMemoryPendingExtras(stored ? null : mergedExtras);
+          setStorageFallbackWarning(!stored);
           setHasUnsyncedExtras(true);
           setExtras(mergedExtras);
           setExtrasDraft(mergedExtras);
@@ -1458,13 +1540,16 @@ export const ProfilePage: React.FC = () => {
         </div>
       )}
 
-      {hasUnsyncedExtras && profile && (
+      {(hasUnsyncedExtras || pendingUnsyncedAvatar !== null) && profile && (
         <div className="lg-about-banner is-error" role="status">
           <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
             <AlertCircle size={17} aria-hidden="true" />
             <span>
-              Some supplementary profile edits are saved locally and have not synced to the server
-              yet.
+              {storageFallbackWarning
+                ? "Some profile changes could not be cached in browser storage and are held in memory only. Click Retry Sync before leaving this page."
+                : !hasUnsyncedExtras && pendingUnsyncedAvatar !== null
+                  ? "Your new profile picture has not synced to the server yet. Click Retry Sync to upload it without affecting other details."
+                  : "Some supplementary profile edits are saved locally and have not synced to the server yet."}
             </span>
           </span>
           <Button
@@ -3167,7 +3252,11 @@ export const ProfilePage: React.FC = () => {
                   try {
                     await deleteProfileMutation.mutateAsync();
                     clearUnsyncedSupplementaryProfile(user?.id);
+                    clearUnsyncedAvatar(user?.id);
                     setHasUnsyncedExtras(false);
+                    setInMemoryPendingExtras(null);
+                    setPendingUnsyncedAvatar(null);
+                    setStorageFallbackWarning(false);
                     saveSupplementaryProfile(user?.id, DEFAULT_SUPPLEMENTARY_PROFILE);
                     setExtras(DEFAULT_SUPPLEMENTARY_PROFILE);
                     setExtrasDraft(DEFAULT_SUPPLEMENTARY_PROFILE);
