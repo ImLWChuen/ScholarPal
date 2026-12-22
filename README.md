@@ -176,7 +176,10 @@ or via Makefile:
 ```bash
 make docker-up
 ```
-*(Need an offline local PostgreSQL container instead? Run `docker compose --profile local-db up`.)*
+*(Need an offline local PostgreSQL container instead? Override both `DATABASE_URL` and `DB_SSL_MODE` so `backend` and `scheduler` connect to the local `db` container without SSL:)*
+```bash
+DATABASE_URL=postgresql+asyncpg://postgres:postgres@db:5432/scholarpal DB_SSL_MODE=disable docker compose --profile local-db up --build
+```
 
 ### Stack Components & Endpoints
 

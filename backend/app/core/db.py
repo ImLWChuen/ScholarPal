@@ -58,11 +58,24 @@ def _resolve_ssl_connect_arg(
     ssl_mode: str,
     ssl_root_cert: str | None = None,
 ) -> Any:
+    """
+    Resolve `asyncpg` `ssl` connect argument:
+    - `disable` -> explicit `False` (prevents `asyncpg` from inheriting `PGSSLMODE`).
+    - `auto` on Supabase hosts -> `verify-full` SSLContext when `DB_SSL_ROOT_CERT` is configured;
+      otherwise `"require"` (TLS encryption; Supabase uses its own private root CA).
+    - `auto` on non-Supabase hosts -> `None` (driver default).
+    - `require` -> `"require"` (TLS encryption without CA/hostname verification).
+    - `verify-ca` / `verify-full` -> `ssl.SSLContext` using `DB_SSL_ROOT_CERT` or system CA store.
+    """
     mode = (ssl_mode or "auto").strip().lower()
     if mode == "disable":
-        return None
+        return False
     if mode == "auto":
         if _is_supabase_host(host):
+            if ssl_root_cert:
+                ctx = ssl_module.create_default_context(cafile=ssl_root_cert)
+                ctx.check_hostname = True
+                return ctx
             return "require"
         return None
     if mode == "require":

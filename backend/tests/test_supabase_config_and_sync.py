@@ -9,7 +9,9 @@ from __future__ import annotations
 import ssl
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest.mock import AsyncMock
 
+import asyncpg
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -69,6 +71,40 @@ def test_supabase_url_normalization_ssl_and_pgbouncer_detection():
     assert isinstance(kwargs_verify["connect_args"]["ssl"], ssl.SSLContext)
     assert kwargs_verify["connect_args"]["ssl"].check_hostname is True
 
+    # 4b. Explicit disable returns False (not None) so asyncpg cannot inherit PGSSLMODE
+    _, kwargs_disabled = build_async_engine_config(
+        "postgresql+asyncpg://postgres:postgres@db:5432/scholarpal",
+        ssl_mode="disable",
+    )
+    assert kwargs_disabled["connect_args"]["ssl"] is False
+
+    # 4c. Auto mode on non-Supabase host omits ssl (returns None)
+    _, kwargs_local_auto = build_async_engine_config(
+        "postgresql+asyncpg://postgres:postgres@localhost:5432/scholarpal",
+        ssl_mode="auto",
+    )
+    assert "ssl" not in kwargs_local_auto["connect_args"]
+
+    # 4d. Migration script preserves configured target SSL mode and explicit disable=False
+    import importlib.util
+
+    script_path = Path(__file__).resolve().parents[1] / "scripts" / "migrate_local_to_supabase.py"
+    spec = importlib.util.spec_from_file_location("migrate_local_to_supabase", script_path)
+    assert spec is not None and spec.loader is not None
+    mig_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mig_mod)
+
+    _, ssl_disabled = mig_mod._to_asyncpg_dsn(
+        "postgresql://postgres:postgres@db:5432/scholarpal", default_ssl_mode="disable"
+    )
+    assert ssl_disabled is False
+    _, ssl_verify = mig_mod._to_asyncpg_dsn(
+        "postgresql+asyncpg://postgres:secret@db.jyubnhfimfuvfzeeqypf.supabase.co:5432/postgres",
+        default_ssl_mode="verify-full",
+    )
+    assert isinstance(ssl_verify, ssl.SSLContext)
+    assert ssl_verify.check_hostname is True
+
     # 5. Explicit Supabase DATABASE_URL is NOT overwritten by a stray POSTGRES_SERVER=db
     cfg = Settings(
         _env_file=None,
@@ -90,6 +126,30 @@ async def test_health_db_endpoint(async_client: AsyncClient):
     body = resp.json()
     assert body["status"] == "ok"
     assert body["database"] == "connected"
+
+
+@pytest.mark.asyncio
+async def test_health_db_returns_503_on_raw_asyncpg_invalid_password():
+    fake_db = AsyncMock()
+    fake_db.execute.side_effect = asyncpg.InvalidPasswordError(
+        'password authentication failed for user "postgres"'
+    )
+
+    async def _failing_db():
+        yield fake_db
+
+    prev_override = app.dependency_overrides.get(get_db)
+    app.dependency_overrides[get_db] = _failing_db
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.get("/api/v1/health/db")
+        assert resp.status_code == 503
+        assert resp.json() == {"detail": "Database connection failed."}
+    finally:
+        if prev_override is not None:
+            app.dependency_overrides[get_db] = prev_override
+        else:
+            app.dependency_overrides.pop(get_db, None)
 
 
 @pytest.mark.asyncio

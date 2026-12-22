@@ -82,5 +82,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Validate Compose File Syntax
+        env:
+          DATABASE_URL: postgresql+asyncpg://postgres:ci-placeholder@db.example.supabase.co:5432/postgres?sslmode=require
         run: |
           docker compose config

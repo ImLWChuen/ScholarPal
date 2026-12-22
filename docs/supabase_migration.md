@@ -66,7 +66,11 @@ Each developer keeps their own local `.env` file (ignored by Git via `.gitignore
    # Expected: {"status":"ok","database":"connected","dialect":"postgresql"}
    ```
 
-*(If you ever need an isolated local PostgreSQL container for offline testing only, run `docker compose --profile local-db up` and override `DATABASE_URL` locally.)*
+*(If you ever need an isolated local PostgreSQL container for offline testing only, override both `DATABASE_URL` (using Compose host `db`, matching `POSTGRES_USER`/`POSTGRES_PASSWORD`/`POSTGRES_DB`) and `DB_SSL_MODE=disable`:)*
+
+```bash
+DATABASE_URL=postgresql+asyncpg://postgres:postgres@db:5432/scholarpal DB_SSL_MODE=disable docker compose --profile local-db up --build
+```
 
 ---
 
@@ -79,16 +83,14 @@ cd backend
 # 1. Ensure target Supabase schema is at head (0019+)
 alembic upgrade head
 
-# 2. Preview counts (dry run)
+# 2. Preview counts (dry run; reads target DATABASE_URL automatically from .env)
 python scripts/migrate_local_to_supabase.py \
   --source-url "postgresql://postgres:postgres@localhost:5432/scholarpal" \
-  --target-url "$DATABASE_URL" \
   --dry-run
 
-# 3. Run idempotent migration (ON CONFLICT DO NOTHING, FK-ordered)
+# 3. Run atomic, idempotent migration (ON CONFLICT DO NOTHING, FK-ordered)
 python scripts/migrate_local_to_supabase.py \
-  --source-url "postgresql://postgres:postgres@localhost:5432/scholarpal" \
-  --target-url "$DATABASE_URL"
+  --source-url "postgresql://postgres:postgres@localhost:5432/scholarpal"
 ```
 
 ---
@@ -98,3 +100,5 @@ python scripts/migrate_local_to_supabase.py \
 - **Never** expose `POSTGRES_PASSWORD`, `DATABASE_URL`, or a Supabase `service_role` key in `frontend/` (`VITE_*` variables are bundled into browser JavaScript).
 - Migration `0019_supabase_rls_hardening` enables Row Level Security on every `public` table and revokes direct `anon` and `authenticated` PostgREST table grants so all data access must flow through FastAPI's authenticated, RBAC- and IDOR-checked endpoints.
 - Connection URLs with `?sslmode=require` are automatically translated to `asyncpg` TLS arguments in `backend/app/core/db.py`, `backend/alembic/env.py`, and `backend/entrypoint.sh`.
+- **TLS Server Verification:** `DB_SSL_MODE=require` encrypts traffic without CA/hostname verification (default for quick setup because Supabase PostgreSQL uses its own private root CA). For strict CA + hostname verification (`verify-full`), download `prod-ca-2021.crt` from **Supabase Dashboard -> Project Settings -> Database -> SSL Configuration** and set `DB_SSL_ROOT_CERT=/path/to/prod-ca-2021.crt` (with `DB_SSL_MODE=verify-full` or `auto`).
+- **Shared Development Secrets:** When connecting a development backend to a shared Supabase database, replace the default placeholder `SECRET_KEY` and `INGESTION_API_KEY` in `.env` with team-specific secrets so placeholder tokens do not have authority over shared data.

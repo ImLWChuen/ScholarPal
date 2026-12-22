@@ -51,6 +51,7 @@ import { useMyProfile } from "../features/profile/hooks";
 import { ApplicationStage } from "../types";
 import type { ApplicationRead } from "../types/api";
 import {
+  hasUnsyncedSupplementaryProfile,
   loadSupplementaryProfile,
   normalizeSupplementaryProfile,
   subscribeProfileMediaChanges,
@@ -128,8 +129,11 @@ export const ApplicationsPage: React.FC = () => {
     return subscribeProfileMediaChanges(sync);
   }, [user?.id]);
 
-  // Authoritatively prefer server-persisted supplementary_data from PostgreSQL over local cache
+  // Authoritatively prefer server-persisted supplementary_data from PostgreSQL when no local edits are pending
   const qualifications = useMemo(() => {
+    if (user?.id && hasUnsyncedSupplementaryProfile(user.id)) {
+      return cachedQualifications;
+    }
     const rawServer = studentProfile?.supplementary_data;
     if (
       rawServer &&
@@ -139,7 +143,7 @@ export const ApplicationsPage: React.FC = () => {
       return normalizeSupplementaryProfile(rawServer).academicQualifications;
     }
     return cachedQualifications;
-  }, [studentProfile?.supplementary_data, cachedQualifications]);
+  }, [studentProfile?.supplementary_data, cachedQualifications, user?.id]);
 
   useEffect(() => {
     if (hash === "#checklists") setActiveTab("checklists");
