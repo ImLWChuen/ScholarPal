@@ -43,6 +43,10 @@ import type {
 } from "../types/api";
 import {
   extractSpmACountFromAcademicResults,
+  extractSpmACountFromQualifications,
+  extractSpmBreakdownFromAcademicResults,
+  formatSpmBreakdownDisplay,
+  isExplicitSpmClear,
   parseSpmACountInput,
 } from "../utils/scholarshipCoverage";
 import {
@@ -350,6 +354,9 @@ interface ProfileDraft {
   study_level: string;
   cgpaDraft: string;
   spmACountDraft: string;
+  spmAPlusDraft: string;
+  spmASolidDraft: string;
+  spmAMinusDraft: string;
   field_of_study: string;
   intended_field: string;
   householdIncomeDraft: string;
@@ -372,7 +379,9 @@ function extractAcademicEntries(results: unknown): [string, string][] {
   }
   const entries: [string, string][] = [];
   for (const [key, val] of Object.entries(record)) {
-    if (key === "spm_a_count") continue;
+    if (key === "spm_a_count" || key === "spm_a_count_cleared" || key === "spm_grade_breakdown") {
+      continue;
+    }
     if (val && typeof val === "object" && !Array.isArray(val)) {
       for (const [subKey, subVal] of Object.entries(val as Record<string, unknown>)) {
         if (subVal !== null && subVal !== undefined) {
@@ -403,6 +412,9 @@ function buildDraftFromProfile(
   effectiveEmail: string
 ): ProfileDraft {
   const { firstName, lastName } = splitFullName(effectiveName);
+  const rawResults = profile?.academic_results as Record<string, unknown> | null | undefined;
+  const spmCount = extractSpmACountFromAcademicResults(rawResults);
+  const spmBreakdown = extractSpmBreakdownFromAcademicResults(rawResults);
   return {
     firstName,
     lastName,
@@ -414,12 +426,10 @@ function buildDraftFromProfile(
     state_of_origin: profile?.state_of_origin ?? "",
     study_level: profile?.study_level ?? StudyLevel.UNDERGRADUATE,
     cgpaDraft: profile?.cgpa != null ? String(profile.cgpa) : "",
-    spmACountDraft: (() => {
-      const count = extractSpmACountFromAcademicResults(
-        profile?.academic_results as Record<string, unknown> | null | undefined
-      );
-      return count != null ? String(count) : "";
-    })(),
+    spmACountDraft: spmCount != null ? String(spmCount) : "",
+    spmAPlusDraft: spmBreakdown ? String(spmBreakdown.a_plus) : "",
+    spmASolidDraft: spmBreakdown ? String(spmBreakdown.a) : "",
+    spmAMinusDraft: spmBreakdown ? String(spmBreakdown.a_minus) : "",
     field_of_study: profile?.field_of_study ?? "",
     intended_field: profile?.intended_field ?? "",
     householdIncomeDraft:
@@ -984,9 +994,10 @@ export const ProfilePage: React.FC = () => {
     draft.study_level === StudyLevel.SECONDARY ||
     draft.study_level === StudyLevel.PRE_UNIVERSITY;
 
-  const savedSpmACount = extractSpmACountFromAcademicResults(
-    profile?.academic_results as Record<string, unknown> | null | undefined
-  );
+  const savedAcademicResults = profile?.academic_results as Record<string, unknown> | null | undefined;
+  const savedSpmACount = extractSpmACountFromAcademicResults(savedAcademicResults);
+  const savedSpmBreakdown = extractSpmBreakdownFromAcademicResults(savedAcademicResults);
+  const savedSpmDisplay = formatSpmBreakdownDisplay(savedSpmBreakdown, savedSpmACount);
 
   const activeStateOptions = getStateOptionsForSelection(
     draft.nationality,
@@ -1011,12 +1022,39 @@ export const ProfilePage: React.FC = () => {
       parsedCgpa = Math.round(num * 100) / 100;
     }
 
-    const spmParsed = parseSpmACountInput(draft.spmACountDraft);
-    if (spmParsed.error) {
-      setValidationError(spmParsed.error);
-      return null;
+    const hasBreakdownInput =
+      draft.spmAPlusDraft.trim() !== "" ||
+      draft.spmASolidDraft.trim() !== "" ||
+      draft.spmAMinusDraft.trim() !== "";
+    let parsedSpmBreakdown: { a_plus: number; a: number; a_minus: number } | null = null;
+    let parsedSpmACount: number | null = null;
+    if (hasBreakdownInput) {
+      const aPlusParsed = parseSpmACountInput(draft.spmAPlusDraft);
+      const aSolidParsed = parseSpmACountInput(draft.spmASolidDraft);
+      const aMinusParsed = parseSpmACountInput(draft.spmAMinusDraft);
+      const tierError = aPlusParsed.error || aSolidParsed.error || aMinusParsed.error;
+      if (tierError) {
+        setValidationError(tierError);
+        return null;
+      }
+      const a_plus = aPlusParsed.value ?? 0;
+      const a = aSolidParsed.value ?? 0;
+      const a_minus = aMinusParsed.value ?? 0;
+      const total = a_plus + a + a_minus;
+      if (total > 20) {
+        setValidationError("Total SPM A grades (A+, A, A-) cannot exceed 20.");
+        return null;
+      }
+      parsedSpmBreakdown = { a_plus, a, a_minus };
+      parsedSpmACount = total;
+    } else {
+      const spmParsed = parseSpmACountInput(draft.spmACountDraft);
+      if (spmParsed.error) {
+        setValidationError(spmParsed.error);
+        return null;
+      }
+      parsedSpmACount = spmParsed.value;
     }
-    const parsedSpmACount = spmParsed.value;
 
     // Rule 5: Empty household income stays null, never coerced to 0
     let parsedIncome: number | null = null;
@@ -1029,9 +1067,31 @@ export const ProfilePage: React.FC = () => {
       parsedIncome = Math.round(num * 100) / 100;
     }
 
-    const resultsObj: Record<string, string | number> = {};
+    const resultsObj: Record<string, unknown> = {};
+    const hadExplicitSpmClear = isExplicitSpmClear(
+      profile?.academic_results as Record<string, unknown> | null | undefined
+    );
+    const prevQualSpmCount = extractSpmACountFromQualifications(extras.academicQualifications);
+    const nextQualSpmCount = extractSpmACountFromQualifications(extrasDraft.academicQualifications);
+    const qualSpmChanged = prevQualSpmCount !== nextQualSpmCount;
+
+    if (parsedSpmBreakdown !== null) {
+      resultsObj.spm_grade_breakdown = parsedSpmBreakdown;
+    }
     if (parsedSpmACount !== null) {
       resultsObj.spm_a_count = parsedSpmACount;
+    } else if (qualSpmChanged) {
+      // Eligibility-relevant SPM edit via academicQualifications routes through proposal confirmation.
+      if (nextQualSpmCount !== null) {
+        resultsObj.spm_a_count = nextQualSpmCount;
+      } else {
+        resultsObj.spm_a_count = null;
+        resultsObj.spm_a_count_cleared = true;
+      }
+    } else if (hadExplicitSpmClear) {
+      // Preserve prior deliberate clear marker across unrelated profile-form saves.
+      resultsObj.spm_a_count = null;
+      resultsObj.spm_a_count_cleared = true;
     }
     for (const [subj, rawGrade] of draft.academicResults) {
       const validated = validateGradeInput(rawGrade);
@@ -1855,28 +1915,86 @@ export const ProfilePage: React.FC = () => {
 
             <div className="lg-about-field">
               <div className="lg-field-label-row">
-                <label className="lg-about-label" htmlFor="sp-spm-as">
-                  SPM Result (Number of A&apos;s)
+                <label className="lg-about-label" htmlFor="sp-spm-aplus">
+                  SPM Result (A+ / A / A-)
                 </label>
                 <FieldRequirementTag required={isPreTertiaryLevel} show={showEditMode} />
               </div>
               {showEditMode ? (
-                <input
-                  id="sp-spm-as"
-                  type="number"
-                  step="1"
-                  min="0"
-                  max="20"
-                  className="lg-about-input"
-                  value={draft.spmACountDraft}
-                  onChange={(e) =>
-                    setDraft((p) => ({ ...p, spmACountDraft: e.target.value }))
-                  }
-                  placeholder="Optional (e.g. 8 for 8As)"
-                />
+                <div style={{ display: "flex", flexDirection: "column", gap: "0.35rem" }}>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: "0.45rem" }}>
+                    <label style={{ display: "flex", flexDirection: "column", gap: "0.18rem", fontSize: "0.75rem", color: "#5c574e" }}>
+                      <span>A+</span>
+                      <input
+                        id="sp-spm-aplus"
+                        type="number"
+                        step="1"
+                        min="0"
+                        max="20"
+                        className="lg-about-input"
+                        value={draft.spmAPlusDraft}
+                        onChange={(e) =>
+                          setDraft((p) => ({ ...p, spmAPlusDraft: e.target.value, spmACountDraft: "" }))
+                        }
+                        placeholder="0"
+                      />
+                    </label>
+                    <label style={{ display: "flex", flexDirection: "column", gap: "0.18rem", fontSize: "0.75rem", color: "#5c574e" }}>
+                      <span>A</span>
+                      <input
+                        id="sp-spm-a"
+                        type="number"
+                        step="1"
+                        min="0"
+                        max="20"
+                        className="lg-about-input"
+                        value={draft.spmASolidDraft}
+                        onChange={(e) =>
+                          setDraft((p) => ({ ...p, spmASolidDraft: e.target.value, spmACountDraft: "" }))
+                        }
+                        placeholder="0"
+                      />
+                    </label>
+                    <label style={{ display: "flex", flexDirection: "column", gap: "0.18rem", fontSize: "0.75rem", color: "#5c574e" }}>
+                      <span>A-</span>
+                      <input
+                        id="sp-spm-aminus"
+                        type="number"
+                        step="1"
+                        min="0"
+                        max="20"
+                        className="lg-about-input"
+                        value={draft.spmAMinusDraft}
+                        onChange={(e) =>
+                          setDraft((p) => ({ ...p, spmAMinusDraft: e.target.value, spmACountDraft: "" }))
+                        }
+                        placeholder="0"
+                      />
+                    </label>
+                  </div>
+                  <span style={{ fontSize: "0.74rem", color: "#5c574e" }}>
+                    {(() => {
+                      const hasAny =
+                        draft.spmAPlusDraft.trim() !== "" ||
+                        draft.spmASolidDraft.trim() !== "" ||
+                        draft.spmAMinusDraft.trim() !== "";
+                      if (hasAny) {
+                        const sum =
+                          (Number(draft.spmAPlusDraft) || 0) +
+                          (Number(draft.spmASolidDraft) || 0) +
+                          (Number(draft.spmAMinusDraft) || 0);
+                        return `Total: ${sum} As (leave all blank if not applicable)`;
+                      }
+                      if (draft.spmACountDraft.trim() !== "") {
+                        return `Saved total: ${draft.spmACountDraft} As — enter A+ / A / A- above to specify tiers`;
+                      }
+                      return "Optional — enter counts for A+, A, A- (leave blank if Degree/Postgrad)";
+                    })()}
+                  </span>
+                </div>
               ) : (
-                <span className={`lg-about-value ${savedSpmACount == null ? "is-muted" : ""}`}>
-                  {savedSpmACount != null ? `${savedSpmACount} As` : "Not set"}
+                <span className={`lg-about-value ${savedSpmDisplay == null ? "is-muted" : ""}`}>
+                  {savedSpmDisplay ?? "Not set"}
                 </span>
               )}
             </div>

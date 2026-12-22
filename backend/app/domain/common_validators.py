@@ -200,6 +200,10 @@ def validate_academic_results_dict(results: Any) -> dict[str, Any] | None:
                 entry_count += 1
                 if entry_count > MAX_LEGACY_ACADEMIC_RESULT_ENTRIES:
                     raise ValueError("Academic results contain too many entries; the limit is 100.")
+                if key == "spm_a_count_cleared":
+                    if item is not None and not isinstance(item, bool):
+                        raise ValueError("spm_a_count_cleared must be a boolean.")
+                    continue
                 validate_legacy(item, depth + 1)
         elif isinstance(value, list):
             for item in value:

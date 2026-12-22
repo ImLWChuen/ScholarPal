@@ -1047,16 +1047,18 @@ export const ComparisonPage: React.FC = () => {
                         );
                   return (
                     <td key={`${opt.item_type}:${opt.item_id}`}>
-                      {opt.bond_duration_years === 0 || matchedCov.bondRequired === false ? (
-                        <Badge variant="success">
-                          {opt.bond_duration_years === 0 ? "Bond-Free (0 years)" : "Bond-Free"}
-                        </Badge>
-                      ) : opt.bond_duration_years !== null &&
-                        opt.bond_duration_years !== undefined ? (
-                        <Badge variant="warning">
-                          {opt.bond_duration_years} year{opt.bond_duration_years === 1 ? "" : "s"}{" "}
-                          bond
-                        </Badge>
+                      {opt.bond_duration_years !== null &&
+                      opt.bond_duration_years !== undefined ? (
+                        opt.bond_duration_years === 0 ? (
+                          <Badge variant="success">Bond-Free (0 years)</Badge>
+                        ) : (
+                          <Badge variant="warning">
+                            {opt.bond_duration_years} year{opt.bond_duration_years === 1 ? "" : "s"}{" "}
+                            bond
+                          </Badge>
+                        )
+                      ) : matchedCov.bondRequired === false ? (
+                        <Badge variant="success">Bond-Free</Badge>
                       ) : matchedCov.bondRequired === true || matchedCov.bondSummary ? (
                         <Badge variant="warning">Bond Required</Badge>
                       ) : (

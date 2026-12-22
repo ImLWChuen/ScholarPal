@@ -394,14 +394,147 @@ function coerceSpmACountValue(raw: unknown): number | null {
   return null;
 }
 
+export interface SpmGradeBreakdown {
+  a_plus: number;
+  a: number;
+  a_minus: number;
+}
+
+function coerceSpmInt20(raw: unknown): number | null {
+  if (typeof raw === "number" && Number.isInteger(raw) && raw >= 0 && raw <= 20) {
+    return raw;
+  }
+  if (typeof raw === "string" && /^\d{1,2}$/.test(raw.trim())) {
+    const n = Number(raw.trim());
+    return n >= 0 && n <= 20 ? n : null;
+  }
+  return null;
+}
+
+function coerceSpmBreakdownObject(raw: unknown): SpmGradeBreakdown | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  const hasAny =
+    rec.a_plus !== undefined || rec.a !== undefined || rec.a_minus !== undefined;
+  if (!hasAny) return null;
+  const a_plus = rec.a_plus == null ? 0 : coerceSpmInt20(rec.a_plus);
+  const a = rec.a == null ? 0 : coerceSpmInt20(rec.a);
+  const a_minus = rec.a_minus == null ? 0 : coerceSpmInt20(rec.a_minus);
+  if (a_plus === null || a === null || a_minus === null) return null;
+  if (a_plus + a + a_minus > 20) return null;
+  return { a_plus, a, a_minus };
+}
+
+export function extractSpmBreakdownFromAcademicResults(
+  academicResults: Record<string, unknown> | null | undefined
+): SpmGradeBreakdown | null {
+  if (!academicResults || typeof academicResults !== "object") return null;
+  if ("spm_a_count" in academicResults && academicResults.spm_a_count === null) return null;
+  const explicit = coerceSpmBreakdownObject(academicResults.spm_grade_breakdown);
+  if (explicit) return explicit;
+  const exam = typeof academicResults.exam === "string" ? academicResults.exam.trim() : "";
+  const subjects = academicResults.subjects;
+  if (SPM_TOKEN_RE.test(exam) && Array.isArray(subjects) && subjects.length > 0) {
+    const grades = subjects
+      .map((s) =>
+        s && typeof s === "object" ? String((s as Record<string, unknown>).grade ?? "").trim().toUpperCase() : ""
+      )
+      .filter(Boolean);
+    if (grades.length > 0) {
+      return {
+        a_plus: grades.filter((g) => g === "A+").length,
+        a: grades.filter((g) => g === "A").length,
+        a_minus: grades.filter((g) => g === "A-").length,
+      };
+    }
+  }
+  return null;
+}
+
+export function formatSpmBreakdownDisplay(
+  breakdown: SpmGradeBreakdown | null,
+  totalFallback: number | null
+): string | null {
+  if (breakdown) {
+    const total = breakdown.a_plus + breakdown.a + breakdown.a_minus;
+    const parts: string[] = [];
+    if (breakdown.a_plus > 0) parts.push(`${breakdown.a_plus}A+`);
+    if (breakdown.a > 0) parts.push(`${breakdown.a}A`);
+    if (breakdown.a_minus > 0) parts.push(`${breakdown.a_minus}A-`);
+    if (parts.length === 0) return "0 As";
+    return `${parts.join(" · ")} (${total} As)`;
+  }
+  if (totalFallback != null) return `${totalFallback} As`;
+  return null;
+}
+
+export function formatSpmRequirementValue(value: unknown): string | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const rec = value as Record<string, unknown>;
+  if (typeof rec.count !== "number" || typeof rec.min_grade !== "string") return null;
+  const tier = rec.min_grade.trim().toUpperCase();
+  if (tier === "A+") return `${rec.count} A+`;
+  if (tier === "A") return `${rec.count} A+/A`;
+  if (tier === "A-") return `${rec.count} A's`;
+  return null;
+}
+
+export function isExplicitSpmClear(
+  academicResults: Record<string, unknown> | null | undefined
+): boolean {
+  if (!academicResults || typeof academicResults !== "object") return false;
+  if (academicResults.spm_a_count_cleared === true) return true;
+  if ("spm_a_count" in academicResults && academicResults.spm_a_count === null) {
+    const isLegacyTyped =
+      typeof academicResults.exam === "string" && Array.isArray(academicResults.subjects);
+    return !isLegacyTyped;
+  }
+  return false;
+}
+
+export function extractSpmACountFromQualifications(
+  qualifications:
+    | Array<{
+        level?: string;
+        examType?: string;
+        program?: string;
+        gradeOrCgpa?: string;
+        subjects?: Array<{ subject?: string; grade?: string }>;
+      }>
+    | null
+    | undefined
+): number | null {
+  if (!Array.isArray(qualifications)) return null;
+  for (const qual of qualifications) {
+    if (!qual || typeof qual !== "object") continue;
+    const label = `${qual.examType ?? ""} ${qual.level ?? ""} ${qual.program ?? ""}`;
+    if (!SPM_TOKEN_RE.test(label)) continue;
+    if (Array.isArray(qual.subjects) && qual.subjects.length > 0) {
+      const grades = qual.subjects
+        .map((s) => (s && typeof s.grade === "string" ? s.grade.trim() : ""))
+        .filter(Boolean);
+      if (grades.length > 0) {
+        return grades.filter((g) => /^a[+-]?$/i.test(g)).length;
+      }
+    }
+    const parsed = coerceSpmACountValue(qual.gradeOrCgpa);
+    if (parsed !== null) return parsed;
+  }
+  return null;
+}
+
 export function extractSpmACountFromAcademicResults(
   academicResults: Record<string, unknown> | null | undefined
 ): number | null {
   if (!academicResults || typeof academicResults !== "object") return null;
-  if ("spm_a_count" in academicResults) {
-    if (academicResults.spm_a_count === null) return null;
+  if (isExplicitSpmClear(academicResults)) return null;
+  if ("spm_a_count" in academicResults && academicResults.spm_a_count !== null) {
     const explicit = coerceSpmACountValue(academicResults.spm_a_count);
     if (explicit !== null) return explicit;
+  }
+  const explicitBd = coerceSpmBreakdownObject(academicResults.spm_grade_breakdown);
+  if (explicitBd) {
+    return explicitBd.a_plus + explicitBd.a + explicitBd.a_minus;
   }
   const exam = typeof academicResults.exam === "string" ? academicResults.exam.trim() : "";
   const subjects = academicResults.subjects;
@@ -415,7 +548,7 @@ export function extractSpmACountFromAcademicResults(
   }
   for (const [key, val] of Object.entries(academicResults)) {
     const norm = key.trim().toLowerCase();
-    if (norm !== "spm_a_count" && SPM_AGGREGATE_KEYS.has(norm)) {
+    if (SPM_AGGREGATE_KEYS.has(norm)) {
       const parsed = coerceSpmACountValue(val);
       if (parsed !== null) return parsed;
     }

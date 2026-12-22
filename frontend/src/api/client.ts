@@ -82,10 +82,10 @@ async function tryRefreshToken(): Promise<string | null> {
   return refreshPromise;
 }
 
-export async function apiClient<T>(
+async function executeRequest(
   endpoint: string,
   options?: RequestInit & { skipAuthRefresh?: boolean }
-): Promise<T> {
+): Promise<Response> {
   const url = endpoint.startsWith("http") ? endpoint : `${API_BASE_URL}${endpoint}`;
   const isFormData = typeof FormData !== "undefined" && options?.body instanceof FormData;
   const headers: Record<string, string> = {
@@ -97,7 +97,7 @@ export async function apiClient<T>(
     headers.Authorization = `Bearer ${accessToken}`;
   }
 
-  const response = await fetch(url, {
+  let response = await fetch(url, {
     ...options,
     credentials: "include",
     headers,
@@ -112,19 +112,11 @@ export async function apiClient<T>(
     const newToken = await tryRefreshToken();
     if (newToken) {
       const retryHeaders = { ...headers, Authorization: `Bearer ${newToken}` };
-      const retryResponse = await fetch(url, {
+      response = await fetch(url, {
         ...options,
         credentials: "include",
         headers: retryHeaders,
       });
-      if (!retryResponse.ok) {
-        const { message, details } = await parseErrorMessage(retryResponse);
-        throw new ApiError(retryResponse.status, message, details);
-      }
-      if (retryResponse.status === 204) {
-        return undefined as T;
-      }
-      return retryResponse.json();
     }
   }
 
@@ -133,9 +125,22 @@ export async function apiClient<T>(
     throw new ApiError(response.status, message, details);
   }
 
-  if (response.status === 204) {
-    return undefined as T;
-  }
+  return response;
+}
 
-  return response.json();
+export async function apiClientWithHeaders<T>(
+  endpoint: string,
+  options?: RequestInit & { skipAuthRefresh?: boolean }
+): Promise<{ data: T; headers: Headers }> {
+  const response = await executeRequest(endpoint, options);
+  const data = response.status === 204 ? (undefined as T) : ((await response.json()) as T);
+  return { data, headers: response.headers };
+}
+
+export async function apiClient<T>(
+  endpoint: string,
+  options?: RequestInit & { skipAuthRefresh?: boolean }
+): Promise<T> {
+  const { data } = await apiClientWithHeaders<T>(endpoint, options);
+  return data;
 }

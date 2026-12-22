@@ -113,10 +113,9 @@ _STATE_ALIASES = {
 }
 
 
-_SPM_GRADE_A_RE = re.compile(r"^\s*A[+-]?\s*$", re.IGNORECASE)
 _SPM_TOKEN_RE = re.compile(r"\bspm\b", re.IGNORECASE)
 _SPM_COUNT_TOKEN_RE = re.compile(
-    r"(?<!\d)(\d{1,2})\s*A(?:\+|-(?![a-zA-Z])|s)?(?![a-zA-Z]|-[a-zA-Z])", re.IGNORECASE
+    r"(?<!\d)(\d{1,2})\s*A(\+|-(?![a-zA-Z])|s)?(?![a-zA-Z]|-[a-zA-Z])", re.IGNORECASE
 )
 _SPM_AGGREGATE_KEYS = frozenset(
     {
@@ -135,6 +134,85 @@ def _is_spm_label(raw: Any) -> bool:
     return isinstance(raw, str) and bool(_SPM_TOKEN_RE.search(raw))
 
 
+def _coerce_non_neg_int_20(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        n = int(value)
+        return n if float(value) == float(n) and 0 <= n <= 20 else None
+    if isinstance(value, str) and re.fullmatch(r"\d{1,2}", value.strip()):
+        n = int(value.strip())
+        return n if 0 <= n <= 20 else None
+    return None
+
+
+def _coerce_spm_breakdown_dict(raw: Any) -> dict[str, int] | None:
+    if not isinstance(raw, dict):
+        return None
+    keys = ("a_plus", "a", "a_minus")
+    if not any(k in raw and raw[k] is not None for k in keys):
+        return None
+    parsed: dict[str, int] = {}
+    for k in keys:
+        val = raw.get(k)
+        if val is None:
+            parsed[k] = 0
+        else:
+            n = _coerce_non_neg_int_20(val)
+            if n is None:
+                return None
+            parsed[k] = n
+    if parsed["a_plus"] + parsed["a"] + parsed["a_minus"] > 20:
+        return None
+    return parsed
+
+
+def _parse_spm_breakdown_text(raw: str) -> dict[str, int] | None:
+    """Parse explicit grade-tier strings (e.g. '5A+ 3A 1A-' or '9A+') into a tier breakdown.
+
+    Generic plural totals like '9As' or plain '9' do not specify A+/A/A- split and return None.
+    """
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    tokens = _SPM_COUNT_TOKEN_RE.findall(cleaned)
+    if not tokens:
+        return None
+    # Reject generic plural totals like "9As" or single ambiguous "9A" (without + or -).
+    if any((suffix or "").lower() == "s" for _, suffix in tokens):
+        return None
+    if len(tokens) == 1 and not tokens[0][1]:
+        return None
+    a_plus = a_solid = a_minus = 0
+    for count_str, suffix in tokens:
+        n = int(count_str)
+        if suffix == "+":
+            a_plus += n
+        elif suffix == "-":
+            a_minus += n
+        else:
+            a_solid += n
+    if a_plus + a_solid + a_minus > 20:
+        return None
+    return {"a_plus": a_plus, "a": a_solid, "a_minus": a_minus}
+
+
+def _count_spm_grade_breakdown(subjects: Any) -> dict[str, int] | None:
+    if not isinstance(subjects, list) or not subjects:
+        return None
+    grade_values = [
+        str(item.get("grade") or "").strip().upper()
+        for item in subjects
+        if isinstance(item, dict) and item.get("grade") is not None
+    ]
+    if not grade_values:
+        return None
+    a_plus = sum(1 for g in grade_values if g == "A+")
+    a_solid = sum(1 for g in grade_values if g == "A")
+    a_minus = sum(1 for g in grade_values if g == "A-")
+    return {"a_plus": a_plus, "a": a_solid, "a_minus": a_minus}
+
+
 def _parse_spm_a_count_text(raw: str) -> int | None:
     cleaned = raw.strip()
     if not cleaned:
@@ -144,7 +222,7 @@ def _parse_spm_a_count_text(raw: str) -> int | None:
         return n if 0 <= n <= 20 else None
     matches = _SPM_COUNT_TOKEN_RE.findall(cleaned)
     if matches:
-        total = sum(int(m) for m in matches)
+        total = sum(int(count_str) for count_str, _ in matches)
         return total if 0 <= total <= 20 else None
     return None
 
@@ -161,16 +239,98 @@ def _coerce_spm_a_count(value: Any) -> int | None:
 
 
 def _count_spm_a_grades(subjects: Any) -> int | None:
-    if not isinstance(subjects, list) or not subjects:
+    breakdown = _count_spm_grade_breakdown(subjects)
+    if breakdown is None:
         return None
-    grade_values = [
-        str(item.get("grade") or "").strip()
-        for item in subjects
-        if isinstance(item, dict) and item.get("grade") is not None
-    ]
-    if not grade_values:
-        return None
-    return sum(1 for g in grade_values if _SPM_GRADE_A_RE.match(g))
+    return breakdown["a_plus"] + breakdown["a"] + breakdown["a_minus"]
+
+
+def _is_explicit_spm_clear(data: dict[str, Any]) -> bool:
+    """Return True when the record deliberately cleared SPM count rather than a legacy null default.
+
+    Older versions of `validate_academic_results_dict` serialized `spm_a_count: None` on typed
+    `{exam, subjects}` records when the field was omitted. Those legacy defaults must still derive
+    from `subjects` unless `spm_a_count_cleared: True` was explicitly recorded.
+    """
+    if data.get("spm_a_count_cleared") is True:
+        return True
+    if "spm_a_count" in data and data.get("spm_a_count") is None:
+        is_legacy_typed_record = isinstance(data.get("exam"), str) and isinstance(
+            data.get("subjects"), list
+        )
+        return not is_legacy_typed_record
+    return False
+
+
+def extract_spm_grade_breakdown(
+    academic_results: dict[str, Any] | None,
+    supplementary_data: dict[str, Any] | None = None,
+) -> dict[str, int] | None:
+    """Derive per-tier SPM A breakdown (`a_plus`, `a`, `a_minus`) when known."""
+    if isinstance(academic_results, dict):
+        if _is_explicit_spm_clear(academic_results):
+            return None
+        explicit_bd = _coerce_spm_breakdown_dict(academic_results.get("spm_grade_breakdown"))
+        if explicit_bd is not None:
+            return explicit_bd
+        if "spm_a_count" in academic_results and academic_results.get("spm_a_count") is not None:
+            raw_count = academic_results.get("spm_a_count")
+            if isinstance(raw_count, str):
+                parsed_bd = _parse_spm_breakdown_text(raw_count)
+                if parsed_bd is not None:
+                    return parsed_bd
+            # Explicit unbroken spm_a_count suppresses stale supplementary breakdown.
+            return None
+
+        exam = str(academic_results.get("exam") or "").strip()
+        if _is_spm_label(exam):
+            counted = _count_spm_grade_breakdown(academic_results.get("subjects"))
+            if counted is not None:
+                return counted
+
+        for k, v in academic_results.items():
+            key_norm = str(k).strip().lower()
+            if key_norm in _SPM_AGGREGATE_KEYS and isinstance(v, str):
+                parsed_bd = _parse_spm_breakdown_text(v)
+                if parsed_bd is not None:
+                    return parsed_bd
+
+    if isinstance(supplementary_data, dict):
+        if "spm_a_count" in supplementary_data and supplementary_data.get("spm_a_count") is None:
+            return None
+        explicit_supp = _coerce_spm_breakdown_dict(supplementary_data.get("spm_grade_breakdown"))
+        if explicit_supp is not None:
+            return explicit_supp
+        if "spm_a_count" in supplementary_data:
+            raw_supp_count = supplementary_data.get("spm_a_count")
+            if isinstance(raw_supp_count, str):
+                parsed_bd = _parse_spm_breakdown_text(raw_supp_count)
+                if parsed_bd is not None:
+                    return parsed_bd
+            return None
+        qual_lists: list[Any] = []
+        for field_name in ("academicQualifications", "qualifications"):
+            raw_list = supplementary_data.get(field_name)
+            if isinstance(raw_list, list):
+                qual_lists.extend(raw_list)
+        for qual in qual_lists:
+            if not isinstance(qual, dict):
+                continue
+            label = (
+                f"{qual.get('examType') or ''} {qual.get('level') or ''} "
+                f"{qual.get('program') or ''}"
+            )
+            if not _is_spm_label(label):
+                continue
+            counted = _count_spm_grade_breakdown(qual.get("subjects"))
+            if counted is not None:
+                return counted
+            if isinstance(qual.get("gradeOrCgpa"), str):
+                parsed_bd = _parse_spm_breakdown_text(qual["gradeOrCgpa"])
+                if parsed_bd is not None:
+                    return parsed_bd
+
+    return None
 
 
 def extract_spm_a_count(
@@ -179,14 +339,16 @@ def extract_spm_a_count(
 ) -> int | None:
     """Derive SPM A-count from structured academic_results or supplementary qualifications."""
     if isinstance(academic_results, dict):
-        if "spm_a_count" in academic_results:
-            raw_count = academic_results.get("spm_a_count")
-            if raw_count is None:
-                # Explicit null override suppresses fallback derivation from subjects/supplementary.
-                return None
-            parsed = _coerce_spm_a_count(raw_count)
+        if _is_explicit_spm_clear(academic_results):
+            return None
+        if "spm_a_count" in academic_results and academic_results.get("spm_a_count") is not None:
+            parsed = _coerce_spm_a_count(academic_results.get("spm_a_count"))
             if parsed is not None:
                 return parsed
+
+        explicit_bd = _coerce_spm_breakdown_dict(academic_results.get("spm_grade_breakdown"))
+        if explicit_bd is not None:
+            return explicit_bd["a_plus"] + explicit_bd["a"] + explicit_bd["a_minus"]
 
         exam = str(academic_results.get("exam") or "").strip()
         if _is_spm_label(exam):
@@ -196,7 +358,7 @@ def extract_spm_a_count(
 
         for k, v in academic_results.items():
             key_norm = str(k).strip().lower()
-            if key_norm != "spm_a_count" and key_norm in _SPM_AGGREGATE_KEYS:
+            if key_norm in _SPM_AGGREGATE_KEYS:
                 parsed = _coerce_spm_a_count(v)
                 if parsed is not None:
                     return parsed
@@ -207,6 +369,9 @@ def extract_spm_a_count(
         parsed = _coerce_spm_a_count(supplementary_data.get("spm_a_count"))
         if parsed is not None:
             return parsed
+        explicit_supp = _coerce_spm_breakdown_dict(supplementary_data.get("spm_grade_breakdown"))
+        if explicit_supp is not None:
+            return explicit_supp["a_plus"] + explicit_supp["a"] + explicit_supp["a_minus"]
         qual_lists: list[Any] = []
         for field_name in ("academicQualifications", "qualifications"):
             raw_list = supplementary_data.get(field_name)
@@ -239,6 +404,8 @@ class ProfileView(BaseModel):
     cgpa: float | None = None
     spm_a_count: int | None = None
     supplementary_spm_a_count: int | None = None
+    spm_grade_breakdown: dict[str, int] | None = None
+    supplementary_spm_grade_breakdown: dict[str, int] | None = None
     household_income: float | None = None
     intended_field: str | None = None
     field_of_study: str | None = None
@@ -257,8 +424,13 @@ class ProfileView(BaseModel):
         supp = getattr(profile, "supplementary_data", None)
         supp_dict = supp if isinstance(supp, dict) else None
         data["supplementary_spm_a_count"] = extract_spm_a_count(None, supp_dict)
+        data["supplementary_spm_grade_breakdown"] = extract_spm_grade_breakdown(None, supp_dict)
         if data["spm_a_count"] is None:
             data["spm_a_count"] = extract_spm_a_count(data.get("academic_results"), supp_dict)
+        if data["spm_grade_breakdown"] is None:
+            data["spm_grade_breakdown"] = extract_spm_grade_breakdown(
+                data.get("academic_results"), supp_dict
+            )
         if isinstance(supp, dict):
             raw_dob = supp.get("dateOfBirth") or supp.get("date_of_birth")
             if data["age"] is None and isinstance(raw_dob, str) and raw_dob.strip():

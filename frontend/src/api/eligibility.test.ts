@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { confirmProfileChangeProposal } from "./profiles"
+import { confirmProfileChangeProposal } from "./profiles";
+import { listPublishedScholarships } from "./eligibility";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -45,5 +46,45 @@ describe("confirmProfileChange HTTP contract", () => {
       status: 409,
       details: errorBody,
     });
+  });
+});
+
+describe("listPublishedScholarships cursor continuation", () => {
+  it("follows X-Has-More and X-Next-Offset headers even across short or empty scan pages", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify([{ id: "sch-1", title: "Alpha" }]), {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json",
+            "X-Has-More": "true",
+            "X-Next-Offset": "400",
+          },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify([{ id: "sch-2", title: "Beta" }]), {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json",
+            "X-Has-More": "false",
+          },
+        }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const items = await listPublishedScholarships(false);
+    expect(items.map((x) => x.id)).toEqual(["sch-1", "sch-2"]);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      "/api/v1/scholarships?limit=200",
+      expect.any(Object),
+    );
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      "/api/v1/scholarships?limit=200&offset=400",
+      expect.any(Object),
+    );
   });
 });

@@ -188,6 +188,11 @@ describe("AdminReviewControls (Phase 5)", () => {
       documents_changed: [],
       conflict_warnings: [],
     });
+    vi.mocked(adminReviewsApi.cloneAdminVersionToDraft).mockResolvedValueOnce({
+      id: "ver-3",
+      version_number: 3,
+      title: "Sample Scholarship",
+    } as adminReviewsApi.AdminReviewDetailDto);
     vi.mocked(adminReviewsApi.archiveAdminVersion).mockResolvedValueOnce({
       id: "ver-2",
       version_number: 2,
@@ -229,6 +234,18 @@ describe("AdminReviewControls (Phase 5)", () => {
       expect(screen.getByText(/Diff vs Live Baseline/i)).toBeTruthy();
       expect(screen.getByText(/\+ 1 requirement\(s\) added/i)).toBeTruthy();
       expect(screen.getByText(/\+ 1 document\(s\) added/i)).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Edit Published/i }));
+    await waitFor(() => {
+      expect(adminReviewsApi.cloneAdminVersionToDraft).toHaveBeenCalledWith(
+        "ver-2",
+        "Edit published version"
+      );
+      expect(onChanged).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "ver-3", version_number: 3 }),
+        "edit"
+      );
     });
 
     fireEvent.click(screen.getByRole("button", { name: /Archive \/ Close/i }));

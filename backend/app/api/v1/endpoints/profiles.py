@@ -181,7 +181,26 @@ async def update_my_supplementary_profile(
     else:
         next_data = dict(payload.supplementary_data)
 
+    from app.domain.eligibility_impact.registry import ProfileView
+    from app.services.reassessment_service import reassess_after_profile_change
+
+    before_view = ProfileView.from_profile(profile)
+    before_elig_inputs = (
+        before_view.spm_a_count,
+        before_view.spm_grade_breakdown,
+        before_view.age,
+        before_view.work_experience_years,
+    )
+
     profile.supplementary_data = next_data
+    after_view = ProfileView.from_profile(profile)
+    after_elig_inputs = (
+        after_view.spm_a_count,
+        after_view.spm_grade_breakdown,
+        after_view.age,
+        after_view.work_experience_years,
+    )
+
     await audit_log_repository.record_event(
         db,
         actor_id=current_user.id,
@@ -197,6 +216,8 @@ async def update_my_supplementary_profile(
     )
     await db.commit()
     await db.refresh(profile)
+    if after_elig_inputs != before_elig_inputs:
+        await reassess_after_profile_change(db, user_id=current_user.id)
     return profile
 
 

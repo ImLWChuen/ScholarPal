@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
+import re
 import uuid
 from collections import defaultdict
 from collections.abc import Sequence
@@ -14,7 +16,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from pydantic import ValidationError
-from sqlalchemy import delete, select, text, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clients.jev.client import normalize_evidence_label
@@ -79,6 +81,8 @@ _DECISION_TARGET_STATUS: dict[AdminReviewDecision, VersionStatus] = {
     AdminReviewDecision.REJECT: VersionStatus.REJECTED,
     AdminReviewDecision.DEFER: VersionStatus.DEFERRED,
 }
+_CYCLE_YEAR_RE = re.compile(r"(?<!\d)20\d{2}(?!\d)")
+logger = logging.getLogger(__name__)
 
 
 class ReviewNotFoundError(LookupError):
@@ -127,18 +131,31 @@ def _compute_content_revision(version, reqs, docs) -> str:
     return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
 
 
-def _parse_captured_patches(raw: dict[str, Any], key: str, model_cls: type) -> list[Any]:
+def _parse_captured_patches(
+    raw: dict[str, Any], key: str, model_cls: type, *, strict: bool = False
+) -> list[Any]:
     raw_items = raw.get(key)
     if not isinstance(raw_items, list):
         return []
     parsed: list[Any] = []
-    for entry in raw_items:
+    for idx, entry in enumerate(raw_items):
         if not isinstance(entry, dict):
+            if strict:
+                raise ValueError(
+                    f"Captured {key} item #{idx + 1} is malformed; "
+                    f"review and edit {key} before promoting."
+                )
+            logger.warning("Skipping non-dict captured %s entry at index %d", key, idx)
             continue
         cleaned = {k: v for k, v in entry.items() if k != "id"}
         try:
             parsed.append(model_cls.model_validate(cleaned))
-        except ValidationError:
+        except ValidationError as exc:
+            if strict:
+                raise ValueError(
+                    f"Captured {key} item #{idx + 1} needs correction before promoting: {exc}"
+                ) from exc
+            logger.warning("Skipping invalid captured %s entry at index %d: %s", key, idx, exc)
             continue
     return parsed
 
@@ -417,6 +434,10 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
             select(ScholarshipVersion, Scholarship, Retrieval)
             .join(Scholarship, ScholarshipVersion.scholarship_id == Scholarship.id)
             .outerjoin(Retrieval, ScholarshipVersion.retrieval_id == Retrieval.id)
+            .where(
+                Scholarship.is_demo.is_(False),
+                Scholarship.record_origin != RecordOrigin.DEMO.value,
+            )
         )
         if status_filter == VersionStatus.DRAFT.value:
             ver_stmt = ver_stmt.where(
@@ -467,6 +488,10 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
         clar_stmt = (
             select(ExtractionReview, Scholarship)
             .join(Scholarship, ExtractionReview.scholarship_id == Scholarship.id)
+            .where(
+                Scholarship.is_demo.is_(False),
+                Scholarship.record_origin != RecordOrigin.DEMO.value,
+            )
             .order_by(Scholarship.created_at.desc(), ExtractionReview.id.desc())
         )
         if status_filter == VersionStatus.REJECTED.value:
@@ -1342,6 +1367,44 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
                         rev.reviewed_by = admin_id
                         rev.reviewed_at = decided_at
 
+            superseded_ids: list[str] = []
+            if target_status == VersionStatus.APPROVED:
+                other_approved = list(
+                    (
+                        await db.scalars(
+                            select(ScholarshipVersion).where(
+                                ScholarshipVersion.scholarship_id == version.scholarship_id,
+                                ScholarshipVersion.id != version.id,
+                                ScholarshipVersion.status == VersionStatus.APPROVED.value,
+                            )
+                        )
+                    ).all()
+                )
+                new_has_year = bool(_CYCLE_YEAR_RE.search(version.application_cycle or ""))
+                for older in other_approved:
+                    same_cycle = older.application_cycle == version.application_cycle
+                    is_parent = (
+                        version.parent_version_id is not None
+                        and older.id == version.parent_version_id
+                    )
+                    older_placeholder = new_has_year and not bool(
+                        _CYCLE_YEAR_RE.search(older.application_cycle or "")
+                    )
+                    if same_cycle or is_parent or older_placeholder:
+                        superseded_ids.append(older.id)
+                if superseded_ids:
+                    await db.execute(
+                        update(ScholarshipVersion)
+                        .where(ScholarshipVersion.id.in_(superseded_ids))
+                        .values(
+                            status=VersionStatus.ARCHIVED.value,
+                            approved_at=func.coalesce(
+                                ScholarshipVersion.approved_at,
+                                ScholarshipVersion.created_at,
+                            ),
+                        )
+                    )
+
             if target_status == VersionStatus.APPROVED and scholarship is not None:
                 latest_approved = await retrieval_repository.get_latest_approved_version(
                     db, scholarship.id
@@ -1406,6 +1469,7 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
                     "acknowledge_conflicts": acknowledge_conflicts,
                     "allow_past_deadline_publish": allow_past_deadline_publish,
                     "override_reason": override_reason,
+                    "superseded_version_ids": superseded_ids,
                 },
                 ip_address=ip_address,
                 timestamp=decided_at,
@@ -1504,6 +1568,20 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
                 f"Version '{version_id}' is '{source_ver.status}'; only approved or archived "
                 "versions need copy-on-write cloning."
             )
+
+        if action_name == "version_cloned_to_draft":
+            existing_draft = await db.scalar(
+                select(ScholarshipVersion)
+                .where(
+                    ScholarshipVersion.scholarship_id == source_ver.scholarship_id,
+                    ScholarshipVersion.parent_version_id == version_id,
+                    ScholarshipVersion.status == VersionStatus.DRAFT.value,
+                )
+                .order_by(ScholarshipVersion.version_number.desc())
+                .limit(1)
+            )
+            if existing_draft is not None:
+                return await self.get_review_detail(db, existing_draft.id)
 
         cloned = await retrieval_repository.clone_version_to_draft(db, source_version_id=version_id)
         await audit_log_repository.record_event(
@@ -1957,12 +2035,16 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
             effective_requirements = (
                 payload.requirements
                 if payload.requirements is not None
-                else _parse_captured_patches(raw, "requirements", DraftRequirementPatch)
+                else _parse_captured_patches(
+                    raw, "requirements", DraftRequirementPatch, strict=True
+                )
             )
             effective_documents = (
                 payload.required_documents
                 if payload.required_documents is not None
-                else _parse_captured_patches(raw, "required_documents", DraftRequiredDocumentPatch)
+                else _parse_captured_patches(
+                    raw, "required_documents", DraftRequiredDocumentPatch, strict=True
+                )
             )
             await self._sync_children(db, version.id, Requirement, effective_requirements)
             await self._sync_children(db, version.id, RequiredDocument, effective_documents)

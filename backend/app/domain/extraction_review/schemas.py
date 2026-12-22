@@ -321,7 +321,12 @@ class CgpaOrSpmValue(TypedDict, total=False):
     spm_a_count: int | float | str | bool | None
 
 
-RequirementValue = bool | int | float | str | list[str] | CgpaOrSpmValue
+class SpmTieredValue(TypedDict):
+    count: int | float | str
+    min_grade: str
+
+
+RequirementValue = bool | int | float | str | list[str] | CgpaOrSpmValue | SpmTieredValue
 
 
 class ExtractedRequirement(BaseModel):
@@ -358,8 +363,11 @@ class ExtractedRequirement(BaseModel):
     @classmethod
     def reject_boolean_cgpa(cls, value: Any) -> Any:
         # A typed numeric union can coerce a nested JSON boolean before range validation.
-        if isinstance(value, dict) and isinstance(value.get("cgpa"), bool):
-            raise ValueError("CGPA must be a finite number, got boolean.")
+        if isinstance(value, dict):
+            if isinstance(value.get("cgpa"), bool):
+                raise ValueError("CGPA must be a finite number, got boolean.")
+            if isinstance(value.get("count"), bool):
+                raise ValueError("SPM count must be an integer, got boolean.")
         return value
 
     @field_validator("source_excerpt", mode="before")
@@ -395,6 +403,21 @@ class ExtractedRequirement(BaseModel):
                 raise ValueError(f"Operator '{op}' is not valid for numeric type '{req_type}'.")
             if req_type == RequirementType.ACADEMIC_CGPA.value:
                 self.value = validate_cgpa_range(self.value)
+            elif req_type == RequirementType.ACADEMIC_SPM.value and isinstance(self.value, dict):
+                allowed_keys = {"count", "min_grade"}
+                extra_keys = set(self.value.keys()) - allowed_keys
+                if extra_keys:
+                    raise ValueError(
+                        f"Unsupported keys for academic_spm: {', '.join(sorted(extra_keys))}."
+                    )
+                count = _parse_non_negative_exact_int(self.value.get("count"), "count")
+                if count > 20:
+                    raise ValueError("SPM count cannot exceed 20.")
+                raw_tier = self.value.get("min_grade")
+                tier = raw_tier.strip().upper() if isinstance(raw_tier, str) else ""
+                if tier not in {"A+", "A", "A-"}:
+                    raise ValueError("SPM min_grade must be one of: A+, A, A-.")
+                self.value = {"count": count, "min_grade": tier}
             elif req_type in {
                 RequirementType.HOUSEHOLD_INCOME.value,
                 RequirementType.HOUSEHOLD_INCOME_MAX.value,
@@ -695,9 +718,9 @@ class DraftRequiredDocumentPatch(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
     id: str | None = Field(default=None, min_length=1)
     name: str = Field(min_length=1, max_length=255)
-    description: str | None = Field(default=None, max_length=2000)
+    description: str | None = Field(default=None)
     is_mandatory: bool = True
-    format_instructions: str | None = Field(default=None, max_length=2000)
+    format_instructions: str | None = Field(default=None)
     study_level_scope: list[str] | None = None
 
     @field_validator("study_level_scope", mode="before")
