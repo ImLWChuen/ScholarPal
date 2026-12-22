@@ -285,4 +285,106 @@ describe("Admin review queue", () => {
       )
     );
   });
+
+  it("applies Malaysia B40/M40/T20 income presets and displays operator symbols", async () => {
+    rows = [clarification];
+    vi.mocked(api.getAdminReviewDetail).mockResolvedValue(clarification);
+    vi.mocked(api.promoteAdminClarification).mockResolvedValue(draft);
+
+    renderAdmin();
+    await openQueue();
+    fireEvent.click(screen.getByRole("button", { name: "Enter Missing Info & Create Draft" }));
+
+    const incomeSelect = await screen.findByLabelText("Household Income Group (Malaysia DOSM 2022)");
+    fireEvent.change(incomeSelect, { target: { value: "b40" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add / Update Income" }));
+
+    const operatorSelect = screen.getByLabelText("Operator") as HTMLSelectElement;
+    expect(operatorSelect.value).toBe("lt");
+    expect(operatorSelect.options[operatorSelect.selectedIndex].textContent).toBe("<");
+    expect(Array.from(operatorSelect.options).map((o) => o.textContent)).toEqual([
+      "=",
+      "≥",
+      "≤",
+      "<",
+      ">",
+      "in",
+      "contains",
+    ]);
+    expect((screen.getByLabelText("Value (text or JSON)") as HTMLInputElement).value).toBe("5250");
+
+    // Switching from B40 to M40 replaces previous income rule cleanly with both lower & upper bounds
+    fireEvent.change(incomeSelect, { target: { value: "m40" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add / Update Income" }));
+
+    const valueInputs = screen.getAllByLabelText("Value (text or JSON)") as HTMLInputElement[];
+    expect(valueInputs.map((el) => el.value)).toEqual(["5250", "11820"]);
+
+    fireEvent.change(screen.getByLabelText("Application cycle"), { target: { value: "2026" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create Draft Version" }));
+
+    await waitFor(() =>
+      expect(api.promoteAdminClarification).toHaveBeenCalledWith(
+        clarification.id,
+        expect.objectContaining({
+          requirements: [
+            expect.objectContaining({ type: "household_income", operator: "gte", value: 5250 }),
+            expect.objectContaining({ type: "household_income_max", operator: "lt", value: 11820 }),
+          ],
+        })
+      )
+    );
+  });
+
+  it("supports tiered SPM grade rules (A+ only / A+ and A / All A's) in quick academic requirements", async () => {
+    rows = [clarification];
+    vi.mocked(api.getAdminReviewDetail).mockResolvedValue(clarification);
+    vi.mocked(api.promoteAdminClarification).mockResolvedValue(draft);
+
+    renderAdmin();
+    await openQueue();
+    fireEvent.click(screen.getByRole("button", { name: "Enter Missing Info & Create Draft" }));
+
+    const spmInput = await screen.findByLabelText(/Min SPM A's/);
+    const spmTierSelect = screen.getByLabelText("SPM grade tier");
+    fireEvent.change(spmInput, { target: { value: "8" } });
+    fireEvent.change(spmTierSelect, { target: { value: "A+" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add / Update SPM" }));
+
+    expect((screen.getByLabelText("Value (text or JSON)") as HTMLInputElement).value).toBe(
+      JSON.stringify({ count: 8, min_grade: "A+" })
+    );
+
+    // Switching tier to "All A's" stores plain integer for backwards compatibility
+    fireEvent.change(spmInput, { target: { value: "8" } });
+    fireEvent.change(spmTierSelect, { target: { value: "A-" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add / Update SPM" }));
+    expect((screen.getByLabelText("Value (text or JSON)") as HTMLInputElement).value).toBe("8");
+
+    // Switching to "A+ and A only" stores { count: 8, min_grade: "A" }
+    fireEvent.change(spmInput, { target: { value: "8" } });
+    fireEvent.change(spmTierSelect, { target: { value: "A" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add / Update SPM" }));
+    expect((screen.getByLabelText("Value (text or JSON)") as HTMLInputElement).value).toBe(
+      JSON.stringify({ count: 8, min_grade: "A" })
+    );
+
+    fireEvent.change(screen.getByLabelText("Application cycle"), { target: { value: "2026" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create Draft Version" }));
+
+    await waitFor(() =>
+      expect(api.promoteAdminClarification).toHaveBeenCalledWith(
+        clarification.id,
+        expect.objectContaining({
+          requirements: [
+            expect.objectContaining({
+              type: "academic_spm",
+              operator: "gte",
+              value: { count: 8, min_grade: "A" },
+            }),
+          ],
+        })
+      )
+    );
+  });
 });

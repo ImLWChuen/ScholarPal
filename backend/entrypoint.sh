@@ -34,10 +34,15 @@ if [ "$RUN_MIGRATIONS" = "true" ]; then
     alembic upgrade head
 fi
 
-# Run seed data if enabled
+# Run seed data if enabled (defaults to monitored sources only; no demo fixtures)
 if [ "$SEED_DATA" = "true" ]; then
-    echo "==> Seeding initial scholarship data..."
-    python -m app.core.seed
+    if [ "$SEED_INCLUDE_DEMO" = "true" ]; then
+        echo "==> Seeding initial scholarship data (including demo fixtures)..."
+        python -m app.core.seed --include-demo
+    else
+        echo "==> Seeding monitored portal sources (skipping demo fixtures)..."
+        python -m app.core.seed --skip-demo
+    fi
 fi
 
 echo "==> Launching FastAPI application via Uvicorn..."

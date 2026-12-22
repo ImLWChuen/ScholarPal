@@ -82,6 +82,8 @@ def evaluate_requirement(
 
     if spec.value_kind == "compound:cgpa_or_spm":
         return _evaluate_cgpa_or_spm(profile, requirement, common)
+    if requirement.type == "academic_spm" and isinstance(requirement.value, dict):
+        return _evaluate_tiered_spm(profile, requirement, common)
 
     shape_error = _validate_requirement_shape(
         spec.value_kind, requirement.operator, requirement.value
@@ -301,6 +303,120 @@ def evaluate_requirements(
     else:
         overall = OverallEligibility.MEETS_REQUIREMENTS
     return overall, evaluations, None, None
+
+
+def _evaluate_tiered_spm(
+    profile: ProfileView,
+    requirement: RequirementView,
+    common: dict[str, Any],
+) -> RequirementEvaluation:
+    """Evaluate tiered SPM rule (`{"count": N, "min_grade": "A+" | "A" | "A-"}`)."""
+    if requirement.operator not in _NUMERIC_OPERATORS:
+        return _unresolved(
+            common,
+            "The recorded requirement uses an unsupported comparison.",
+            UnresolvedReason.UNSUPPORTED_REQUIREMENT,
+        )
+    req_val = requirement.value
+    if not isinstance(req_val, dict):
+        return _unresolved(
+            common,
+            _reason_text(UnresolvedReason.MALFORMED_REQUIREMENT),
+            UnresolvedReason.MALFORMED_REQUIREMENT,
+        )
+    threshold = as_decimal(req_val.get("count"))
+    raw_tier = req_val.get("min_grade")
+    min_grade = raw_tier.strip().upper() if isinstance(raw_tier, str) else ""
+    if threshold is None or threshold < 0 or min_grade not in {"A+", "A", "A-"}:
+        return _unresolved(
+            common,
+            _reason_text(UnresolvedReason.MALFORMED_REQUIREMENT),
+            UnresolvedReason.MALFORMED_REQUIREMENT,
+        )
+
+    tier_unit = {"A+": "A+", "A": "A+/A", "A-": "As"}[min_grade]
+    breakdown = profile.spm_grade_breakdown
+
+    if breakdown is not None:
+        if min_grade == "A+":
+            qualifying = breakdown.get("a_plus", 0)
+        elif min_grade == "A":
+            qualifying = breakdown.get("a_plus", 0) + breakdown.get("a", 0)
+        else:
+            qualifying = (
+                breakdown.get("a_plus", 0) + breakdown.get("a", 0) + breakdown.get("a_minus", 0)
+            )
+        eval_common = {**common, "student_value": qualifying, "unit": tier_unit}
+        matched, reason_code = _matches(
+            "academic_spm", "decimal", requirement.operator, qualifying, threshold
+        )
+        if matched is None:
+            code = reason_code or UnresolvedReason.NOT_COMPARABLE
+            return _unresolved(eval_common, _reason_text(code), code)
+        return RequirementEvaluation(
+            **eval_common,
+            state=RequirementOutcome.SATISFIED if matched else RequirementOutcome.UNMET,
+            reason=(
+                f"Your recorded SPM {tier_unit} count ({qualifying}) meets this condition."
+                if matched
+                else (
+                    f"Your recorded SPM {tier_unit} count ({qualifying}) "
+                    "does not meet this condition."
+                )
+            ),
+        )
+
+    # No A+/A/A- breakdown available; fall back to total spm_a_count only when logically sound.
+    total_as = profile.spm_a_count
+    if total_as is None:
+        return _unresolved(
+            {**common, "student_value": None, "unit": tier_unit},
+            f"Record your SPM {tier_unit} breakdown in your profile to verify this condition.",
+            UnresolvedReason.MISSING_STUDENT_DATA,
+        )
+    if min_grade == "A-":
+        eval_common = {**common, "student_value": total_as, "unit": "As"}
+        matched, reason_code = _matches(
+            "academic_spm", "decimal", requirement.operator, total_as, threshold
+        )
+        if matched is None:
+            code = reason_code or UnresolvedReason.NOT_COMPARABLE
+            return _unresolved(eval_common, _reason_text(code), code)
+        return RequirementEvaluation(
+            **eval_common,
+            state=RequirementOutcome.SATISFIED if matched else RequirementOutcome.UNMET,
+            reason=(
+                "Your recorded value meets this condition."
+                if matched
+                else "Your recorded value does not meet this condition."
+            ),
+        )
+
+    # For A+ or A+/A rules: if total As is already too low to satisfy >= or >, definitely UNMET.
+    total_dec = as_decimal(total_as)
+    if total_dec is not None and (
+        (requirement.operator == "gte" and total_dec < threshold)
+        or (requirement.operator == "gt" and total_dec <= threshold)
+    ):
+        threshold_display = int(threshold) if threshold == int(threshold) else threshold
+        return RequirementEvaluation(
+            **{**common, "student_value": total_as, "unit": "As (total)"},
+            state=RequirementOutcome.UNMET,
+            reason=(
+                f"Your total SPM A's ({total_as}) cannot meet the required "
+                f"{threshold_display} {tier_unit}."
+            ),
+        )
+
+    # Otherwise cannot determine how many of total_as are A+ / A -> Rule 5: stay unresolved.
+    return _unresolved(
+        {**common, "student_value": f"{total_as} As (unbroken)", "unit": None},
+        (
+            "Enter your SPM A+ / A / A- breakdown in your profile "
+            f"to verify the {tier_unit} requirement."
+        ),
+        UnresolvedReason.MISSING_STUDENT_DATA,
+    )
 
 
 def _evaluate_cgpa_or_spm(

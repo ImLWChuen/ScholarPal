@@ -647,6 +647,15 @@ async def test_copy_on_write_clone_diff_triage_history_rollback_and_archive(
     assert cloned.json()["version_number"] == 2
     assert cloned.json()["review_status"] == VersionStatus.DRAFT.value
 
+    # Clicking "Edit Published" again while v2 is still an open draft reuses v2 (no duplicate draft)
+    reused = await async_client.post(
+        "/api/v1/admin/reviews/ver-p5-lc1/clone-draft",
+        headers=admin_headers,
+        json={"notes": "Second click"},
+    )
+    assert reused.status_code == 201
+    assert reused.json()["version_id"] == v2_id
+
     # Edit draft v2 (change CGPA 3.5 -> 3.7 and add Recommendation Letter)
     patched = await async_client.patch(
         f"/api/v1/admin/reviews/{v2_id}",
@@ -680,7 +689,7 @@ async def test_copy_on_write_clone_diff_triage_history_rollback_and_archive(
     assert diff["requirements_changed"][0]["after"]["value"] == 3.7
     assert any(d["name"] == "Recommendation Letter" for d in diff["documents_added"])
 
-    # Approve v2
+    # Approve v2 — automatically archives superseded v1 so only 1 published row remains
     ap2 = await async_client.post(
         f"/api/v1/admin/reviews/{v2_id}/decision",
         headers=admin_headers,
@@ -688,13 +697,23 @@ async def test_copy_on_write_clone_diff_triage_history_rollback_and_archive(
     )
     assert ap2.status_code == 200
 
-    # Version history lists both v2 and v1
+    published_q = await async_client.get(
+        "/api/v1/admin/reviews?status=approved", headers=admin_headers
+    )
+    assert published_q.status_code == 200
+    pub_ids = [r["version_id"] for r in published_q.json() if r["scholarship_id"] == "sch-p5-lc"]
+    assert pub_ids == [v2_id]
+
+    # Version history lists both v2 (approved) and v1 (auto-archived)
     hist = await async_client.get(
         "/api/v1/admin/reviews/scholarships/sch-p5-lc/versions",
         headers=admin_headers,
     )
     assert hist.status_code == 200
     assert len(hist.json()) == 2
+    status_by_id = {item["version_id"]: item["status"] for item in hist.json()}
+    assert status_by_id[v2_id] == VersionStatus.APPROVED.value
+    assert status_by_id["ver-p5-lc1"] == VersionStatus.ARCHIVED.value
 
     # Rollback to v1 creates a new draft v3 without mutating v1 or v2
     rb = await async_client.post(
@@ -706,13 +725,7 @@ async def test_copy_on_write_clone_diff_triage_history_rollback_and_archive(
     assert rb.json()["version_number"] == 3
     assert rb.json()["review_status"] == VersionStatus.DRAFT.value
 
-    # Archive v2 (and v1) takes listing out of active student discovery
-    arch1 = await async_client.post(
-        "/api/v1/admin/reviews/ver-p5-lc1/archive",
-        headers=admin_headers,
-        json={"notes": "Archive older v1"},
-    )
-    assert arch1.status_code == 200
+    # Archiving v2 alone now takes the listing out of active discovery (v1 already auto-archived)
     arch2 = await async_client.post(
         f"/api/v1/admin/reviews/{v2_id}/archive",
         headers=admin_headers,

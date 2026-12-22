@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
@@ -256,6 +257,16 @@ _OVERSEAS_HINT_RE = re.compile(
     re.IGNORECASE,
 )
 _WHERE_TO_STUDY_RE = re.compile(r"Where\s+To\s+Study\s*:?\s*\n+([^\n]{3,140})", re.IGNORECASE)
+_STUDY_LOCATION_HEADING_RE = re.compile(
+    r"^\s*(?:where\s+to\s+study|study\s+(?:location|destination)s?|location\s+of\s+study|"
+    r"tempat\s+pengajian)\s*:?\s*$",
+    re.IGNORECASE,
+)
+_GENERIC_SECTION_HEADING_RE = re.compile(
+    r"^\s*(?:eligibility|requirements?|benefits?|coverage|how\s+to\s+apply|deadline|"
+    r"application\s+cycle|about|overview|criteria|documents?|disclaimer|faq)\b",
+    re.IGNORECASE,
+)
 _STUDY_LOCATION_LINE_RE = re.compile(
     r"\b(?:where\s+to\s+study|study\s+(?:in|at|abroad|overseas|locally|destination|location)|"
     r"pursue\s+[^\n]{0,40}\b(?:in|at)\b|universit(?:y|ies)|institution|college|campus|"
@@ -356,14 +367,36 @@ def _resolve_study_destinations(
         if resolved:
             return resolved
 
-    location_lines = [
-        line
-        for line in snapshot_excerpt.splitlines()
-        if _STUDY_LOCATION_LINE_RE.search(line)
-        and not (
+    raw_lines = snapshot_excerpt.splitlines()
+    location_lines: list[str] = []
+    idx = 0
+    while idx < len(raw_lines):
+        line = raw_lines[idx]
+        if _STUDY_LOCATION_HEADING_RE.match(line):
+            location_lines.append(line)
+            # Retain the non-empty value line(s) immediately following a study-location heading.
+            lookahead = idx + 1
+            captured = 0
+            while lookahead < len(raw_lines) and captured < 2:
+                candidate = raw_lines[lookahead].strip()
+                if not candidate:
+                    lookahead += 1
+                    continue
+                if _GENERIC_SECTION_HEADING_RE.match(candidate) or (
+                    _CITIZENSHIP_ONLY_LINE_RE.search(candidate)
+                    and not _STUDY_LOCATION_OVERRIDE_RE.search(candidate)
+                ):
+                    break
+                location_lines.append(raw_lines[lookahead])
+                captured += 1
+                lookahead += 1
+            idx = lookahead
+            continue
+        if _STUDY_LOCATION_LINE_RE.search(line) and not (
             _CITIZENSHIP_ONLY_LINE_RE.search(line) and not _STUDY_LOCATION_OVERRIDE_RE.search(line)
-        )
-    ]
+        ):
+            location_lines.append(line)
+        idx += 1
     combined = "\n".join(
         part for part in (title, description or "", "\n".join(location_lines)) if part
     )
@@ -1085,7 +1118,16 @@ async def _hydrate_published_scholarships(
     return hydrated
 
 
-async def list_published_catalogue(
+@dataclass(frozen=True)
+class CataloguePage:
+    """Published catalogue slice paired with explicit candidate-scan continuation state."""
+
+    items: list[ScholarshipRead]
+    next_offset: int | None
+    exhausted: bool
+
+
+async def list_published_catalogue_page(
     db: AsyncSession,
     *,
     limit: int = 100,
@@ -1094,14 +1136,8 @@ async def list_published_catalogue(
     destination: str | None = None,
     include_closed: bool = False,
     now: datetime | None = None,
-) -> list[ScholarshipRead]:
-    """List published, non-demo scholarships with their latest approved specification.
-
-    When `include_closed` is False (default), expired deadlines, closed listings,
-    historical records, and unverified past cycles are hidden from active student
-    discovery while unknown, rolling, and retrieval-failed (`uncertain`) listings
-    remain visible.
-    """
+) -> CataloguePage:
+    """List published, non-demo scholarships with an explicit continuation cursor."""
     normalized_level = normalize_and_validate_study_level(study_level) if study_level else None
     normalized_dest = destination.strip() if destination and destination.strip() else None
     base_stmt = (
@@ -1110,24 +1146,34 @@ async def list_published_catalogue(
         .order_by(Scholarship.title, Scholarship.id)
     )
     if normalized_level is None and normalized_dest is None and include_closed:
-        result = await db.scalars(base_stmt.offset(offset).limit(limit))
-        return await _hydrate_published_scholarships(db, list(result.all()), now=now)
+        raw_rows = list((await db.scalars(base_stmt.offset(offset).limit(limit + 1))).all())
+        has_more = len(raw_rows) > limit
+        page_rows = raw_rows[:limit]
+        items = await _hydrate_published_scholarships(db, page_rows, now=now)
+        return CataloguePage(
+            items=items,
+            next_offset=(offset + len(page_rows)) if has_more else None,
+            exhausted=not has_more,
+        )
 
-    # Scan ordered batches up to the per-request scan budget; callers can advance `offset`
-    # to continue past the scan budget without losing matches in larger catalogues.
+    # Scan ordered DB candidates up to the per-request budget and return the exact candidate
+    # cursor (`next_offset`) + `exhausted` flag so callers never miss or duplicate matches.
     matched: list[ScholarshipRead] = []
     scan_budget = max(_MAX_STUDY_LEVEL_SCAN_CANDIDATES, limit)
     batch_size = max(limit * 2, 100)
     db_offset = offset
     scanned = 0
+    exhausted = False
     while len(matched) < limit and scanned < scan_budget:
         fetch_size = min(batch_size, scan_budget - scanned)
         batch = list((await db.scalars(base_stmt.offset(db_offset).limit(fetch_size))).all())
         if not batch:
+            exhausted = True
             break
-        scanned += len(batch)
         hydrated_batch = await _hydrate_published_scholarships(db, batch, now=now)
+        consumed_in_batch = 0
         for item in hydrated_batch:
+            consumed_in_batch += 1
             if not include_closed:
                 if (
                     item.application_status == ApplicationStatus.CLOSED
@@ -1145,10 +1191,39 @@ async def list_published_catalogue(
             matched.append(item)
             if len(matched) >= limit:
                 break
-        if len(batch) < fetch_size:
+        scanned += consumed_in_batch
+        db_offset += consumed_in_batch
+        if consumed_in_batch == len(batch) and len(batch) < fetch_size:
+            exhausted = True
             break
-        db_offset += len(batch)
-    return matched
+    return CataloguePage(
+        items=matched,
+        next_offset=None if exhausted else db_offset,
+        exhausted=exhausted,
+    )
+
+
+async def list_published_catalogue(
+    db: AsyncSession,
+    *,
+    limit: int = 100,
+    offset: int = 0,
+    study_level: str | None = None,
+    destination: str | None = None,
+    include_closed: bool = False,
+    now: datetime | None = None,
+) -> list[ScholarshipRead]:
+    """List published, non-demo scholarships with their latest approved specification."""
+    page = await list_published_catalogue_page(
+        db,
+        limit=limit,
+        offset=offset,
+        study_level=study_level,
+        destination=destination,
+        include_closed=include_closed,
+        now=now,
+    )
+    return page.items
 
 
 async def get_published_catalogue_item(

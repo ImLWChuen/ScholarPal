@@ -9,7 +9,7 @@ from collections import Counter, defaultdict
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.db import AsyncSessionLocal
@@ -162,17 +162,37 @@ async def reassess_after_publish(
     new = await db.get(ScholarshipVersion, new_version_id)
     if new is None or new.status != VersionStatus.APPROVED.value:
         return True
+    prev_published_clause = or_(
+        ScholarshipVersion.status == VersionStatus.APPROVED.value,
+        and_(
+            ScholarshipVersion.status == VersionStatus.ARCHIVED.value,
+            ScholarshipVersion.approved_at.is_not(None),
+        ),
+    )
     old = await db.scalar(
         select(ScholarshipVersion)
         .where(
             ScholarshipVersion.scholarship_id == scholarship_id,
             ScholarshipVersion.application_cycle == new.application_cycle,
-            ScholarshipVersion.status == VersionStatus.APPROVED.value,
+            prev_published_clause,
             ScholarshipVersion.version_number < new.version_number,
         )
         .order_by(ScholarshipVersion.version_number.desc())
         .limit(1)
     )
+    if old is None and new.parent_version_id:
+        parent = await db.get(ScholarshipVersion, new.parent_version_id)
+        if (
+            parent is not None
+            and parent.scholarship_id == scholarship_id
+            and (
+                parent.status == VersionStatus.APPROVED.value
+                or (
+                    parent.status == VersionStatus.ARCHIVED.value and parent.approved_at is not None
+                )
+            )
+        ):
+            old = parent
     if old is None:
         new_ts = new.approved_at or new.created_at
         effective_ts = func.coalesce(ScholarshipVersion.approved_at, ScholarshipVersion.created_at)
@@ -181,7 +201,7 @@ async def reassess_after_publish(
             .where(
                 ScholarshipVersion.scholarship_id == scholarship_id,
                 ScholarshipVersion.id != new.id,
-                ScholarshipVersion.status == VersionStatus.APPROVED.value,
+                prev_published_clause,
                 effective_ts < new_ts,
             )
             .order_by(effective_ts.desc(), ScholarshipVersion.version_number.desc())

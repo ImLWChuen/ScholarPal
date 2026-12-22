@@ -4,6 +4,7 @@ import {
   Archive,
   GitCompare,
   History,
+  Pencil,
   RefreshCw,
   RotateCcw,
   Search,
@@ -445,11 +446,13 @@ export const VersionDiffPanel: React.FC<{ versionId: string }> = ({ versionId })
   );
 };
 
+export type VersionLifecycleAction = "edit" | "rollback" | "archive";
+
 export const VersionLifecyclePanel: React.FC<{
   scholarshipId: string;
   currentVersionId: string;
   currentStatus: string;
-  onVersionChanged: (detail: AdminReviewDetailDto) => void;
+  onVersionChanged: (detail: AdminReviewDetailDto, action?: VersionLifecycleAction) => void;
 }> = ({ scholarshipId, currentVersionId, currentStatus, onVersionChanged }) => {
   const [history, setHistory] = useState<AdminVersionHistoryItemDto[]>([]);
   const [open, setOpen] = useState(false);
@@ -469,7 +472,7 @@ export const VersionLifecyclePanel: React.FC<{
     try {
       const updated = await archiveAdminVersion(currentVersionId, "Archived via Admin Console");
       setMessage("Version archived cleanly.");
-      onVersionChanged(updated);
+      onVersionChanged(updated, "archive");
     } catch (err) {
       setMessage(err instanceof ApiError ? err.message : "Could not archive version.");
     } finally {
@@ -483,11 +486,15 @@ export const VersionLifecyclePanel: React.FC<{
     try {
       const draft = isRollback
         ? await rollbackAdminVersion(versionId, "Safe rollback draft created from version history")
-        : await cloneAdminVersionToDraft(versionId, "Copy-on-write edit draft");
-      setMessage(`Created editable draft v${draft.version_number}.`);
-      onVersionChanged(draft);
+        : await cloneAdminVersionToDraft(versionId, "Edit published version");
+      setMessage(
+        isRollback
+          ? `Created rollback draft v${draft.version_number}.`
+          : `Opened working draft v${draft.version_number}. Publishing will replace the live version automatically.`
+      );
+      onVersionChanged(draft, isRollback ? "rollback" : "edit");
     } catch (err) {
-      setMessage(err instanceof ApiError ? err.message : "Could not create draft clone.");
+      setMessage(err instanceof ApiError ? err.message : "Could not open editable draft.");
     } finally {
       setBusy(false);
     }
@@ -500,11 +507,11 @@ export const VersionLifecyclePanel: React.FC<{
           <Button
             type="button"
             size="sm"
-            variant="outline"
+            variant="secondary"
             disabled={busy}
             onClick={() => void handleCloneDraft(currentVersionId, false)}
           >
-            Clone to Draft (Edit Copy)
+            <Pencil size={12} style={{ marginRight: 4 }} /> Edit Published
           </Button>
         )}
         {currentStatus !== "archived" && (

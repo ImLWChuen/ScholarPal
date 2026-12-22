@@ -1,4 +1,4 @@
-import { apiClient } from "./client";
+import { apiClient, apiClientWithHeaders } from "./client";
 import type {
   EligibilityEvaluationBatch,
   EligibilityEvaluationRequest,
@@ -9,6 +9,7 @@ import type {
 } from "../types/api";
 
 const CATALOGUE_PAGE_SIZE = 200;
+const MAX_CATALOGUE_PAGES = 50;
 
 export async function listPublishedScholarships(
   includeClosed = false,
@@ -27,8 +28,8 @@ export async function listPublishedScholarships(
   const results: ScholarshipRead[] = [];
   const seenIds = new Set<string>();
   let offset = 0;
-  for (;;) {
-    const page = await apiClient<ScholarshipRead[]>(buildUrl(offset));
+  for (let pageIndex = 0; pageIndex < MAX_CATALOGUE_PAGES; pageIndex += 1) {
+    const { data: page, headers } = await apiClientWithHeaders<ScholarshipRead[]>(buildUrl(offset));
     let added = 0;
     for (const item of page) {
       if (!seenIds.has(item.id)) {
@@ -37,6 +38,21 @@ export async function listPublishedScholarships(
         added += 1;
       }
     }
+
+    const hasMoreHeader = headers?.get("x-has-more");
+    const nextOffsetRaw = headers?.get("x-next-offset");
+    if (hasMoreHeader !== null && hasMoreHeader !== undefined) {
+      if (hasMoreHeader.toLowerCase() !== "true") {
+        break;
+      }
+      const parsedNext = nextOffsetRaw !== null ? Number(nextOffsetRaw) : NaN;
+      if (!Number.isInteger(parsedNext) || parsedNext <= offset) {
+        break;
+      }
+      offset = parsedNext;
+      continue;
+    }
+
     if (page.length < CATALOGUE_PAGE_SIZE || added === 0) {
       break;
     }

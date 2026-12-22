@@ -83,6 +83,7 @@ def create_application() -> FastAPI:
             allow_credentials=True,
             allow_methods=list(settings.BACKEND_CORS_ALLOW_METHODS),
             allow_headers=list(settings.BACKEND_CORS_ALLOW_HEADERS),
+            expose_headers=["X-Has-More", "X-Next-Offset"],
         )
 
     # API v1 routes

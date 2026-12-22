@@ -314,7 +314,7 @@ export const ScholarshipsPage: React.FC = () => {
     return counts;
   }, [scholarshipMetaById]);
 
-  const destinationOptions = useMemo(() => {
+  const { destinationOptions, selectedDestinationValue } = useMemo(() => {
     const displayByLower = new Map<string, string>();
     for (const label of CANONICAL_DESTINATIONS) {
       displayByLower.set(label.toLowerCase(), label);
@@ -329,9 +329,13 @@ export const ScholarshipsPage: React.FC = () => {
         }
       }
     }
+    let resolvedSelected = destinationFilter;
     if (destinationFilter !== "ALL") {
       const key = destinationFilter.toLowerCase();
-      if (!displayByLower.has(key)) {
+      const existingLabel = displayByLower.get(key);
+      if (existingLabel) {
+        resolvedSelected = existingLabel;
+      } else {
         displayByLower.set(key, destinationFilter);
       }
     }
@@ -346,7 +350,7 @@ export const ScholarshipsPage: React.FC = () => {
         ordered.push({ value: displayLabel, count });
       }
     }
-    return ordered;
+    return { destinationOptions: ordered, selectedDestinationValue: resolvedSelected };
   }, [scholarships, destinationFilter]);
 
   const filtered = useMemo(() => {
@@ -485,7 +489,7 @@ export const ScholarshipsPage: React.FC = () => {
                 id="scholarships-region"
                 className="sp-region-select"
                 aria-label="Filter by study destination"
-                value={destinationFilter}
+                value={selectedDestinationValue}
                 onChange={(e) => handleDestinationChange(e.target.value)}
               >
                 <option value="ALL">All Destinations ({scholarships.length})</option>
@@ -552,7 +556,7 @@ export const ScholarshipsPage: React.FC = () => {
                   filterToggleBtnRef.current?.focus();
                 }}
               >
-                <span>Destination: {destinationFilter}</span>
+                <span>Destination: {selectedDestinationValue}</span>
                 <X size={12} aria-hidden="true" />
               </button>
             )}

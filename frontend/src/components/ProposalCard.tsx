@@ -7,6 +7,10 @@ import type {
   ProfileChangeProposalResponse,
 } from "../types/api";
 import { useProposalCountdown } from "../features/profile/useProposalCountdown";
+import {
+  extractSpmBreakdownFromAcademicResults,
+  formatSpmBreakdownDisplay,
+} from "../utils/scholarshipCoverage";
 
 interface ProposalCardProps {
   proposal: ProfileChangeProposalResponse;
@@ -18,14 +22,49 @@ interface ProposalCardProps {
   error?: { code?: string; message: string } | null;
 }
 
+function formatNestedObject(obj: Record<string, unknown>): string {
+  const parts: string[] = [];
+  const breakdown = extractSpmBreakdownFromAcademicResults(obj);
+  if (breakdown) {
+    const fallbackTotal = typeof obj.spm_a_count === "number" ? obj.spm_a_count : null;
+    const display = formatSpmBreakdownDisplay(breakdown, fallbackTotal);
+    if (display) parts.push(`SPM: ${display}`);
+  } else if (typeof obj.spm_a_count === "number") {
+    parts.push(`SPM: ${obj.spm_a_count} As`);
+  }
+
+  for (const [k, v] of Object.entries(obj)) {
+    if (k === "spm_grade_breakdown" || k === "spm_a_count" || k === "spm_a_count_cleared") {
+      continue;
+    }
+    if (v === null || v === undefined || v === "") continue;
+    if (Array.isArray(v)) {
+      const formattedItems = v
+        .map((item) =>
+          item && typeof item === "object"
+            ? Object.values(item as Record<string, unknown>)
+                .filter((x) => x !== null && x !== undefined && x !== "")
+                .join(" ")
+            : String(item)
+        )
+        .filter(Boolean);
+      if (formattedItems.length > 0) parts.push(`${k}: ${formattedItems.join(", ")}`);
+    } else if (typeof v === "object") {
+      const nested = formatNestedObject(v as Record<string, unknown>);
+      if (nested && nested !== "None") parts.push(`${k}: ${nested}`);
+    } else {
+      parts.push(`${k}: ${String(v)}`);
+    }
+  }
+  return parts.length > 0 ? parts.join(" · ") : "None";
+}
+
 function formatFieldValue(value: unknown, unit?: string | null): string {
   if (value === null || value === undefined || value === "") {
     return "Not disclosed";
   }
   if (typeof value === "object" && !Array.isArray(value)) {
-    const entries = Object.entries(value as Record<string, unknown>);
-    if (entries.length === 0) return "None";
-    return entries.map(([k, v]) => `${k}: ${String(v)}`).join(", ");
+    return formatNestedObject(value as Record<string, unknown>);
   }
   if (typeof value === "number") {
     if (unit === "MYR") {

@@ -355,7 +355,7 @@ def test_extract_spm_a_count_and_markdown_malay_academic_patterns() -> None:
         )
         == 2
     )
-    # Explicit spm_a_count=None suppresses fallback derivation from subjects/supplementary
+    # Legacy typed SPM record with default spm_a_count=None still derives count from subjects
     assert (
         extract_spm_a_count(
             {
@@ -369,8 +369,28 @@ def test_extract_spm_a_count_and_markdown_malay_academic_patterns() -> None:
             },
             {"spm_a_count": 9},
         )
+        == 2
+    )
+    # Deliberate clear marker or untyped spm_a_count=None suppresses fallback
+    assert (
+        extract_spm_a_count(
+            {
+                "exam": "SPM",
+                "spm_a_count": None,
+                "spm_a_count_cleared": True,
+                "subjects": [
+                    {"name": "BM", "grade": "A+"},
+                    {"name": "Math", "grade": "A"},
+                    {"name": "Physics", "grade": "B+"},
+                ],
+            },
+            {"spm_a_count": 9},
+        )
         is None
     )
+    assert extract_spm_a_count({"spm_a_count": None}, {"spm_a_count": 9}) is None
+    # Uppercase normalized explicit-count key must still be recognized
+    assert extract_spm_a_count({"SPM_A_COUNT": 9}) == 9
     # PSPM (Matriculation) must not be misclassified as SPM; subject score must not be an A-count
     assert (
         extract_spm_a_count(
@@ -439,6 +459,19 @@ def test_extract_spm_a_count_and_markdown_malay_academic_patterns() -> None:
         None,
         "Where To Study\nUnited Kingdom\nEligibility\nOpen to citizens of Malaysia.",
     ) == ["United Kingdom"]
+    # Multiline and inline study-location headings retain following destination values
+    assert _resolve_study_destinations(
+        None,
+        "Global Award",
+        None,
+        "Study location\nAustralia\nEligibility\nOpen to citizens of Malaysia.",
+    ) == ["Australia"]
+    assert _resolve_study_destinations(
+        None,
+        "Global Award",
+        None,
+        "Study location: Australia\nOpen to citizens of Malaysia.",
+    ) == ["Australia"]
 
     text = (
         "Biasiswa Malaysia 2027\n"
@@ -453,3 +486,198 @@ def test_extract_spm_a_count_and_markdown_malay_academic_patterns() -> None:
     assert 3.67 in cgpas
     assert 3.75 in cgpas
     assert spms == [8]
+
+
+def test_tiered_spm_breakdown_validation_and_evaluation() -> None:
+    """Option A: tiered SPM A+/A/A- validation, extraction, evaluation, and Rule 5 honesty."""
+    import pytest
+    from pydantic import ValidationError
+
+    from app.domain.eligibility_impact.registry import (
+        extract_spm_a_count,
+        extract_spm_grade_breakdown,
+    )
+    from app.domain.eligibility_impact.schemas import SimulationOverrides
+    from app.domain.eligibility_impact.whatif import apply_overrides
+    from app.domain.extraction_review.schemas import ExtractedRequirement
+
+    # Schema validation accepts tiered dict for academic_spm and rejects invalid tier/count/bool
+    tiered_req = ExtractedRequirement(
+        type="academic_spm",
+        operator="gte",
+        value={"count": 8, "min_grade": "A+"},
+        is_mandatory=True,
+    )
+    assert tiered_req.value == {"count": 8, "min_grade": "A+"}
+
+    for bad_value in [
+        {"count": 8, "min_grade": "B+"},
+        {"count": 21, "min_grade": "A+"},
+        {"count": True, "min_grade": "A"},
+        {"count": -1, "min_grade": "A-"},
+    ]:
+        with pytest.raises(ValidationError):
+            ExtractedRequirement(type="academic_spm", operator="gte", value=bad_value)
+
+    # Breakdown extraction from explicit dict, subjects, explicit tier string, and generic string
+    assert extract_spm_grade_breakdown(
+        {"spm_grade_breakdown": {"a_plus": 6, "a": 2, "a_minus": 1}, "spm_a_count": 9}
+    ) == {"a_plus": 6, "a": 2, "a_minus": 1}
+    assert extract_spm_a_count({"spm_grade_breakdown": {"a_plus": 6, "a": 2, "a_minus": 1}}) == 9
+    assert extract_spm_grade_breakdown(
+        {
+            "exam": "SPM",
+            "subjects": [
+                {"name": "BM", "grade": "A+"},
+                {"name": "Math", "grade": "A+"},
+                {"name": "AddMath", "grade": "A"},
+                {"name": "Physics", "grade": "A-"},
+                {"name": "History", "grade": "B+"},
+            ],
+        }
+    ) == {"a_plus": 2, "a": 1, "a_minus": 1}
+    assert extract_spm_grade_breakdown(
+        None, {"qualifications": [{"level": "SPM", "gradeOrCgpa": "5A+ 3A 1A-"}]}
+    ) == {"a_plus": 5, "a": 3, "a_minus": 1}
+    assert extract_spm_grade_breakdown(
+        None, {"qualifications": [{"level": "SPM", "gradeOrCgpa": "9A+"}]}
+    ) == {"a_plus": 9, "a": 0, "a_minus": 0}
+    # Generic totals ("9As", "9A") must stay None so Rule 5 never guesses tier distribution
+    assert (
+        extract_spm_grade_breakdown(
+            None, {"qualifications": [{"level": "SPM", "gradeOrCgpa": "9As"}]}
+        )
+        is None
+    )
+    assert extract_spm_grade_breakdown({"spm_a_count": "9A"}) is None
+    # Explicit unbroken spm_a_count in academic_results suppresses stale supplementary breakdown
+    assert (
+        extract_spm_grade_breakdown(
+            {"spm_a_count": 7},
+            {"qualifications": [{"level": "SPM", "gradeOrCgpa": "5A+ 4A"}]},
+        )
+        is None
+    )
+
+    # Engine evaluation: A+ only rule
+    req_a_plus = RequirementView(
+        id="spm-a-plus",
+        type="academic_spm",
+        operator="gte",
+        value={"count": 8, "min_grade": "A+"},
+        is_mandatory=True,
+    )
+    req_a_solid = RequirementView(
+        id="spm-a-solid",
+        type="academic_spm",
+        operator="gte",
+        value={"count": 8, "min_grade": "A"},
+        is_mandatory=True,
+    )
+    req_all_a = RequirementView(
+        id="spm-all-a",
+        type="academic_spm",
+        operator="gte",
+        value={"count": 8, "min_grade": "A-"},
+        is_mandatory=True,
+    )
+
+    # Student with 6 A+, 2 A, 1 A- (total 9 As, 8 A+/A, 6 A+)
+    student_breakdown = ProfileView(
+        spm_a_count=9,
+        spm_grade_breakdown={"a_plus": 6, "a": 2, "a_minus": 1},
+    )
+    res_plus = evaluate_requirement(student_breakdown, req_a_plus)
+    assert res_plus.state == RequirementOutcome.UNMET
+    assert res_plus.student_value == 6
+    assert res_plus.unit == "A+"
+
+    res_solid = evaluate_requirement(student_breakdown, req_a_solid)
+    assert res_solid.state == RequirementOutcome.SATISFIED
+    assert res_solid.student_value == 8
+    assert res_solid.unit == "A+/A"
+
+    res_all = evaluate_requirement(student_breakdown, req_all_a)
+    assert res_all.state == RequirementOutcome.SATISFIED
+    assert res_all.student_value == 9
+
+    # Student with 9 A+ meets A+ only rule
+    student_straight_aplus = ProfileView(
+        spm_a_count=9,
+        spm_grade_breakdown={"a_plus": 9, "a": 0, "a_minus": 0},
+    )
+    assert evaluate_requirement(student_straight_aplus, req_a_plus).state == (
+        RequirementOutcome.SATISFIED
+    )
+
+    # Student with unbroken total 6 As vs 8 A+ -> definitely UNMET
+    student_low_total = ProfileView(spm_a_count=6, spm_grade_breakdown=None)
+    res_low = evaluate_requirement(student_low_total, req_a_plus)
+    assert res_low.state == RequirementOutcome.UNMET
+    assert "cannot meet the required 8 A+" in res_low.reason
+
+    # Student with unbroken total 9 As vs 8 A+ -> UNRESOLVED (Rule 5: missing breakdown)
+    student_high_total = ProfileView(spm_a_count=9, spm_grade_breakdown=None)
+    res_ambig = evaluate_requirement(student_high_total, req_a_plus)
+    assert res_ambig.state == RequirementOutcome.UNRESOLVED
+    assert res_ambig.reason_code == UnresolvedReason.MISSING_STUDENT_DATA
+    # Same unbroken student DOES meet an A- (All A's) rule
+    assert evaluate_requirement(student_high_total, req_all_a).state == RequirementOutcome.SATISFIED
+
+    # What-if override on spm_a_count clears stale breakdown so engine does not use old tiers
+    overridden = apply_overrides(student_straight_aplus, SimulationOverrides(spm_a_count=8))
+    assert overridden.spm_a_count == 8
+    assert overridden.spm_grade_breakdown is None
+    assert evaluate_requirement(overridden, req_a_plus).state == RequirementOutcome.UNRESOLVED
+
+    # Proposal fingerprint includes supplementary academicQualifications changes
+    from types import SimpleNamespace
+
+    from app.services.profile_change_service import _profile_fingerprint
+
+    base_prof = SimpleNamespace(
+        id="prof-fp-1",
+        study_level="Pre-University",
+        education_level="Pre-University",
+        nationality="Malaysian",
+        citizenship="Malaysian",
+        state_of_origin="Selangor",
+        field_of_study="Engineering",
+        intended_field="Engineering",
+        academic_results={},
+        cgpa=None,
+        household_income=4500.0,
+        supplementary_data={
+            "academicQualifications": [{"level": "SPM", "gradeOrCgpa": "6As"}],
+        },
+    )
+    updated_prof = SimpleNamespace(
+        **{
+            **base_prof.__dict__,
+            "supplementary_data": {
+                "academicQualifications": [{"level": "SPM", "gradeOrCgpa": "9As"}],
+            },
+        }
+    )
+    assert _profile_fingerprint(base_prof) != _profile_fingerprint(updated_prof)
+
+    # DraftRequiredDocumentPatch preserves long extracted descriptions (> 2000 chars)
+    from app.domain.extraction_review.schemas import DraftRequiredDocumentPatch
+    from app.repositories.review_repository import _parse_captured_patches
+
+    long_desc = "D" * 2500
+    parsed_docs = _parse_captured_patches(
+        {"required_documents": [{"name": "Transcript", "description": long_desc}]},
+        "required_documents",
+        DraftRequiredDocumentPatch,
+        strict=True,
+    )
+    assert len(parsed_docs) == 1
+    assert parsed_docs[0].description == long_desc
+    with pytest.raises(ValueError, match="needs correction"):
+        _parse_captured_patches(
+            {"required_documents": [{"name": ""}]},
+            "required_documents",
+            DraftRequiredDocumentPatch,
+            strict=True,
+        )

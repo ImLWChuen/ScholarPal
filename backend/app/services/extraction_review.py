@@ -602,6 +602,8 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
                             if row.type == RequirementType.SUBJECTIVE_REQUIREMENT.value
                             and row.source_excerpt == condition.source_excerpt
                             and row.value == value
+                            and (row.study_level_scope or None)
+                            == (condition.study_level_scope or None)
                         ),
                         None,
                     )
@@ -859,6 +861,7 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
                     if row.type == RequirementType.SUBJECTIVE_REQUIREMENT
                     and row.source_excerpt == condition.source_excerpt
                     and row.value == value
+                    and (row.study_level_scope or None) == (condition.study_level_scope or None)
                 ),
                 None,
             )

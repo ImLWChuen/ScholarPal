@@ -60,9 +60,16 @@ class ProfileChangeError(Exception):
 
 
 def _profile_fingerprint(profile: StudentProfile) -> str:
+    view = ProfileView.from_profile(profile)
     payload = {
         "profile_id": profile.id,
         "values": {field: getattr(profile, field) for field in PROFILE_FIELDS},
+        "supplementary_eligibility": {
+            "spm_a_count": view.supplementary_spm_a_count,
+            "spm_grade_breakdown": view.supplementary_spm_grade_breakdown,
+            "age": view.age,
+            "work_experience_years": view.work_experience_years,
+        },
     }
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
@@ -124,7 +131,12 @@ def _merge_profile_update_payload(
                 dict(profile.academic_results) if isinstance(profile.academic_results, dict) else {}
             )
         if spm_val is None:
-            without_override = {k: v for k, v in base_results.items() if k != "spm_a_count"}
+            base_results.pop("spm_grade_breakdown", None)
+            without_override = {
+                k: v
+                for k, v in base_results.items()
+                if k not in {"spm_a_count", "spm_a_count_cleared"}
+            }
             has_fallback = (
                 extract_spm_a_count(
                     without_override,
@@ -136,9 +148,13 @@ def _merge_profile_update_payload(
             )
             if has_fallback:
                 base_results["spm_a_count"] = None
+                base_results["spm_a_count_cleared"] = True
             else:
                 base_results.pop("spm_a_count", None)
+                base_results.pop("spm_a_count_cleared", None)
         else:
+            base_results.pop("spm_grade_breakdown", None)
+            base_results.pop("spm_a_count_cleared", None)
             base_results["spm_a_count"] = int(spm_val)
         payload["academic_results"] = base_results or None
     return payload

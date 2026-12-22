@@ -1085,12 +1085,20 @@ async def test_list_published_catalogue_caps_study_level_scan_budget(async_db, m
         await db.commit()
 
         # Gamma Postgraduate Award is the 3rd ordered row, beyond the capped budget of 2.
-        results = await scholarship_catalogue.list_published_catalogue(
+        page1 = await scholarship_catalogue.list_published_catalogue_page(
             db, limit=1, study_level="Postgraduate"
         )
-        assert results == []
+        assert page1.items == []
+        assert page1.exhausted is False
+        assert page1.next_offset == 2
 
-        # Raising the budget to 3 lets the scan reach Gamma Postgraduate Award.
+        # Continuing from `next_offset` reaches Gamma Postgraduate Award without skipping it.
+        page2 = await scholarship_catalogue.list_published_catalogue_page(
+            db, limit=1, offset=page1.next_offset, study_level="Postgraduate"
+        )
+        assert [item.id for item in page2.items] == ["sch-scan-2"]
+
+        # Raising the budget to 3 lets a single call reach Gamma Postgraduate Award.
         monkeypatch.setattr(scholarship_catalogue, "_MAX_STUDY_LEVEL_SCAN_CANDIDATES", 3)
         found = await scholarship_catalogue.list_published_catalogue(
             db, limit=1, study_level="Postgraduate"

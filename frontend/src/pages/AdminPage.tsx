@@ -72,7 +72,11 @@ import {
   mytDateInputToIso,
   toMytDateInputValue,
 } from "../utils/mytDate";
-import { parseScholarshipCoverage, sanitizeExternalPortalUrl } from "../utils/scholarshipCoverage";
+import {
+  formatSpmRequirementValue,
+  parseScholarshipCoverage,
+  sanitizeExternalPortalUrl,
+} from "../utils/scholarshipCoverage";
 
 type AdminTab = "overview" | "reviews" | "retrievals" | "reports";
 type QueueFilter = AdminTriageStatus;
@@ -111,6 +115,8 @@ function formatDateTime(iso: string | null | undefined): string {
 }
 
 function formatRuleValue(value: unknown): string {
+  const spmFormatted = formatSpmRequirementValue(value);
+  if (spmFormatted) return spmFormatted;
   if (Array.isArray(value)) return value.join(", ");
   if (value !== null && typeof value === "object") return JSON.stringify(value);
   return String(value);
@@ -251,7 +257,92 @@ const STUDY_LEVEL_SCOPE_OPTIONS = [
   "Undergraduate",
   "Postgraduate",
 ] as const;
-const RULE_OPERATORS = ["eq", "gte", "lte", "lt", "gt", "in", "contains"];
+const RULE_OPERATOR_LABELS: Record<string, string> = {
+  eq: "=",
+  gte: "≥",
+  lte: "≤",
+  lt: "<",
+  gt: ">",
+  in: "in",
+  contains: "contains",
+};
+const RULE_OPERATORS = Object.keys(RULE_OPERATOR_LABELS);
+
+function formatRuleOperator(operator: string | null | undefined): string {
+  if (!operator) return "";
+  if (operator === "not_in") return "not in";
+  return RULE_OPERATOR_LABELS[operator] ?? operator;
+}
+
+interface IncomeBandPreset {
+  key: "b40" | "b40_m40" | "m40" | "t20";
+  label: string;
+  rules: Array<{
+    type: "household_income" | "household_income_max";
+    operator: "lt" | "gte";
+    value: number;
+    source_excerpt: string;
+  }>;
+}
+
+// Official Malaysia DOSM HIES 2022 monthly household income thresholds (RM/month).
+// Update values here whenever DOSM announces new national thresholds.
+const MALAYSIA_INCOME_BAND_PRESETS: readonly IncomeBandPreset[] = [
+  {
+    key: "b40",
+    label: "B40 Only (< RM 5,250/mo)",
+    rules: [
+      {
+        type: "household_income_max",
+        operator: "lt",
+        value: 5250,
+        source_excerpt: "B40 household income (< RM 5,250/month, DOSM HIES 2022)",
+      },
+    ],
+  },
+  {
+    key: "b40_m40",
+    label: "B40 & M40 / Up to M40 (< RM 11,820/mo)",
+    rules: [
+      {
+        type: "household_income_max",
+        operator: "lt",
+        value: 11820,
+        source_excerpt: "B40 & M40 household income (< RM 11,820/month, DOSM HIES 2022)",
+      },
+    ],
+  },
+  {
+    key: "m40",
+    label: "M40 Only (RM 5,250 – RM 11,819/mo)",
+    rules: [
+      {
+        type: "household_income",
+        operator: "gte",
+        value: 5250,
+        source_excerpt: "M40 household income lower bound (≥ RM 5,250/month, DOSM HIES 2022)",
+      },
+      {
+        type: "household_income_max",
+        operator: "lt",
+        value: 11820,
+        source_excerpt: "M40 household income upper bound (< RM 11,820/month, DOSM HIES 2022)",
+      },
+    ],
+  },
+  {
+    key: "t20",
+    label: "T20 (≥ RM 11,820/mo)",
+    rules: [
+      {
+        type: "household_income",
+        operator: "gte",
+        value: 11820,
+        source_excerpt: "T20 household income (≥ RM 11,820/month, DOSM HIES 2022)",
+      },
+    ],
+  },
+];
 
 function parseDelimitedList(raw: string): string[] {
   return raw
@@ -339,7 +430,9 @@ function DraftEditor({detail,busy,cancel,save,promotion = false}: {
   const [quickCgpaVal, setQuickCgpaVal] = useState("");
   const [quickCgpaScope, setQuickCgpaScope] = useState<string>("Undergraduate");
   const [quickSpmVal, setQuickSpmVal] = useState("");
+  const [quickSpmTier, setQuickSpmTier] = useState<"A-" | "A" | "A+">("A-");
   const [quickSpmScope, setQuickSpmScope] = useState<string>("Pre-University");
+  const [quickIncomeBand, setQuickIncomeBand] = useState<string>("");
   const [docs, setDocs] = useState<EditableDocRow[]>(() =>
     detail.required_documents.map((d) => ({ key: d.id, row: d }))
   );
@@ -352,7 +445,8 @@ function DraftEditor({detail,busy,cancel,save,promotion = false}: {
   function upsertQuickAcademicRule(
     type: "academic_cgpa" | "academic_spm",
     rawValue: string,
-    scope: string
+    scope: string,
+    spmTier: "A-" | "A" | "A+" = "A-"
   ) {
     const trimmed = rawValue.trim();
     if (!trimmed) {
@@ -375,10 +469,17 @@ function DraftEditor({detail,busy,cancel,save,promotion = false}: {
     }
     setError("");
     const normalizedScope = scope ? [scope] : null;
+    const spmTierText = spmTier === "A+" ? "A+" : spmTier === "A" ? "A+/A" : "As";
     const excerpt =
       type === "academic_cgpa"
         ? `Minimum CGPA of ${parsed.toFixed(2)}${scope ? ` (${scope})` : ""}`
-        : `Minimum ${parsed}As in SPM${scope ? ` (${scope})` : ""}`;
+        : `Minimum ${parsed} ${spmTierText} in SPM${scope ? ` (${scope})` : ""}`;
+    const ruleValue: unknown =
+      type === "academic_cgpa"
+        ? Math.round(parsed * 100) / 100
+        : spmTier === "A-"
+          ? parsed
+          : { count: parsed, min_grade: spmTier };
     const liveFormData = formRef.current ? new FormData(formRef.current) : null;
     setRules((prev) => {
       const scopeKey = (normalizedScope ?? []).join("|");
@@ -392,20 +493,14 @@ function DraftEditor({detail,busy,cancel,save,promotion = false}: {
         const liveScopeKey = parseDelimitedList(liveRawScope).join("|");
         return liveType === type && liveScopeKey === scopeKey;
       });
-      const existingExcerpt =
-        matchIdx >= 0
-          ? (liveFormData
-              ? String(liveFormData.get(prev[matchIdx].key + "-excerpt") ?? "").trim()
-              : "") || prev[matchIdx].row?.source_excerpt
-          : null;
       const nextRow: DraftRequirementPatchDto = {
         id: matchIdx >= 0 ? prev[matchIdx].row?.id : undefined,
         type,
         operator: "gte",
-        value: type === "academic_cgpa" ? Math.round(parsed * 100) / 100 : parsed,
+        value: ruleValue,
         is_mandatory: true,
         is_subjective: false,
-        source_excerpt: existingExcerpt || excerpt,
+        source_excerpt: excerpt,
         study_level_scope: normalizedScope,
       };
       if (matchIdx >= 0) {
@@ -417,6 +512,38 @@ function DraftEditor({detail,busy,cancel,save,promotion = false}: {
     });
     if (type === "academic_cgpa") setQuickCgpaVal("");
     else setQuickSpmVal("");
+  }
+
+  function applyIncomeBandPreset(bandKey: string) {
+    const preset = MALAYSIA_INCOME_BAND_PRESETS.find((item) => item.key === bandKey);
+    if (!preset) {
+      setError("Select a Malaysia household income group (B40, M40, or T20) first.");
+      return;
+    }
+    setError("");
+    const liveFormData = formRef.current ? new FormData(formRef.current) : null;
+    setRules((prev) => {
+      const kept = prev.filter((item) => {
+        const liveType = liveFormData
+          ? String(liveFormData.get(item.key + "-type") ?? "").trim() || item.row?.type
+          : item.row?.type;
+        return liveType !== "household_income" && liveType !== "household_income_max";
+      });
+      const added: EditableRuleRow[] = preset.rules.map((rule) => ({
+        key: crypto.randomUUID(),
+        row: {
+          type: rule.type,
+          operator: rule.operator,
+          value: rule.value,
+          is_mandatory: true,
+          is_subjective: false,
+          source_excerpt: rule.source_excerpt,
+          study_level_scope: null,
+        },
+      }));
+      return [...kept, ...added];
+    });
+    setQuickIncomeBand("");
   }
   const [error, setError] = useState("");
 
@@ -515,19 +642,29 @@ function DraftEditor({detail,busy,cancel,save,promotion = false}: {
       }
 
       if (preview.required_documents.length > 0 || replace) {
+        const docSig = (d?: DraftRequiredDocumentPatchDto) => {
+          const nameKey = (d?.name ?? "").trim().toLowerCase();
+          if (!nameKey) return "";
+          const scopeKey = [...(d?.study_level_scope ?? [])]
+            .map((s) => s.trim().toLowerCase())
+            .filter(Boolean)
+            .sort()
+            .join(",");
+          return `${nameKey}|${scopeKey}`;
+        };
         setDocs((prev) => {
           const incoming: EditableDocRow[] = preview.required_documents.map((d) => ({
             key: crypto.randomUUID(),
             row: d,
           }));
           if (replace) return incoming;
-          const seen = new Set(prev.map((x) => (x.row?.name ?? "").trim().toLowerCase()));
+          const seen = new Set(prev.map((x) => docSig(x.row)).filter(Boolean));
           return [
             ...prev,
             ...incoming.filter((x) => {
-              const nameKey = (x.row?.name ?? "").trim().toLowerCase();
-              if (!nameKey || seen.has(nameKey)) return false;
-              seen.add(nameKey);
+              const sig = docSig(x.row);
+              if (!sig || seen.has(sig)) return false;
+              seen.add(sig);
               return true;
             }),
           ];
@@ -926,7 +1063,7 @@ function DraftEditor({detail,busy,cancel,save,promotion = false}: {
           </label>
         </div>
 
-        <h4>Quick Academic Requirements (CGPA &amp; SPM)</h4>
+        <h4>Quick Academic &amp; Income Requirements</h4>
         <div
           className="review-editor-grid"
           style={{
@@ -1000,16 +1137,64 @@ function DraftEditor({detail,busy,cancel,save,promotion = false}: {
                   ))}
                 </select>
               </label>
+              {cfg.type === "academic_spm" && (
+                <label style={{ flex: "1 1 160px" }}>
+                  SPM grade tier
+                  <select
+                    className="input-field"
+                    value={quickSpmTier}
+                    onChange={(e) => setQuickSpmTier(e.target.value as "A-" | "A" | "A+")}
+                  >
+                    <option value="A-">All A&apos;s (A+, A, A-)</option>
+                    <option value="A">A+ and A only</option>
+                    <option value="A+">A+ only</option>
+                  </select>
+                </label>
+              )}
               <Button
                 type="button"
                 size="sm"
                 variant="secondary"
-                onClick={() => upsertQuickAcademicRule(cfg.type, cfg.value, cfg.scope)}
+                onClick={() =>
+                  upsertQuickAcademicRule(
+                    cfg.type,
+                    cfg.value,
+                    cfg.scope,
+                    cfg.type === "academic_spm" ? quickSpmTier : "A-"
+                  )
+                }
               >
                 {cfg.buttonLabel}
               </Button>
             </div>
           ))}
+
+          <div style={{ display: "flex", gap: "0.45rem", flexWrap: "wrap", alignItems: "flex-end" }}>
+            <label style={{ flex: "1 1 240px" }}>
+              Household Income Group (Malaysia DOSM 2022)
+              <select
+                className="input-field"
+                value={quickIncomeBand}
+                onChange={(e) => setQuickIncomeBand(e.target.value)}
+              >
+                <option value="">Choose B40 / M40 / T20…</option>
+                {MALAYSIA_INCOME_BAND_PRESETS.map((preset) => (
+                  <option key={preset.key} value={preset.key}>
+                    {preset.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              disabled={!quickIncomeBand}
+              onClick={() => applyIncomeBandPreset(quickIncomeBand)}
+            >
+              Add / Update Income
+            </Button>
+          </div>
         </div>
 
         <h4>Requirements</h4>
@@ -1051,7 +1236,9 @@ function DraftEditor({detail,busy,cancel,save,promotion = false}: {
                 Operator
                 <select className="input-field" name={key + "-operator"} defaultValue={row?.operator}>
                   {opOptions.map((o) => (
-                    <option key={o}>{o}</option>
+                    <option key={o} value={o}>
+                      {formatRuleOperator(o)}
+                    </option>
                   ))}
                 </select>
               </label>
@@ -1340,6 +1527,7 @@ export const AdminPage: React.FC = () => {
   const cacheGenRef = useRef(0);
   const detailReqByIdRef = useRef<Record<string, number>>({});
   const pendingExpandIdRef = useRef<string | null>(null);
+  const pendingEditIdRef = useRef<string | null>(null);
   const detailsByIdRef = useRef(detailsById);
   detailsByIdRef.current = detailsById;
 
@@ -1402,11 +1590,14 @@ export const AdminPage: React.FC = () => {
       setPromotingId(null);
       setExpandedId(null);
       const pendingId = pendingExpandIdRef.current;
+      const shouldOpenEditor = pendingId !== null && pendingEditIdRef.current === pendingId;
+      pendingExpandIdRef.current = null;
+      pendingEditIdRef.current = null;
       if (pendingId && visible.some((row) => row.id === pendingId)) {
-        pendingExpandIdRef.current = null;
+        if (shouldOpenEditor) {
+          setEditingId(pendingId);
+        }
         void openReviewDetail(pendingId, true);
-      } else if (pendingId) {
-        pendingExpandIdRef.current = null;
       }
     } catch (err) {
       if (queueReqIdRef.current !== reqId) return;
@@ -2685,7 +2876,7 @@ export const AdminPage: React.FC = () => {
                                             />
                                           </div>
                                           <code className="sp-conflict-val">
-                                            {higher.operator} {formatRuleValue(higher.value)}
+                                            {formatRuleOperator(higher.operator)} {formatRuleValue(higher.value)}
                                           </code>
                                           {higher.source_excerpt && (
                                             <blockquote className="crit-excerpt">
@@ -2705,7 +2896,7 @@ export const AdminPage: React.FC = () => {
                                             />
                                           </div>
                                           <code className="sp-conflict-val">
-                                            {lower.operator} {formatRuleValue(lower.value)}
+                                            {formatRuleOperator(lower.operator)} {formatRuleValue(lower.value)}
                                           </code>
                                           {lower.source_excerpt && (
                                             <blockquote className="crit-excerpt">
@@ -2877,12 +3068,44 @@ export const AdminPage: React.FC = () => {
                                 scholarshipId={detail.scholarship_id}
                                 currentVersionId={detail.version_id}
                                 currentStatus={String(detail.review_status)}
-                                onVersionChanged={(updatedDetail) => {
+                                onVersionChanged={(updatedDetail, action) => {
                                   setDetailsById((prev) => ({
                                     ...prev,
                                     [updatedDetail.id]: updatedDetail,
                                   }));
-                                  void reloadCurrentQueue().catch(() => undefined);
+                                  if (action === "edit" || action === "rollback") {
+                                    pendingExpandIdRef.current = updatedDetail.id;
+                                    pendingEditIdRef.current =
+                                      action === "edit" ? updatedDetail.id : null;
+                                    setBanner({
+                                      kind: "success",
+                                      message:
+                                        action === "edit"
+                                          ? `Editing draft v${updatedDetail.version_number ?? ""} for ${updatedDetail.title}. Save & approve when ready — the previous published version will be archived automatically.`
+                                          : `Created rollback draft v${updatedDetail.version_number ?? ""} for ${updatedDetail.title}. Review and approve to publish.`,
+                                    });
+                                    const currentFilter = statusFilterRef.current;
+                                    const targetFilter: QueueFilter =
+                                      currentFilter === "all" ? "all" : "draft";
+                                    const needsNav =
+                                      targetFilter !== currentFilter ||
+                                      pageRef.current !== 0 ||
+                                      Boolean(searchQueryRef.current || sourceFilterIdRef.current);
+                                    setStatusFilter(targetFilter);
+                                    setPage(0);
+                                    setSearchQuery("");
+                                    setSourceFilterId("");
+                                    if (!needsNav) {
+                                      void reloadCurrentQueue({
+                                        filter: targetFilter,
+                                        targetPage: 0,
+                                        q: "",
+                                        sourceId: "",
+                                      }).catch(() => undefined);
+                                    }
+                                  } else {
+                                    void reloadCurrentQueue().catch(() => undefined);
+                                  }
                                   void loadOverviewSummary();
                                 }}
                               />
@@ -2971,7 +3194,7 @@ export const AdminPage: React.FC = () => {
                                                   />
                                                 </div>
                                                 <code>
-                                                  {req.operator} {formatRuleValue(req.value)}
+                                                  {formatRuleOperator(req.operator)} {formatRuleValue(req.value)}
                                                 </code>
                                               </div>
                                               {req.uncertainty_note && (
