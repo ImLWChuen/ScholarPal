@@ -59,7 +59,7 @@ Key environment options handled by `pydantic-settings`:
 - `POSTGRES_DB`: Database name (`scholarpal`)
 - `DATABASE_URL`: Full connection string (assembled automatically if omitted)
 - `RUN_MIGRATIONS`: Set to `true` to auto-apply migrations on startup
-- `SEED_DATA`: Set to `true` to seed baseline scholarships and rules on startup
+- With `SEED_DATA=true`, startup seeds scholarship sources only by default. Set `SEED_INCLUDE_DEMO=true` as well to load demo scholarships and eligibility rules.
 - `SCHEDULER_INTERVAL_SECONDS`: Periodic interval for scheduler loop
 
 ---
@@ -155,3 +155,14 @@ Run all lint and test suites:
 make test
 make lint
 ```
+
+### Deploying tiered SPM requirements
+
+Tiered `academic_spm` values store both `count` and `min_grade`. Older backend
+versions only understand numeric totals. Use a coordinated deployment for this
+upgrade. Pause writes and scheduled jobs, drain older API and worker processes,
+and back up the database. Upgrade all API, eligibility and verification workers
+together before enabling admin edits or extraction. Verify a tiered rule in
+eligibility and reverification before resuming traffic. For rollback, keep
+compatible readers running or restore the pre-upgrade snapshot after reconciling
+later writes. Converting A+ thresholds to totals would change eligibility.

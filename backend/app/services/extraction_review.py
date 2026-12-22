@@ -122,6 +122,42 @@ def build_extraction_llm_client(provider: str = "auto") -> LLMClient | None:
     return None
 
 
+def _review_requirements(extracted: StructuredScholarshipExtraction) -> list[ExtractedRequirement]:
+    """Use the same ordered rows for preview, persistence and evidence handoff."""
+    requirements = [row.model_copy() for row in extracted.requirements]
+    for condition in extracted.ambiguous_conditions:
+        value = _ambiguous_condition_value(condition)
+        existing_req = next(
+            (
+                row
+                for row in requirements
+                if row.type == RequirementType.SUBJECTIVE_REQUIREMENT
+                and row.source_excerpt == condition.source_excerpt
+                and row.value == value
+                and set(row.study_level_scope or ()) == set(condition.study_level_scope or ())
+            ),
+            None,
+        )
+        if existing_req is not None:
+            existing_req.is_mandatory = True
+            existing_req.is_subjective = True
+            continue
+        requirements.append(
+            ExtractedRequirement(
+                type=RequirementType.SUBJECTIVE_REQUIREMENT,
+                operator=RequirementOperator.EQ,
+                value=value,
+                is_mandatory=True,
+                is_subjective=True,
+                source_excerpt=condition.source_excerpt,
+                study_level_scope=condition.study_level_scope,
+                confidence=ConfidenceLevel.MEDIUM,
+                uncertainty_note=condition.reason,
+            )
+        )
+    return requirements
+
+
 @dataclass
 class ExtractionPipelineResult:
     """Outcome summary from structured extraction on a cleaned retrieval snapshot."""
@@ -562,7 +598,8 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
                     programme_key=scholarship.programme_key,
                 )
 
-            for req_item in extracted.requirements:
+            review_requirements = _review_requirements(extracted)
+            for req_item in review_requirements:
                 req = Requirement(
                     id=f"req_{uuid.uuid4().hex[:12]}",
                     scholarship_version_id=version.id,
@@ -592,39 +629,6 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
                 db.add(doc)
                 created_documents.append(doc)
 
-            if extracted.ambiguous_conditions:
-                for condition in extracted.ambiguous_conditions:
-                    value = _ambiguous_condition_value(condition)
-                    existing = next(
-                        (
-                            row
-                            for row in created_requirements
-                            if row.type == RequirementType.SUBJECTIVE_REQUIREMENT.value
-                            and row.source_excerpt == condition.source_excerpt
-                            and row.value == value
-                            and (row.study_level_scope or None)
-                            == (condition.study_level_scope or None)
-                        ),
-                        None,
-                    )
-                    if existing is not None:
-                        existing.is_mandatory = existing.is_subjective = True
-                        continue
-                    requirement = Requirement(
-                        id=f"req_{uuid.uuid4().hex[:12]}",
-                        scholarship_version_id=version.id,
-                        type=RequirementType.SUBJECTIVE_REQUIREMENT.value,
-                        operator=RequirementOperator.EQ.value,
-                        value=value,
-                        is_mandatory=True,
-                        is_subjective=True,
-                        source_excerpt=condition.source_excerpt,
-                        study_level_scope=condition.study_level_scope,
-                        confidence="medium",
-                        uncertainty_note=condition.reason,
-                    )
-                    db.add(requirement)
-                    created_requirements.append(requirement)
             needs_cycle_warning = cycle_res.cycle_status != CycleStatus.EXPLICIT
             if extracted.ambiguous_conditions or needs_cycle_warning:
                 if needs_cycle_warning and extracted.ambiguous_conditions:
@@ -656,7 +660,7 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
             result = ExtractionPipelineResult(
                 retrieval_id=retrieval_id,
                 status="draft_created",
-                extracted=extracted,
+                extracted=extracted.model_copy(update={"requirements": review_requirements}),
                 version=version,
                 requirements=created_requirements,
                 required_documents=created_documents,
@@ -851,37 +855,7 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
             if w.message and w.message not in warnings:
                 warnings.append(w.message)
 
-        preview_requirements = list(extracted.requirements)
-        for condition in extracted.ambiguous_conditions:
-            value = _ambiguous_condition_value(condition)
-            existing_req = next(
-                (
-                    row
-                    for row in preview_requirements
-                    if row.type == RequirementType.SUBJECTIVE_REQUIREMENT
-                    and row.source_excerpt == condition.source_excerpt
-                    and row.value == value
-                    and (row.study_level_scope or None) == (condition.study_level_scope or None)
-                ),
-                None,
-            )
-            if existing_req is not None:
-                existing_req.is_mandatory = True
-                existing_req.is_subjective = True
-                continue
-            preview_requirements.append(
-                ExtractedRequirement(
-                    type=RequirementType.SUBJECTIVE_REQUIREMENT,
-                    operator=RequirementOperator.EQ,
-                    value=value,
-                    is_mandatory=True,
-                    is_subjective=True,
-                    source_excerpt=condition.source_excerpt,
-                    study_level_scope=condition.study_level_scope,
-                    confidence=ConfidenceLevel.MEDIUM,
-                    uncertainty_note=condition.reason,
-                )
-            )
+        preview_requirements = _review_requirements(extracted)
 
         return AdminFileExtractionPreviewResponse(
             filename=filename,

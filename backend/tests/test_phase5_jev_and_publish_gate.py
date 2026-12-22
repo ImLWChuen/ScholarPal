@@ -723,6 +723,13 @@ async def test_copy_on_write_clone_diff_triage_history_rollback_and_archive(
     )
     assert rb.status_code == 201
     assert rb.json()["version_number"] == 3
+
+    # A rollback is not an editable clone, even for the same admin and parent.
+    fresh = await async_client.post(
+        "/api/v1/admin/reviews/ver-p5-lc1/clone-draft", headers=admin_headers, json={}
+    )
+    assert fresh.status_code == 201
+    assert fresh.json()["version_id"] != rb.json()["version_id"]
     assert rb.json()["review_status"] == VersionStatus.DRAFT.value
 
     # Archiving v2 alone now takes the listing out of active discovery (v1 already auto-archived)

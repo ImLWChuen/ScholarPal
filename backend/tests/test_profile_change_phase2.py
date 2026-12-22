@@ -444,6 +444,9 @@ async def test_approved_version_reassessment_is_idempotent_and_repairable(
             is None
         )
 
+        # A subsequent publication can retire this version before the repair job runs.
+        new.status = VersionStatus.ARCHIVED.value
+        await db.commit()
         # The scheduler retries only because the marker is absent; prior successful work dedupes.
         monkeypatch.setattr(
             "app.services.reassessment_service._evaluate_version", original_evaluator
@@ -528,3 +531,39 @@ def test_phase2_migration_upgrades_and_downgrades() -> None:
     finally:
         async_engine.dispose()
         database.unlink(missing_ok=True)
+
+
+@pytest.mark.asyncio
+async def test_repair_uses_live_baseline_instead_of_archived_rollback_parent(phase2_db):
+    async with phase2_db() as db:
+        live = await db.get(ScholarshipVersion, "ver-jpa-ppn-2026-v1")
+        archived = ScholarshipVersion(
+            id="archived-parent",
+            scholarship_id=live.scholarship_id,
+            application_cycle="2028",
+            version_number=1,
+            title=live.title,
+            approved_at=datetime.now(UTC),
+            status=VersionStatus.ARCHIVED.value,
+        )
+        replacement = ScholarshipVersion(
+            id="rollback-version",
+            parent_version_id=archived.id,
+            scholarship_id=live.scholarship_id,
+            application_cycle="2028",
+            version_number=2,
+            title=live.title,
+            approved_at=datetime.now(UTC),
+            status=VersionStatus.APPROVED.value,
+        )
+        approval = AuditLog(
+            id="rollback-approval",
+            entity_type="scholarship_version",
+            entity_id=replacement.id,
+            action="review_approve",
+            changes={"previous_live_version_id": live.id},
+        )
+        db.add_all([archived, replacement, approval])
+        await db.commit()
+        baseline = await reassessment_service._publication_baseline(db, replacement)
+        assert baseline.id == live.id

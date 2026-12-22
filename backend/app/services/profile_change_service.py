@@ -28,6 +28,7 @@ from app.domain.eligibility_impact.schemas import (
     ProfileChangeProposalResponse,
     SimulationOverrides,
 )
+from app.domain.eligibility_impact.whatif import explicit_spm_breakdown
 from app.domain.profile_preparation.models import StudentProfile, User
 from app.domain.profile_preparation.schemas import StudentProfileUpdate
 from app.repositories import profile_repository
@@ -153,7 +154,11 @@ def _merge_profile_update_payload(
                 base_results.pop("spm_a_count", None)
                 base_results.pop("spm_a_count_cleared", None)
         else:
-            base_results.pop("spm_grade_breakdown", None)
+            tiers = explicit_spm_breakdown(payload.get("academic_results"), spm_val)
+            if tiers is None:
+                base_results.pop("spm_grade_breakdown", None)
+            else:
+                base_results["spm_grade_breakdown"] = tiers
             base_results.pop("spm_a_count_cleared", None)
             base_results["spm_a_count"] = int(spm_val)
         payload["academic_results"] = base_results or None

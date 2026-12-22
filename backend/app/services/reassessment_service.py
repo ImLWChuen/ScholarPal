@@ -140,6 +140,54 @@ def diff_versions(
     return changes
 
 
+def _published_versions():
+    """Retiring a publication does not cancel its outstanding applicant updates."""
+    return or_(
+        ScholarshipVersion.status == VersionStatus.APPROVED.value,
+        and_(
+            ScholarshipVersion.status == VersionStatus.ARCHIVED.value,
+            ScholarshipVersion.approved_at.is_not(None),
+        ),
+    )
+
+
+async def _publication_baseline(db: AsyncSession, version: ScholarshipVersion):
+    changes = await db.scalar(
+        select(AuditLog.changes)
+        .where(
+            AuditLog.entity_type == "scholarship_version",
+            AuditLog.entity_id == version.id,
+            AuditLog.action == "review_approve",
+        )
+        .order_by(AuditLog.timestamp.desc())
+        .limit(1)
+    )
+    if changes and "previous_live_version_id" in changes:
+        previous_id = changes["previous_live_version_id"]
+        return await db.get(ScholarshipVersion, previous_id) if previous_id else None
+
+    # Legacy approvals have no snapshot. Prefer recorded supersessions over guessing
+    # from archived parents, which may have been manually retired before publication.
+    superseded = (changes or {}).get("superseded_version_ids") or []
+    effective_ts = func.coalesce(ScholarshipVersion.approved_at, ScholarshipVersion.created_at)
+    return await db.scalar(
+        select(ScholarshipVersion)
+        .where(
+            ScholarshipVersion.scholarship_id == version.scholarship_id,
+            ScholarshipVersion.id != version.id,
+            or_(
+                ScholarshipVersion.id.in_(superseded),
+                and_(
+                    ScholarshipVersion.status == VersionStatus.APPROVED.value,
+                    effective_ts < (version.approved_at or version.created_at),
+                ),
+            ),
+        )
+        .order_by(effective_ts.desc(), ScholarshipVersion.version_number.desc())
+        .limit(1)
+    )
+
+
 async def reassess_after_publish(
     db: AsyncSession,
     *,
@@ -160,53 +208,13 @@ async def reassess_after_publish(
     if existing_marker is not None:
         return True
     new = await db.get(ScholarshipVersion, new_version_id)
-    if new is None or new.status != VersionStatus.APPROVED.value:
+    if new is None or new.scholarship_id != scholarship_id:
         return True
-    prev_published_clause = or_(
-        ScholarshipVersion.status == VersionStatus.APPROVED.value,
-        and_(
-            ScholarshipVersion.status == VersionStatus.ARCHIVED.value,
-            ScholarshipVersion.approved_at.is_not(None),
-        ),
-    )
-    old = await db.scalar(
-        select(ScholarshipVersion)
-        .where(
-            ScholarshipVersion.scholarship_id == scholarship_id,
-            ScholarshipVersion.application_cycle == new.application_cycle,
-            prev_published_clause,
-            ScholarshipVersion.version_number < new.version_number,
-        )
-        .order_by(ScholarshipVersion.version_number.desc())
-        .limit(1)
-    )
-    if old is None and new.parent_version_id:
-        parent = await db.get(ScholarshipVersion, new.parent_version_id)
-        if (
-            parent is not None
-            and parent.scholarship_id == scholarship_id
-            and (
-                parent.status == VersionStatus.APPROVED.value
-                or (
-                    parent.status == VersionStatus.ARCHIVED.value and parent.approved_at is not None
-                )
-            )
-        ):
-            old = parent
-    if old is None:
-        new_ts = new.approved_at or new.created_at
-        effective_ts = func.coalesce(ScholarshipVersion.approved_at, ScholarshipVersion.created_at)
-        old = await db.scalar(
-            select(ScholarshipVersion)
-            .where(
-                ScholarshipVersion.scholarship_id == scholarship_id,
-                ScholarshipVersion.id != new.id,
-                prev_published_clause,
-                effective_ts < new_ts,
-            )
-            .order_by(effective_ts.desc(), ScholarshipVersion.version_number.desc())
-            .limit(1)
-        )
+    if new.status != VersionStatus.APPROVED.value and not (
+        new.status == VersionStatus.ARCHIVED.value and new.approved_at is not None
+    ):
+        return True
+    old = await _publication_baseline(db, new)
     version_ids = [version.id for version in (old, new) if version is not None]
     reqs_by_version: dict[str, list[Requirement]] = defaultdict(list)
     docs_by_version: dict[str, list[RequiredDocument]] = defaultdict(list)
@@ -354,7 +362,7 @@ async def reconcile_unreassessed_versions_job(
     session_factory: async_sessionmaker[AsyncSession] = AsyncSessionLocal,
     limit: int = 100,
 ) -> list[str]:
-    """Repair approved versions without a successful reassessment marker."""
+    """Repair incomplete reassessments, including those for retired publications."""
 
     async with session_factory() as db:
         versions = list(
@@ -368,7 +376,7 @@ async def reconcile_unreassessed_versions_job(
                         & (AuditLog.action == "version_reassessed"),
                     )
                     .where(
-                        ScholarshipVersion.status == VersionStatus.APPROVED.value,
+                        _published_versions(),
                         AuditLog.id.is_(None),
                     )
                     .order_by(ScholarshipVersion.created_at, ScholarshipVersion.id)

@@ -202,6 +202,24 @@ async def test_clarification_dismissal_and_promotion(async_client, async_db):
         assert published is not None
         assert published[1].id == version_id
 
+    # Competing administrators must review a replacement against the current publication.
+    other_headers = {"Authorization": f"Bearer {ctx['admin2_token']}"}
+    clone_url = f"{queue_url}/{version_id}/clone-draft"
+    first = await async_client.post(clone_url, headers=headers, json={})
+    second = await async_client.post(clone_url, headers=other_headers, json={})
+    assert first.status_code == second.status_code == 201
+    assert first.json()["id"] != second.json()["id"]
+    for draft, actor, expected in [
+        (first.json(), headers, 200),
+        (second.json(), other_headers, 409),
+    ]:
+        response = await async_client.post(
+            f"{queue_url}/{draft['id']}/decision",
+            headers=actor,
+            json={"decision": "approve", "expected_revision": draft["content_revision"]},
+        )
+        assert response.status_code == expected, response.text
+
     # Clearing stale pre-filled deadline & description during promotion must not revert to old data
     async with async_db() as db:
         stale_sch = Scholarship(

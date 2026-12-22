@@ -20,6 +20,7 @@ from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clients.jev.client import normalize_evidence_label
+from app.domain.audit_notifications.models import AuditLog
 from app.domain.eligibility_impact.models import Requirement
 from app.domain.eligibility_impact.schemas import RequirementRead
 from app.domain.extraction_review.models import (
@@ -93,8 +94,31 @@ class StaleReviewDecisionError(RuntimeError):
     """Raised when a review decision conflicts with current version state or concurrent sign-off."""
 
 
-def _compute_content_revision(version, reqs, docs) -> str:
+def _replaces(candidate: ScholarshipVersion, approved: ScholarshipVersion) -> bool:
+    return (
+        candidate.application_cycle == approved.application_cycle
+        or candidate.parent_version_id == approved.id
+        or (
+            bool(_CYCLE_YEAR_RE.search(candidate.application_cycle or ""))
+            and not _CYCLE_YEAR_RE.search(approved.application_cycle or "")
+        )
+    )
+
+
+async def _replacement_ids(db, candidate: ScholarshipVersion) -> list[str]:
+    approved = await db.scalars(
+        select(ScholarshipVersion).where(
+            ScholarshipVersion.scholarship_id == candidate.scholarship_id,
+            ScholarshipVersion.id != candidate.id,
+            ScholarshipVersion.status == VersionStatus.APPROVED.value,
+        )
+    )
+    return sorted(row.id for row in approved if _replaces(candidate, row))
+
+
+def _compute_content_revision(version, reqs, docs, replacement_ids) -> str:
     content = [
+        replacement_ids,
         version.title,
         version.description,
         version.application_cycle,
@@ -201,7 +225,7 @@ def _parse_clarification_captured_children(
     return req_reads, doc_reads
 
 
-async def _check_revision(db, version, expected_revision):
+async def _check_revision(db, version, expected_revision, replacement_ids):
     if expected_revision is None:
         return
     reqs = await db.scalars(
@@ -214,7 +238,7 @@ async def _check_revision(db, version, expected_revision):
         .where(RequiredDocument.scholarship_version_id == version.id)
         .execution_options(populate_existing=True)
     )
-    if _compute_content_revision(version, reqs, docs) != expected_revision:
+    if _compute_content_revision(version, reqs, docs, replacement_ids) != expected_revision:
         raise StaleReviewDecisionError(
             "Version content changed since you last loaded it. "
             "Refresh and review the latest changes before proceeding."
@@ -822,7 +846,9 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
 
         return AdminReviewDetail(
             **queue_item.model_dump(),
-            content_revision=_compute_content_revision(version, reqs, docs),
+            content_revision=_compute_content_revision(
+                version, reqs, docs, await _replacement_ids(db, version)
+            ),
             description=version.description,
             cycle_status=version.cycle_status,
             cycle_windows=version.cycle_windows,
@@ -1063,7 +1089,12 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
     ) -> AdminReviewDetail:
         try:
             version = await self._editable_version(db, version_id, payload.expected_status)
-            await _check_revision(db, version, payload.expected_revision)
+            await _check_revision(
+                db,
+                version,
+                payload.expected_revision,
+                await _replacement_ids(db, version),
+            )
             if payload.application_cycle and payload.application_cycle != version.application_cycle:
                 if await db.scalar(
                     select(ScholarshipVersion.id).where(
@@ -1203,7 +1234,6 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
                     )
                 raise ReviewNotFoundError(f"Scholarship version '{version_id}' does not exist.")
 
-            await _check_revision(db, version, expected_revision)
             # Consistent lock order: ScholarshipVersion -> parent Scholarship, held through commit
             scholarship_stmt = with_row_lock(
                 select(Scholarship).where(Scholarship.id == version.scholarship_id),
@@ -1211,6 +1241,13 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
             )
             scholarship = (await db.execute(scholarship_stmt)).scalars().first()
 
+            # Bind the decision to the live baseline under the scholarship lock.
+            replacement_ids = await _replacement_ids(db, version)
+            await _check_revision(db, version, expected_revision, replacement_ids)
+            previous_live = await retrieval_repository.get_latest_approved_version(
+                db, version.scholarship_id
+            )
+            previous_live_id = previous_live.id if previous_live else None
             previous_status = version.status
             if expected_status is not None and previous_status != expected_status.value:
                 raise StaleReviewDecisionError(
@@ -1229,6 +1266,24 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
                 )
 
             if target_status == VersionStatus.APPROVED:
+                if expected_revision is None and version.parent_version_id:
+                    # Legacy clients may omit the revision. Never silently retire a
+                    # publication that was absent when the working copy was created.
+                    clone_event = await db.scalar(
+                        select(AuditLog.changes).where(
+                            AuditLog.entity_type == "scholarship_version",
+                            AuditLog.entity_id == version.id,
+                            AuditLog.action == "version_cloned_to_draft",
+                        )
+                    )
+                    if (
+                        clone_event
+                        and clone_event.get("replacement_ids", [version.parent_version_id])
+                        != replacement_ids
+                    ):
+                        raise StaleReviewDecisionError(
+                            "The publication changed. Refresh and review before approving."
+                        )
                 # Publish Gate Hard Blocker 1: Explicitly closed-only cycle
                 if version.cycle_status == CycleStatus.CLOSED.value:
                     raise StaleReviewDecisionError(
@@ -1369,29 +1424,7 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
 
             superseded_ids: list[str] = []
             if target_status == VersionStatus.APPROVED:
-                other_approved = list(
-                    (
-                        await db.scalars(
-                            select(ScholarshipVersion).where(
-                                ScholarshipVersion.scholarship_id == version.scholarship_id,
-                                ScholarshipVersion.id != version.id,
-                                ScholarshipVersion.status == VersionStatus.APPROVED.value,
-                            )
-                        )
-                    ).all()
-                )
-                new_has_year = bool(_CYCLE_YEAR_RE.search(version.application_cycle or ""))
-                for older in other_approved:
-                    same_cycle = older.application_cycle == version.application_cycle
-                    is_parent = (
-                        version.parent_version_id is not None
-                        and older.id == version.parent_version_id
-                    )
-                    older_placeholder = new_has_year and not bool(
-                        _CYCLE_YEAR_RE.search(older.application_cycle or "")
-                    )
-                    if same_cycle or is_parent or older_placeholder:
-                        superseded_ids.append(older.id)
+                superseded_ids = replacement_ids
                 if superseded_ids:
                     await db.execute(
                         update(ScholarshipVersion)
@@ -1469,6 +1502,7 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
                     "acknowledge_conflicts": acknowledge_conflicts,
                     "allow_past_deadline_publish": allow_past_deadline_publish,
                     "override_reason": override_reason,
+                    "previous_live_version_id": previous_live_id,
                     "superseded_version_ids": superseded_ids,
                 },
                 ip_address=ip_address,
@@ -1559,7 +1593,7 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
         action_name: str = "version_cloned_to_draft",
         ip_address: str | None = None,
     ) -> AdminReviewDetail:
-        """Copy-on-write clone of an approved/archived version into a new editable draft."""
+        """Resume a personal editable clone or create a new draft from published content."""
         source_ver = await db.get(ScholarshipVersion, version_id)
         if source_ver is None:
             raise ReviewNotFoundError(f"Scholarship version '{version_id}' does not exist.")
@@ -1572,7 +1606,11 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
         if action_name == "version_cloned_to_draft":
             existing_draft = await db.scalar(
                 select(ScholarshipVersion)
+                .join(AuditLog, AuditLog.entity_id == ScholarshipVersion.id)
                 .where(
+                    AuditLog.entity_type == "scholarship_version",
+                    AuditLog.action == action_name,
+                    AuditLog.actor_id == admin_id,
                     ScholarshipVersion.scholarship_id == source_ver.scholarship_id,
                     ScholarshipVersion.parent_version_id == version_id,
                     ScholarshipVersion.status == VersionStatus.DRAFT.value,
@@ -1581,7 +1619,12 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
                 .limit(1)
             )
             if existing_draft is not None:
-                return await self.get_review_detail(db, existing_draft.id)
+                try:
+                    await self._editable_version(db, existing_draft.id, VersionStatus.DRAFT)
+                except StaleReviewDecisionError:
+                    pass  # A newer publication requires a fresh working copy.
+                else:
+                    return await self.get_review_detail(db, existing_draft.id)
 
         cloned = await retrieval_repository.clone_version_to_draft(db, source_version_id=version_id)
         await audit_log_repository.record_event(
@@ -1593,6 +1636,7 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
             changes={
                 "source_version_id": version_id,
                 "new_draft_version_id": cloned.id,
+                "replacement_ids": await _replacement_ids(db, cloned),
                 "application_cycle": cloned.application_cycle,
                 "version_number": cloned.version_number,
                 "notes": notes,

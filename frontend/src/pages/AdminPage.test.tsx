@@ -8,6 +8,7 @@ import { AdminPage } from "./AdminPage";
 vi.mock("../api/adminReviews", async (importOriginal) => ({
   ...await importOriginal<typeof api>(),
   listAdminReviews: vi.fn(),
+  cloneAdminVersionToDraft: vi.fn(),
   getAdminReviewDetail: vi.fn(),
   listRetrievalSources: vi.fn(),
   listRetrievalHistory: vi.fn(),
@@ -386,5 +387,26 @@ describe("Admin review queue", () => {
         })
       )
     );
+  });
+
+  it("opens a reused editable draft on the second queue page", async () => {
+    const live = { ...draft, id: "live", version_id: "live", review_status: "approved" };
+    rows = [live];
+    vi.mocked(api.cloneAdminVersionToDraft).mockImplementationOnce(async () => {
+      rows = Array.from({ length: 20 }, (_, index) => ({
+        ...draft,
+        id: `new-${index}`,
+        version_id: `new-${index}`,
+        title: `Newer scholarship ${index}`,
+      }));
+      rows.push(draft, live);
+      return draft;
+    });
+    renderAdmin();
+    await openQueue("All Versions");
+    fireEvent.click(await screen.findByRole("button", { name: /Inspect Draft/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Edit Published" }));
+    await screen.findByRole("button", { name: "Save Draft" });
+    expect(api.getAdminReviewDetail).toHaveBeenCalledWith(draft.id);
   });
 });

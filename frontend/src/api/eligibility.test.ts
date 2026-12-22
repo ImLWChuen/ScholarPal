@@ -88,3 +88,18 @@ describe("listPublishedScholarships cursor continuation", () => {
     );
   });
 });
+
+it("follows advancing catalogue offsets beyond fifty pages", async () => {
+  let index = 0;
+  vi.stubGlobal("fetch", vi.fn(async () => {
+    index += 1;
+    return new Response(JSON.stringify([{ id: String(index) }]), {
+      headers: {
+        "Content-Type": "application/json",
+        "X-Has-More": String(index < 51),
+        "X-Next-Offset": String(index * 200),
+      },
+    });
+  }));
+  expect(await listPublishedScholarships(true)).toHaveLength(51);
+});

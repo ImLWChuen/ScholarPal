@@ -9,7 +9,6 @@ import type {
 } from "../types/api";
 
 const CATALOGUE_PAGE_SIZE = 200;
-const MAX_CATALOGUE_PAGES = 50;
 
 export async function listPublishedScholarships(
   includeClosed = false,
@@ -28,7 +27,7 @@ export async function listPublishedScholarships(
   const results: ScholarshipRead[] = [];
   const seenIds = new Set<string>();
   let offset = 0;
-  for (let pageIndex = 0; pageIndex < MAX_CATALOGUE_PAGES; pageIndex += 1) {
+  while (true) {
     const { data: page, headers } = await apiClientWithHeaders<ScholarshipRead[]>(buildUrl(offset));
     let added = 0;
     for (const item of page) {
@@ -46,8 +45,8 @@ export async function listPublishedScholarships(
         break;
       }
       const parsedNext = nextOffsetRaw !== null ? Number(nextOffsetRaw) : NaN;
-      if (!Number.isInteger(parsedNext) || parsedNext <= offset) {
-        break;
+      if (!Number.isSafeInteger(parsedNext) || parsedNext <= offset) {
+        throw new Error("The scholarship catalogue returned an invalid next offset.");
       }
       offset = parsedNext;
       continue;
