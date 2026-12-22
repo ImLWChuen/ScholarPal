@@ -747,12 +747,13 @@ def _extract_nationality(body: str) -> ExtractedRequirement | None:
 _SCOPED_SPM_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(
         r"(?:(?:Obtained\s+)?(?:a\s+)?minimum(?:\s+of)?|at\s+least|sekurang-kurangnya)\s+"
-        r"(?P<count>\d{1,2})\s*A[+\-s]*[^\n.;]{0,70}?\bSPM\b[^\n.;]{0,30}",
+        r"(?P<count>\d{1,2})\s*A(?:\+|-(?![a-zA-Z])|s)?(?![a-zA-Z]|-[a-zA-Z])"
+        r"[^\n.;]{0,70}?\bSPM\b[^\n.;]{0,30}",
         re.IGNORECASE,
     ),
     re.compile(
         r"\bSPM\b[^\n.;]{0,50}?(?:minimum(?:\s+of)?|at\s+least|sekurang-kurangnya)\s+"
-        r"(?P<count>\d{1,2})\s*A[+\-s]*",
+        r"(?P<count>\d{1,2})\s*A(?:\+|-(?![a-zA-Z])|s)?(?![a-zA-Z]|-[a-zA-Z])",
         re.IGNORECASE,
     ),
 )

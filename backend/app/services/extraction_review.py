@@ -26,8 +26,10 @@ from app.domain.extraction_review.models import EvidenceCheck, ExtractionReview,
 from app.domain.extraction_review.schemas import (
     MAX_EXTRACTED_TEXT_CHARS,
     AdminFileExtractionPreviewResponse,
+    ConfidenceLevel,
     CycleStatus,
     EvidenceVerificationHandoff,
+    ExtractedRequirement,
     RequirementOperator,
     RequirementType,
     StructuredScholarshipExtraction,
@@ -96,6 +98,14 @@ def _derive_cycle_independent_title_key(title: str) -> str | None:
         return slug
     fallback = _NON_SLUG_RE.sub("-", title.lower()).strip("-")
     return fallback or None
+
+
+def _ambiguous_condition_value(condition: Any) -> str:
+    return (
+        condition.reason
+        or condition.source_excerpt
+        or "Ambiguous eligibility condition requires clarification"
+    )
 
 
 def build_extraction_llm_client(provider: str = "auto") -> LLMClient | None:
@@ -584,11 +594,7 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
 
             if extracted.ambiguous_conditions:
                 for condition in extracted.ambiguous_conditions:
-                    value = (
-                        condition.reason
-                        or condition.source_excerpt
-                        or "Ambiguous eligibility condition requires clarification"
-                    )
+                    value = _ambiguous_condition_value(condition)
                     existing = next(
                         (
                             row
@@ -843,6 +849,37 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
             if w.message and w.message not in warnings:
                 warnings.append(w.message)
 
+        preview_requirements = list(extracted.requirements)
+        for condition in extracted.ambiguous_conditions:
+            value = _ambiguous_condition_value(condition)
+            existing_req = next(
+                (
+                    row
+                    for row in preview_requirements
+                    if row.type == RequirementType.SUBJECTIVE_REQUIREMENT
+                    and row.source_excerpt == condition.source_excerpt
+                    and row.value == value
+                ),
+                None,
+            )
+            if existing_req is not None:
+                existing_req.is_mandatory = True
+                existing_req.is_subjective = True
+                continue
+            preview_requirements.append(
+                ExtractedRequirement(
+                    type=RequirementType.SUBJECTIVE_REQUIREMENT,
+                    operator=RequirementOperator.EQ,
+                    value=value,
+                    is_mandatory=True,
+                    is_subjective=True,
+                    source_excerpt=condition.source_excerpt,
+                    study_level_scope=condition.study_level_scope,
+                    confidence=ConfidenceLevel.MEDIUM,
+                    uncertainty_note=condition.reason,
+                )
+            )
+
         return AdminFileExtractionPreviewResponse(
             filename=filename,
             source_type=source_type,
@@ -855,7 +892,8 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
             deadline=extracted.deadline,
             coverage_details=extracted.coverage,
             study_destinations=list(extracted.study_destinations),
-            requirements=list(extracted.requirements),
+            field_restrictions=extracted.field_restrictions,
+            requirements=preview_requirements,
             required_documents=list(extracted.required_documents),
             warnings=warnings,
             cleaned_text=cleaned_text[:MAX_EXTRACTED_TEXT_CHARS],

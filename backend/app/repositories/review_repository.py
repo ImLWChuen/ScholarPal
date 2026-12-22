@@ -9,9 +9,11 @@ import hashlib
 import json
 import uuid
 from collections import defaultdict
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
+from pydantic import ValidationError
 from sqlalchemy import delete, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -36,6 +38,8 @@ from app.domain.extraction_review.schemas import (
     AdminVersionDiffRead,
     AdminVersionHistoryItem,
     CycleStatus,
+    DraftRequiredDocumentPatch,
+    DraftRequirementPatch,
     EvidenceCheckRead,
     ExcerptLocationRead,
     NumericPrecheckRead,
@@ -92,13 +96,92 @@ def _compute_content_revision(version, reqs, docs) -> str:
         version.application_cycle,
         version.deadline.isoformat() if version.deadline else None,
         version.coverage_details,
+        version.study_destinations,
+        version.field_restrictions,
+        version.retrieval_id,
         sorted(
-            (r.id, r.type, r.operator, r.value, r.is_mandatory, r.is_subjective, r.source_excerpt)
+            (
+                r.id,
+                r.type,
+                r.operator,
+                r.value,
+                r.is_mandatory,
+                r.is_subjective,
+                r.source_excerpt,
+                r.study_level_scope,
+            )
             for r in reqs
         ),
-        sorted((d.id, d.name, d.description, d.is_mandatory, d.format_instructions) for d in docs),
+        sorted(
+            (
+                d.id,
+                d.name,
+                d.description,
+                d.is_mandatory,
+                d.format_instructions,
+                d.study_level_scope,
+            )
+            for d in docs
+        ),
     ]
     return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
+
+
+def _parse_captured_patches(raw: dict[str, Any], key: str, model_cls: type) -> list[Any]:
+    raw_items = raw.get(key)
+    if not isinstance(raw_items, list):
+        return []
+    parsed: list[Any] = []
+    for entry in raw_items:
+        if not isinstance(entry, dict):
+            continue
+        cleaned = {k: v for k, v in entry.items() if k != "id"}
+        try:
+            parsed.append(model_cls.model_validate(cleaned))
+        except ValidationError:
+            continue
+    return parsed
+
+
+def _build_clarification_preview_reads(
+    patches: Sequence[Any],
+    read_cls: type,
+    *,
+    id_prefix: str,
+    clarification_id: str,
+    created_at: datetime,
+) -> list[Any]:
+    return [
+        read_cls.model_validate(
+            {
+                **patch.model_dump(mode="json", exclude={"id", "source_doc_id"}),
+                "id": f"{id_prefix}_{idx}",
+                "scholarship_version_id": clarification_id,
+                "created_at": created_at,
+            }
+        )
+        for idx, patch in enumerate(patches, 1)
+    ]
+
+
+def _parse_clarification_captured_children(
+    raw: dict[str, Any], *, clarification_id: str, created_at: datetime
+) -> tuple[list[RequirementRead], list[RequiredDocumentRead]]:
+    req_reads = _build_clarification_preview_reads(
+        _parse_captured_patches(raw, "requirements", DraftRequirementPatch),
+        RequirementRead,
+        id_prefix="clar_req",
+        clarification_id=clarification_id,
+        created_at=created_at,
+    )
+    doc_reads = _build_clarification_preview_reads(
+        _parse_captured_patches(raw, "required_documents", DraftRequiredDocumentPatch),
+        RequiredDocumentRead,
+        id_prefix="clar_doc",
+        clarification_id=clarification_id,
+        created_at=created_at,
+    )
+    return req_reads, doc_reads
 
 
 async def _check_revision(db, version, expected_revision):
@@ -335,7 +418,13 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
             .join(Scholarship, ScholarshipVersion.scholarship_id == Scholarship.id)
             .outerjoin(Retrieval, ScholarshipVersion.retrieval_id == Retrieval.id)
         )
-        if status_filter is not None:
+        if status_filter == VersionStatus.DRAFT.value:
+            ver_stmt = ver_stmt.where(
+                ScholarshipVersion.status.in_(
+                    (VersionStatus.DRAFT.value, VersionStatus.PENDING.value)
+                )
+            )
+        elif status_filter is not None:
             ver_stmt = ver_stmt.where(ScholarshipVersion.status == status_filter)
         elif not include_reviewed:
             ver_stmt = ver_stmt.where(ScholarshipVersion.status.in_(_DEFAULT_REVIEWABLE_STATUSES))
@@ -570,6 +659,9 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
 
         raw_extracted = data.get("raw_extracted_data") or data
         extracted_dict = raw_extracted if isinstance(raw_extracted, dict) else {}
+        captured_reqs, captured_docs = _parse_clarification_captured_children(
+            extracted_dict, clarification_id=clarification_id, created_at=queue_item.created_at
+        )
         audit_rows = await audit_log_repository.list_entity_events(
             db, entity_type="extraction_review", entity_id=clarification_id
         )
@@ -577,6 +669,16 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
             **queue_item.model_dump(),
             description=extracted_dict.get("description"),
             coverage_details=extracted_dict.get("coverage"),
+            field_restrictions=(
+                extracted_dict.get("field_restrictions")
+                if isinstance(extracted_dict.get("field_restrictions"), dict)
+                else None
+            ),
+            study_destinations=(
+                extracted_dict.get("study_destinations")
+                if isinstance(extracted_dict.get("study_destinations"), list)
+                else None
+            ),
             raw_extracted_data=extracted_dict or None,
             retrieval_error=retrieval.error if retrieval else None,
             content_hash=retrieval.content_hash if retrieval else None,
@@ -584,8 +686,8 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
                 retrieval.cleaned_snapshot if retrieval else data.get("cleaned_snapshot")
             ),
             source_documents=resolve_retrieval_source_documents(retrieval),
-            requirements=[],
-            required_documents=[],
+            requirements=captured_reqs,
+            required_documents=captured_docs,
             evidence_checks=[],
             clarification_notes=[rev.admin_notes] if rev.admin_notes else [],
             audit_history=[AdminReviewAuditEntry.model_validate(entry) for entry in audit_rows],
@@ -826,17 +928,22 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
         for row in existing.values():
             await db.delete(row)
 
-    async def _attach_uploaded_document_to_version(
+    async def _attach_uploaded_documents_to_version(
         self,
         db: AsyncSession,
         *,
         scholarship: Scholarship | None,
         version: ScholarshipVersion,
-        attached_document: AdminAttachedSourceDocument | None,
+        attached_documents: Sequence[AdminAttachedSourceDocument],
     ) -> None:
-        """Create an immutable combined Retrieval linking an uploaded file for evidence checks."""
-        if attached_document is None or scholarship is None or not scholarship.source_id:
+        """Create an immutable combined Retrieval linking uploaded files for evidence checks."""
+        if not attached_documents:
             return
+        if scholarship is None or not scholarship.source_id:
+            raise ValueError(
+                "Cannot attach an uploaded brochure because this scholarship is not linked "
+                "to an official source."
+            )
         from app.services.ingestion import compute_content_hash, resolve_retrieval_source_documents
 
         existing_ret = (
@@ -849,9 +956,7 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
             if existing_ret is not None
             else []
         )
-        if any(doc.get("content_hash") == attached_document.content_hash for doc in existing_docs):
-            return
-
+        seen_hashes = {doc.get("content_hash") for doc in existing_docs if doc.get("content_hash")}
         existing_text = (existing_ret.cleaned_snapshot or "").strip() if existing_ret else ""
         if existing_text and not existing_docs:
             existing_docs = [
@@ -867,27 +972,45 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
                 }
             ]
 
-        uploaded_text = attached_document.cleaned_text.strip()
-        if existing_text:
-            separator = "\n\n---\n\n"
-            char_start = len(existing_text) + len(separator)
-            combined_text = f"{existing_text}{separator}{uploaded_text}"
-        else:
-            char_start = 0
-            combined_text = uploaded_text
+        combined_text = existing_text
+        updated_docs = list(existing_docs)
+        added_any = False
+        for attached_document in attached_documents:
+            uploaded_text = attached_document.cleaned_text.strip()
+            verified_hash = compute_content_hash(uploaded_text)
+            if attached_document.content_hash != verified_hash:
+                raise ValueError(
+                    f"Uploaded document '{attached_document.filename}' failed integrity check "
+                    "(content_hash does not match extracted text)."
+                )
+            if verified_hash in seen_hashes:
+                continue
+            seen_hashes.add(verified_hash)
+            if combined_text:
+                separator = "\n\n---\n\n"
+                char_start = len(combined_text) + len(separator)
+                combined_text = f"{combined_text}{separator}{uploaded_text}"
+            else:
+                char_start = 0
+                combined_text = uploaded_text
+            updated_docs.append(
+                {
+                    "doc_id": f"doc_upload_{verified_hash[:8]}",
+                    "source_type": attached_document.source_type,
+                    "url": existing_ret.url if existing_ret else scholarship.official_portal_url,
+                    "title": attached_document.filename,
+                    "http_status": 200,
+                    "content_hash": verified_hash,
+                    "char_start": char_start,
+                    "char_end": char_start + len(uploaded_text),
+                    "warnings": [],
+                }
+            )
+            added_any = True
 
-        new_doc_entry = {
-            "doc_id": f"doc_upload_{attached_document.content_hash[:8]}",
-            "source_type": attached_document.source_type,
-            "url": existing_ret.url if existing_ret else scholarship.official_portal_url,
-            "title": attached_document.filename,
-            "http_status": 200,
-            "content_hash": attached_document.content_hash,
-            "char_start": char_start,
-            "char_end": char_start + len(uploaded_text),
-            "warnings": [],
-        }
-        updated_docs = [*existing_docs, new_doc_entry]
+        if not added_any:
+            return
+
         new_ret = Retrieval(
             id=f"ret_{uuid.uuid4().hex[:12]}",
             source_id=scholarship.source_id,
@@ -937,6 +1060,7 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
                 exclude={
                     "clear_deadline",
                     "attached_document",
+                    "attached_documents",
                     "notes",
                     "expected_status",
                     "expected_revision",
@@ -946,21 +1070,24 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
             )
             if payload.clear_deadline:
                 updates["deadline"] = None
+            attachments = payload.resolved_attached_documents()
             sections = set(updates) | {
                 k for k in ("requirements", "required_documents") if getattr(payload, k) is not None
             }
+            if attachments:
+                sections.add("retrieval_id")
             before = (await self.get_review_detail(db, version_id)).model_dump(
                 mode="json", include=sections
             )
             for key, value in updates.items():
                 setattr(version, key, value)
-            if payload.attached_document is not None:
+            if attachments:
                 scholarship = await db.get(Scholarship, version.scholarship_id)
-                await self._attach_uploaded_document_to_version(
+                await self._attach_uploaded_documents_to_version(
                     db,
                     scholarship=scholarship,
                     version=version,
-                    attached_document=payload.attached_document,
+                    attached_documents=attachments,
                 )
             for model, items in (
                 (Requirement, payload.requirements),
@@ -1245,6 +1372,7 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
                 if (
                     retrieval is not None
                     and retrieval.status == RetrievalStatus.SUCCESS.value
+                    and retrieval.retrieval_origin != "admin_file_upload"
                     and not await retrieval_repository.has_newer_failed_retrieval(
                         db,
                         scholarship=scholarship,
@@ -1826,14 +1954,25 @@ class ReviewRepository(BaseRepository[ScholarshipVersion]):
                     scholarship_id=scholarship.id,
                     programme_key=scholarship.programme_key,
                 )
-            await self._sync_children(db, version.id, Requirement, payload.requirements)
-            await self._sync_children(db, version.id, RequiredDocument, payload.required_documents)
-            if payload.attached_document is not None:
-                await self._attach_uploaded_document_to_version(
+            effective_requirements = (
+                payload.requirements
+                if payload.requirements is not None
+                else _parse_captured_patches(raw, "requirements", DraftRequirementPatch)
+            )
+            effective_documents = (
+                payload.required_documents
+                if payload.required_documents is not None
+                else _parse_captured_patches(raw, "required_documents", DraftRequiredDocumentPatch)
+            )
+            await self._sync_children(db, version.id, Requirement, effective_requirements)
+            await self._sync_children(db, version.id, RequiredDocument, effective_documents)
+            attachments = payload.resolved_attached_documents()
+            if attachments:
+                await self._attach_uploaded_documents_to_version(
                     db,
                     scholarship=scholarship,
                     version=version,
-                    attached_document=payload.attached_document,
+                    attached_documents=attachments,
                 )
             decided_at = datetime.now(UTC)
             notes = payload.notes or f"Promoted to draft version {version.id}."

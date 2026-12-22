@@ -363,26 +363,61 @@ export function formatStudyLevels(scholarship: ScholarshipRead): string {
   return rawLevels.length > 0 ? rawLevels.join(", ") : "Not specified";
 }
 
+const SPM_TOKEN_RE = /\bspm\b/i;
+const SPM_AGGREGATE_KEYS = new Set([
+  "spm",
+  "spm_a_count",
+  "spm_as",
+  "spm_result",
+  "spm_results",
+  "spm_grade",
+  "spm_grades",
+]);
+
+function coerceSpmACountValue(raw: unknown): number | null {
+  if (typeof raw === "number" && Number.isInteger(raw) && raw >= 0 && raw <= 20) {
+    return raw;
+  }
+  if (typeof raw === "string") {
+    const cleaned = raw.trim();
+    if (!cleaned) return null;
+    if (/^\d{1,2}$/.test(cleaned)) {
+      const n = Number(cleaned);
+      return n >= 0 && n <= 20 ? n : null;
+    }
+    const matches = [...cleaned.matchAll(/(?<!\d)(\d{1,2})\s*A(?:\+|-(?![a-zA-Z])|s)?(?![a-zA-Z]|-[a-zA-Z])/gi)];
+    if (matches.length > 0) {
+      const total = matches.reduce((sum, m) => sum + Number(m[1]), 0);
+      return total >= 0 && total <= 20 ? total : null;
+    }
+  }
+  return null;
+}
+
 export function extractSpmACountFromAcademicResults(
   academicResults: Record<string, unknown> | null | undefined
 ): number | null {
   if (!academicResults || typeof academicResults !== "object") return null;
-  const raw = academicResults.spm_a_count;
-  if (typeof raw === "number" && Number.isInteger(raw) && raw >= 0 && raw <= 20) {
-    return raw;
+  if ("spm_a_count" in academicResults) {
+    if (academicResults.spm_a_count === null) return null;
+    const explicit = coerceSpmACountValue(academicResults.spm_a_count);
+    if (explicit !== null) return explicit;
   }
-  if (typeof raw === "string" && /^\d{1,2}$/.test(raw.trim())) {
-    const n = Number(raw.trim());
-    if (n >= 0 && n <= 20) return n;
-  }
-  const exam = typeof academicResults.exam === "string" ? academicResults.exam.toLowerCase() : "";
+  const exam = typeof academicResults.exam === "string" ? academicResults.exam.trim() : "";
   const subjects = academicResults.subjects;
-  if (exam.includes("spm") && Array.isArray(subjects) && subjects.length > 0) {
+  if (SPM_TOKEN_RE.test(exam) && Array.isArray(subjects) && subjects.length > 0) {
     const grades = subjects
       .map((s) => (s && typeof s === "object" ? String((s as Record<string, unknown>).grade ?? "").trim() : ""))
       .filter(Boolean);
     if (grades.length > 0) {
       return grades.filter((g) => /^a[+-]?$/i.test(g)).length;
+    }
+  }
+  for (const [key, val] of Object.entries(academicResults)) {
+    const norm = key.trim().toLowerCase();
+    if (norm !== "spm_a_count" && SPM_AGGREGATE_KEYS.has(norm)) {
+      const parsed = coerceSpmACountValue(val);
+      if (parsed !== null) return parsed;
     }
   }
   return null;
@@ -419,31 +454,37 @@ export const CANONICAL_DESTINATIONS: readonly string[] = [
   "Overseas",
 ];
 
-const DESTINATION_ALIAS_MAP: Record<string, string> = {
-  malaysia: "Malaysia",
-  local: "Malaysia",
-  uk: "United Kingdom",
-  "united kingdom": "United Kingdom",
-  us: "United States",
-  usa: "United States",
-  "united states": "United States",
-  australia: "Australia",
-  singapore: "Singapore",
-  japan: "Japan",
-  "south korea": "South Korea",
-  korea: "South Korea",
-  germany: "Germany",
-  france: "France",
-  "new zealand": "New Zealand",
-  overseas: "Overseas",
-  global: "Overseas",
-};
+const DESTINATION_ALIAS_MAP = new Map<string, string>([
+  ["malaysia", "Malaysia"],
+  ["local", "Malaysia"],
+  ["uk", "United Kingdom"],
+  ["u.k.", "United Kingdom"],
+  ["u.k", "United Kingdom"],
+  ["united kingdom", "United Kingdom"],
+  ["us", "United States"],
+  ["u.s.", "United States"],
+  ["u.s", "United States"],
+  ["usa", "United States"],
+  ["u.s.a.", "United States"],
+  ["u.s.a", "United States"],
+  ["united states", "United States"],
+  ["australia", "Australia"],
+  ["singapore", "Singapore"],
+  ["japan", "Japan"],
+  ["south korea", "South Korea"],
+  ["korea", "South Korea"],
+  ["germany", "Germany"],
+  ["france", "France"],
+  ["new zealand", "New Zealand"],
+  ["overseas", "Overseas"],
+  ["global", "Overseas"],
+]);
 
 export function normalizeDestinationLabel(raw: string | null | undefined): string {
-  if (!raw) return "";
+  if (typeof raw !== "string") return "";
   const cleaned = raw.trim();
   if (!cleaned) return "";
-  return DESTINATION_ALIAS_MAP[cleaned.toLowerCase()] ?? cleaned;
+  return DESTINATION_ALIAS_MAP.get(cleaned.toLowerCase()) ?? cleaned;
 }
 
 export function matchesStudyDestination(

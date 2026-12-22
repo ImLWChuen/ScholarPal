@@ -209,6 +209,9 @@ export function EligibilityPage() {
       whatIf.data ||
       whatIf.isError ||
       makeProposal.isError ||
+      proposal ||
+      confirm.isError ||
+      cancel.isError ||
       confirmationMessage
   );
   const handleResetWhatIf = () => {
@@ -219,9 +222,12 @@ export function EligibilityPage() {
     setIncomeUnknown(false);
     setField("");
     setStudyLevel("");
+    setProposal(null);
     setConfirmationMessage("");
     whatIf.reset();
     makeProposal.reset();
+    confirm.reset();
+    cancel.reset();
   };
 
   return <div className="eligibility-page">
@@ -290,7 +296,12 @@ export function EligibilityPage() {
             <Button type="submit" disabled={whatIf.isPending || profileMissing || profile.isError || (scope === "named" && !scholarshipId)}>Preview what-if</Button>
             <Button type="button" variant="outline" disabled={makeProposal.isPending || profileMissing || profile.isError || !Object.keys(overrides()).length} onClick={handleProposal}>Apply to my profile</Button>
             {hasWhatIfState && (
-              <Button type="button" variant="outline" disabled={whatIf.isPending || makeProposal.isPending} onClick={handleResetWhatIf}>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={whatIf.isPending || makeProposal.isPending || confirm.isPending || cancel.isPending}
+                onClick={handleResetWhatIf}
+              >
                 <RotateCcw size={14} aria-hidden="true" /> Reset
               </Button>
             )}

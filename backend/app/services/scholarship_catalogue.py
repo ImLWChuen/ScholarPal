@@ -256,6 +256,21 @@ _OVERSEAS_HINT_RE = re.compile(
     re.IGNORECASE,
 )
 _WHERE_TO_STUDY_RE = re.compile(r"Where\s+To\s+Study\s*:?\s*\n+([^\n]{3,140})", re.IGNORECASE)
+_STUDY_LOCATION_LINE_RE = re.compile(
+    r"\b(?:where\s+to\s+study|study\s+(?:in|at|abroad|overseas|locally|destination|location)|"
+    r"pursue\s+[^\n]{0,40}\b(?:in|at)\b|universit(?:y|ies)|institution|college|campus|"
+    r"dalam\s+negara|luar\s+negara|ipta|ipts|overseas|abroad|local\s+universit(?:y|ies))\b",
+    re.IGNORECASE,
+)
+_CITIZENSHIP_ONLY_LINE_RE = re.compile(
+    r"\b(?:citizen(?:s|ship)?|warganegara|national(?:s|ity)?|permanent\s+resident)\b",
+    re.IGNORECASE,
+)
+_STUDY_LOCATION_OVERRIDE_RE = re.compile(
+    r"\b(?:study|universit(?:y|ies)|institution|college|campus|ipta|ipts|"
+    r"dalam\s+negara|luar\s+negara|overseas|abroad)\b",
+    re.IGNORECASE,
+)
 _DESTINATION_ALIASES: dict[str, str] = {
     "malaysia": "Malaysia",
     "local": "Malaysia",
@@ -263,10 +278,14 @@ _DESTINATION_ALIASES: dict[str, str] = {
     "dalam negara": "Malaysia",
     "uk": "United Kingdom",
     "u.k.": "United Kingdom",
+    "u.k": "United Kingdom",
     "united kingdom": "United Kingdom",
     "us": "United States",
     "u.s.": "United States",
+    "u.s": "United States",
     "usa": "United States",
+    "u.s.a.": "United States",
+    "u.s.a": "United States",
     "united states": "United States",
     "united states (usa)": "United States",
     "australia": "Australia",
@@ -285,19 +304,27 @@ _DESTINATION_ALIASES: dict[str, str] = {
 
 
 def _normalize_destination_token(raw: str) -> list[str]:
-    cleaned = " ".join(raw.split()).strip(" ,.;:-")
-    if not cleaned:
+    collapsed = " ".join(raw.split()).strip(" ,;:-")
+    if not collapsed:
         return []
-    direct = _DESTINATION_ALIASES.get(cleaned.lower())
+    direct = _DESTINATION_ALIASES.get(collapsed.lower())
     if direct:
         return [direct]
+    cleaned = collapsed.strip(" .")
+    if not cleaned:
+        return []
+    direct_stripped = _DESTINATION_ALIASES.get(cleaned.lower())
+    if direct_stripped:
+        return [direct_stripped]
     matched: list[str] = []
     for label, pattern in _DESTINATION_PATTERNS:
-        if pattern.search(cleaned) and label not in matched:
+        if pattern.search(collapsed) and label not in matched:
             matched.append(label)
     if matched:
+        if matched == ["Malaysia"] and _OVERSEAS_HINT_RE.search(collapsed):
+            matched.append("Overseas")
         return matched
-    if _OVERSEAS_HINT_RE.search(cleaned):
+    if _OVERSEAS_HINT_RE.search(collapsed):
         return ["Overseas"]
     return [cleaned]
 
@@ -326,8 +353,20 @@ def _resolve_study_destinations(
     if where_match := _WHERE_TO_STUDY_RE.search(snapshot_excerpt):
         for norm in _normalize_destination_token(where_match.group(1)):
             _add(norm)
+        if resolved:
+            return resolved
 
-    combined = "\n".join(part for part in (title, description or "", snapshot_excerpt) if part)
+    location_lines = [
+        line
+        for line in snapshot_excerpt.splitlines()
+        if _STUDY_LOCATION_LINE_RE.search(line)
+        and not (
+            _CITIZENSHIP_ONLY_LINE_RE.search(line) and not _STUDY_LOCATION_OVERRIDE_RE.search(line)
+        )
+    ]
+    combined = "\n".join(
+        part for part in (title, description or "", "\n".join(location_lines)) if part
+    )
     for label, pattern in _DESTINATION_PATTERNS:
         if pattern.search(combined):
             _add(label)
@@ -834,6 +873,8 @@ async def _load_url_fallback_retrievals(
             Retrieval.url.in_(safe_urls),
             tuple_(Retrieval.source_id, Retrieval.url).in_(safe_pairs),
             Retrieval.status == RetrievalStatus.SUCCESS.value,
+            (Retrieval.retrieval_origin.is_(None))
+            | (Retrieval.retrieval_origin != "admin_file_upload"),
             Retrieval.cleaned_snapshot.is_not(None),
             func.substr(func.ltrim(Retrieval.cleaned_snapshot), 1, 1) != "",
         )
@@ -1048,6 +1089,7 @@ async def list_published_catalogue(
     db: AsyncSession,
     *,
     limit: int = 100,
+    offset: int = 0,
     study_level: str | None = None,
     destination: str | None = None,
     include_closed: bool = False,
@@ -1068,18 +1110,19 @@ async def list_published_catalogue(
         .order_by(Scholarship.title, Scholarship.id)
     )
     if normalized_level is None and normalized_dest is None and include_closed:
-        result = await db.scalars(base_stmt.limit(limit))
+        result = await db.scalars(base_stmt.offset(offset).limit(limit))
         return await _hydrate_published_scholarships(db, list(result.all()), now=now)
 
-    # Scan ordered batches until `limit` matches, catalogue ends, or scan budget is reached.
+    # Scan ordered batches up to the per-request scan budget; callers can advance `offset`
+    # to continue past the scan budget without losing matches in larger catalogues.
     matched: list[ScholarshipRead] = []
     scan_budget = max(_MAX_STUDY_LEVEL_SCAN_CANDIDATES, limit)
     batch_size = max(limit * 2, 100)
-    offset = 0
+    db_offset = offset
     scanned = 0
     while len(matched) < limit and scanned < scan_budget:
         fetch_size = min(batch_size, scan_budget - scanned)
-        batch = list((await db.scalars(base_stmt.offset(offset).limit(fetch_size))).all())
+        batch = list((await db.scalars(base_stmt.offset(db_offset).limit(fetch_size))).all())
         if not batch:
             break
         scanned += len(batch)
@@ -1104,7 +1147,7 @@ async def list_published_catalogue(
                 break
         if len(batch) < fetch_size:
             break
-        offset += len(batch)
+        db_offset += len(batch)
     return matched
 
 

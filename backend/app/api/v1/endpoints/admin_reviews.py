@@ -206,6 +206,10 @@ async def correct_draft(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except StaleReviewDecisionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from exc
 
 
 @router.post("/{version_id}/clone-draft", response_model=AdminReviewDetail, status_code=201)

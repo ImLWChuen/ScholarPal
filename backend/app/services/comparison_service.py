@@ -174,6 +174,10 @@ def _matrix_option(item: ResolvedItem, cost: ComparisonCostInput) -> ComparisonM
 
     gap, note = _funding_gap(cost, annual_support, currency, support_basis, tuition)
     benefits = terms.get("other_benefits")
+    bond_note_parts: list[str] = []
+    for candidate in (_clean_text(terms.get("bond_summary")), _clean_text(terms.get("notes"))):
+        if candidate and candidate not in bond_note_parts:
+            bond_note_parts.append(candidate)
     return ComparisonMatrixOption(
         item_type=item.ref.item_type,
         item_id=item.ref.item_id,
@@ -199,7 +203,7 @@ def _matrix_option(item: ResolvedItem, cost: ComparisonCostInput) -> ComparisonM
         bond_duration_years=offer.bond_duration_years
         if offer
         else _bond_years(terms.get("bond_years")),
-        bond_notes=_clean_text(terms.get("notes")),
+        bond_notes=" · ".join(bond_note_parts) if bond_note_parts else None,
         funding_duration=_clean_text(terms.get("duration") or terms.get("funding_duration")),
         renewal_terms=_clean_text(terms.get("renewal_terms") or terms.get("renewal_conditions")),
         other_benefits=(

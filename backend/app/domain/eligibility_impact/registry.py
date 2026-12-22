@@ -114,7 +114,25 @@ _STATE_ALIASES = {
 
 
 _SPM_GRADE_A_RE = re.compile(r"^\s*A[+-]?\s*$", re.IGNORECASE)
-_SPM_COUNT_TOKEN_RE = re.compile(r"(?<!\d)(\d{1,2})\s*A(?:\+|-|s)?(?![a-zA-Z])", re.IGNORECASE)
+_SPM_TOKEN_RE = re.compile(r"\bspm\b", re.IGNORECASE)
+_SPM_COUNT_TOKEN_RE = re.compile(
+    r"(?<!\d)(\d{1,2})\s*A(?:\+|-(?![a-zA-Z])|s)?(?![a-zA-Z]|-[a-zA-Z])", re.IGNORECASE
+)
+_SPM_AGGREGATE_KEYS = frozenset(
+    {
+        "spm",
+        "spm_a_count",
+        "spm_as",
+        "spm_result",
+        "spm_results",
+        "spm_grade",
+        "spm_grades",
+    }
+)
+
+
+def _is_spm_label(raw: Any) -> bool:
+    return isinstance(raw, str) and bool(_SPM_TOKEN_RE.search(raw))
 
 
 def _parse_spm_a_count_text(raw: str) -> int | None:
@@ -161,40 +179,54 @@ def extract_spm_a_count(
 ) -> int | None:
     """Derive SPM A-count from structured academic_results or supplementary qualifications."""
     if isinstance(academic_results, dict):
-        parsed = _coerce_spm_a_count(academic_results.get("spm_a_count"))
-        if parsed is not None:
-            return parsed
+        if "spm_a_count" in academic_results:
+            raw_count = academic_results.get("spm_a_count")
+            if raw_count is None:
+                # Explicit null override suppresses fallback derivation from subjects/supplementary.
+                return None
+            parsed = _coerce_spm_a_count(raw_count)
+            if parsed is not None:
+                return parsed
 
-        exam = str(academic_results.get("exam") or "").strip().lower()
-        if "spm" in exam:
+        exam = str(academic_results.get("exam") or "").strip()
+        if _is_spm_label(exam):
             counted = _count_spm_a_grades(academic_results.get("subjects"))
             if counted is not None:
                 return counted
 
         for k, v in academic_results.items():
-            if k != "spm_a_count" and "spm" in str(k).lower():
+            key_norm = str(k).strip().lower()
+            if key_norm != "spm_a_count" and key_norm in _SPM_AGGREGATE_KEYS:
                 parsed = _coerce_spm_a_count(v)
                 if parsed is not None:
                     return parsed
 
     if isinstance(supplementary_data, dict):
+        if "spm_a_count" in supplementary_data and supplementary_data.get("spm_a_count") is None:
+            return None
         parsed = _coerce_spm_a_count(supplementary_data.get("spm_a_count"))
         if parsed is not None:
             return parsed
-        quals = supplementary_data.get("qualifications")
-        if isinstance(quals, list):
-            for qual in quals:
-                if not isinstance(qual, dict):
-                    continue
-                label = f"{qual.get('level') or ''} {qual.get('program') or ''}".lower()
-                if "spm" not in label:
-                    continue
-                counted = _count_spm_a_grades(qual.get("subjects"))
-                if counted is not None:
-                    return counted
-                parsed = _coerce_spm_a_count(qual.get("gradeOrCgpa"))
-                if parsed is not None:
-                    return parsed
+        qual_lists: list[Any] = []
+        for field_name in ("academicQualifications", "qualifications"):
+            raw_list = supplementary_data.get(field_name)
+            if isinstance(raw_list, list):
+                qual_lists.extend(raw_list)
+        for qual in qual_lists:
+            if not isinstance(qual, dict):
+                continue
+            label = (
+                f"{qual.get('examType') or ''} {qual.get('level') or ''} "
+                f"{qual.get('program') or ''}"
+            )
+            if not _is_spm_label(label):
+                continue
+            counted = _count_spm_a_grades(qual.get("subjects"))
+            if counted is not None:
+                return counted
+            parsed = _coerce_spm_a_count(qual.get("gradeOrCgpa"))
+            if parsed is not None:
+                return parsed
 
     return None
 
@@ -206,6 +238,7 @@ class ProfileView(BaseModel):
 
     cgpa: float | None = None
     spm_a_count: int | None = None
+    supplementary_spm_a_count: int | None = None
     household_income: float | None = None
     intended_field: str | None = None
     field_of_study: str | None = None
@@ -222,11 +255,10 @@ class ProfileView(BaseModel):
     def from_profile(cls, profile: Any) -> ProfileView:
         data: dict[str, Any] = {name: getattr(profile, name, None) for name in cls.model_fields}
         supp = getattr(profile, "supplementary_data", None)
+        supp_dict = supp if isinstance(supp, dict) else None
+        data["supplementary_spm_a_count"] = extract_spm_a_count(None, supp_dict)
         if data["spm_a_count"] is None:
-            data["spm_a_count"] = extract_spm_a_count(
-                data.get("academic_results"),
-                supp if isinstance(supp, dict) else None,
-            )
+            data["spm_a_count"] = extract_spm_a_count(data.get("academic_results"), supp_dict)
         if isinstance(supp, dict):
             raw_dob = supp.get("dateOfBirth") or supp.get("date_of_birth")
             if data["age"] is None and isinstance(raw_dob, str) and raw_dob.strip():
