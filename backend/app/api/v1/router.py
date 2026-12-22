@@ -12,6 +12,7 @@ from app.api.v1.endpoints.eligibility import router as eligibility_router
 from app.api.v1.endpoints.health import router as health_router
 from app.api.v1.endpoints.ingestion import admin_retrievals_router
 from app.api.v1.endpoints.ingestion import router as ingestion_router
+from app.api.v1.endpoints.internal_scheduler import router as internal_scheduler_router
 from app.api.v1.endpoints.interviews import router as interviews_router
 from app.api.v1.endpoints.notifications import router as notifications_router
 from app.api.v1.endpoints.offers import router as offers_router
@@ -44,6 +45,9 @@ api_router.include_router(notifications_router, prefix="/notifications", tags=["
 api_router.include_router(reminders_router, prefix="/reminders", tags=["Reminders"])
 api_router.include_router(reports_router, prefix="/reports", tags=["Support Reports"])
 api_router.include_router(ingestion_router, prefix="/ingestion", tags=["Ingestion"])
+api_router.include_router(
+    internal_scheduler_router, prefix="/internal/scheduler", tags=["Internal Scheduler"]
+)
 api_router.include_router(admin_reviews_router, prefix="/admin/reviews", tags=["Admin Reviews"])
 api_router.include_router(admin_sources_router, prefix="/admin/sources", tags=["Admin Sources"])
 api_router.include_router(

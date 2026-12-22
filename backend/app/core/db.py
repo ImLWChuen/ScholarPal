@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import ssl as ssl_module
 from collections.abc import AsyncGenerator
 from typing import Any
@@ -171,14 +172,19 @@ def create_scholar_async_engine(
     database_url: str | None = None,
     *,
     echo: bool | None = None,
-    use_null_pool: bool = False,
+    use_null_pool: bool | None = None,
 ) -> AsyncEngine:
     target_url = database_url or settings.DATABASE_URL
     target_echo = (settings.ENVIRONMENT == "development") if echo is None else echo
+    effective_null_pool = (
+        use_null_pool
+        if use_null_pool is not None
+        else (settings.DB_USE_NULL_POOL or bool(os.getenv("VERCEL")))
+    )
     clean_url, engine_kwargs = build_async_engine_config(
         target_url,
         echo=target_echo,
-        use_null_pool=use_null_pool,
+        use_null_pool=effective_null_pool,
     )
     return create_async_engine(clean_url, **engine_kwargs)
 

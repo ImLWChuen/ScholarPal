@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import json
 import logging
 import os
 import sys
@@ -19,8 +20,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import urljoin
 from zoneinfo import ZoneInfo
 
+import httpx
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import settings
@@ -325,8 +328,168 @@ def build_scrapy_argv(source: Source, *, allowed_spiders: set[str] | None = None
     return cmd
 
 
+def _resolve_crawler_service_url() -> str | None:
+    """Resolve Vercel-injected `CRAWLER_URL` service binding at runtime (never build time)."""
+    raw = os.getenv("CRAWLER_URL") or settings.CRAWLER_URL or ""
+    cleaned = raw.strip()
+    return cleaned or None
+
+
+async def _ingest_remote_retrieval_item(
+    raw_item: Any,
+    source_id: str,
+) -> tuple[bool, str | None]:
+    """Validate and persist one remote crawler retrieval via `ingest_and_process_retrieval`."""
+    if not isinstance(raw_item, dict):
+        return False, "Non-object retrieval payload returned by crawler service"
+    try:
+        ingest_req = RetrievalIngestRequest.model_validate(raw_item)
+        async with AsyncSessionLocal() as db:
+            await ingestion_service.ingest_and_process_retrieval(db, ingest_req)
+        return True, None
+    except Exception as exc:
+        logger.exception(
+            "Failed to ingest retrieval returned by crawler service for source %s",
+            source_id,
+        )
+        return False, f"{type(exc).__name__}: {exc}"
+
+
+async def _launch_remote_crawler_service(
+    source: Source,
+    crawler_url: str,
+) -> CrawlLaunchResult:
+    """Invoke the internal Vercel `crawler` service via its bound `CRAWLER_URL`."""
+    config: dict[str, Any] = source.config or {}
+    spider_name = str(source.spider_name or config.get("spider_name") or "").strip()
+    if not spider_name:
+        return CrawlLaunchResult(
+            exit_code=1,
+            error=f"Missing spider_name for source '{source.id}'.",
+        )
+
+    seed_urls = source.seed_urls or []
+    listing_url = (seed_urls[0] if seed_urls else None) or config.get("listing_url")
+    portal_key = source.portal_key or config.get("portal_key")
+    max_runtime_seconds = max(
+        10,
+        min(240, int(settings.CRAWLER_REQUEST_TIMEOUT_SECONDS) - 30),
+    )
+    payload: dict[str, Any] = {
+        "source_id": source.id,
+        "spider_name": spider_name,
+        "stream": True,
+        "max_runtime_seconds": max_runtime_seconds,
+    }
+    if listing_url:
+        payload["listing_url"] = listing_url
+    if portal_key and spider_name == "generic_malaysia":
+        payload["portal_key"] = portal_key
+
+    crawl_endpoint = urljoin(crawler_url.rstrip("/") + "/", "crawl")
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/x-ndjson, application/json",
+    }
+    if settings.INGESTION_API_KEY:
+        headers["X-Ingestion-Token"] = settings.INGESTION_API_KEY
+
+    ingested_count = 0
+    ingestion_errors: list[str] = []
+    exit_code: int | None = None
+    crawler_error: str | None = None
+
+    try:
+        async with httpx.AsyncClient(timeout=settings.CRAWLER_REQUEST_TIMEOUT_SECONDS) as client:
+            async with client.stream("POST", crawl_endpoint, json=payload, headers=headers) as resp:
+                content_type = (resp.headers.get("content-type") or "").lower()
+                if "application/x-ndjson" in content_type:
+                    async for line in resp.aiter_lines():
+                        stripped = line.strip()
+                        if not stripped:
+                            continue
+                        try:
+                            event = json.loads(stripped)
+                        except ValueError:
+                            continue
+                        if not isinstance(event, dict):
+                            continue
+                        ev_type = event.get("type")
+                        if ev_type == "retrieval":
+                            ok, err = await _ingest_remote_retrieval_item(
+                                event.get("payload"), source.id
+                            )
+                            if ok:
+                                ingested_count += 1
+                            elif err:
+                                ingestion_errors.append(err)
+                        elif ev_type == "done":
+                            exit_code = int(event.get("exit_code", 0))
+                            if event.get("error"):
+                                crawler_error = str(event["error"])
+                    if resp.status_code >= 400 and (exit_code is None or exit_code == 0):
+                        exit_code = 1
+                        crawler_error = (
+                            crawler_error or f"Crawler service returned HTTP {resp.status_code}"
+                        )
+                    elif exit_code is None:
+                        exit_code = 1
+                        crawler_error = "Crawler stream terminated before completion event"
+                else:
+                    raw_bytes = await resp.aread()
+                    try:
+                        body = json.loads(raw_bytes.decode("utf-8") or "{}")
+                    except (UnicodeDecodeError, ValueError):
+                        body = {}
+                    if not isinstance(body, dict):
+                        body = {}
+
+                    # Always ingest any captured retrievals BEFORE returning an error result
+                    raw_retrievals = body.get("retrievals")
+                    if isinstance(raw_retrievals, list):
+                        for raw_item in raw_retrievals:
+                            ok, err = await _ingest_remote_retrieval_item(raw_item, source.id)
+                            if ok:
+                                ingested_count += 1
+                            elif err:
+                                ingestion_errors.append(err)
+
+                    if resp.status_code >= 400:
+                        detail = (
+                            body.get("error")
+                            or body.get("detail")
+                            or raw_bytes.decode("utf-8", errors="replace")[:500]
+                        )
+                        exit_code = int(body.get("exit_code") or 1)
+                        crawler_error = (
+                            f"Crawler service returned HTTP {resp.status_code}: {detail}"
+                        )
+                    else:
+                        exit_code = int(body.get("exit_code", 0))
+                        crawler_error = str(body["error"]) if body.get("error") else None
+    except httpx.HTTPError as exc:
+        err_msg = f"Remote crawler service request failed: {exc}"
+        if ingested_count:
+            err_msg += f" ({ingested_count} captured retrieval(s) already persisted)"
+        return CrawlLaunchResult(exit_code=1, error=err_msg)
+
+    if ingestion_errors:
+        ingest_summary = (
+            f"Failed to persist {len(ingestion_errors)} retrieval(s) "
+            f"(persisted={ingested_count}): {ingestion_errors[0]}"
+        )
+        combined_error = f"{crawler_error}; {ingest_summary}" if crawler_error else ingest_summary
+        return CrawlLaunchResult(exit_code=exit_code if exit_code else 1, error=combined_error)
+
+    return CrawlLaunchResult(exit_code=int(exit_code or 0), error=crawler_error)
+
+
 async def launch_scrapy_spider(source: Source) -> CrawlLaunchResult:
-    """Launch the configured Scrapy spider in a subprocess (`shell=False`) for a Source."""
+    """Launch the configured Scrapy spider via Vercel `CRAWLER_URL` binding or local subprocess."""
+    remote_crawler_url = _resolve_crawler_service_url()
+    if remote_crawler_url:
+        return await _launch_remote_crawler_service(source, remote_crawler_url)
+
     registered = discover_registered_spiders()
     try:
         cmd = build_scrapy_argv(source, allowed_spiders=registered)
@@ -425,6 +588,7 @@ async def _run_single_source_crawl(
         final_outcome = CrawlOutcome.NETWORK_ERROR
         raise
     finally:
+        finished_at = datetime.now(UTC)
         if run_id in _crawl_runs:
             existing = _crawl_runs[run_id]
             _crawl_runs[run_id] = AdminCrawlRunStatusRead(
@@ -436,10 +600,22 @@ async def _run_single_source_crawl(
                 outcome=final_outcome,
                 error=final_error,
                 started_at=existing.started_at,
-                finished_at=datetime.now(UTC),
+                finished_at=finished_at,
             )
         try:
             async with session_factory() as db:
+                src_row = await retrieval_repository.get_source_by_id(db, source_id)
+                if src_row is not None:
+                    updated_cfg = dict(src_row.config or {})
+                    updated_cfg["last_crawl_run"] = {
+                        "run_id": run_id,
+                        "status": final_status,
+                        "outcome": final_outcome.value if final_outcome else None,
+                        "error": final_error,
+                        "started_at": run_started_at.isoformat(),
+                        "finished_at": finished_at.isoformat(),
+                    }
+                    src_row.config = updated_cfg
                 await retrieval_repository.release_source_lock(db, source_id, run_id=run_id)
         except Exception:
             logger.exception("Failed releasing DB source lock for %s (run %s)", source_id, run_id)

@@ -263,6 +263,19 @@ async def get_admin_crawl_run_status(
             status="running",
             started_at=source.last_attempted_at,
         )
+    last_run = (source.config or {}).get("last_crawl_run")
+    if isinstance(last_run, dict) and last_run.get("run_id") == run_id:
+        return AdminCrawlRunStatusRead(
+            run_id=run_id,
+            source_id=source.id,
+            portal_key=source.portal_key,
+            spider_name=source.spider_name,
+            status=str(last_run.get("status") or "completed"),
+            outcome=last_run.get("outcome"),
+            error=last_run.get("error"),
+            started_at=last_run.get("started_at"),
+            finished_at=last_run.get("finished_at"),
+        )
     raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Crawl run not found.")
 
 

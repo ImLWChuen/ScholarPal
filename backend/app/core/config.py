@@ -39,6 +39,7 @@ class Settings(BaseSettings):
     DB_SSL_MODE: Literal["auto", "disable", "require", "verify-ca", "verify-full"] = "auto"
     DB_SSL_ROOT_CERT: str | None = None
     DB_USE_PGBOUNCER: bool = False
+    DB_USE_NULL_POOL: bool = False
     DB_POOL_SIZE: int = Field(default=5, ge=1, le=50)
     DB_MAX_OVERFLOW: int = Field(default=10, ge=0, le=100)
     DB_POOL_RECYCLE_SECONDS: int = Field(default=300, ge=30)
@@ -52,8 +53,14 @@ class Settings(BaseSettings):
     SEED_ADMIN_FULL_NAME: str = "ScholarPal Admin"
     SCHEDULER_INTERVAL_SECONDS: int = Field(default=60, ge=1)
     CRAWLER_WORKDIR: str = str(ROOT_DIR / "crawler")
+    # Injected at runtime by Vercel service binding (do not set manually in Vercel env)
+    CRAWLER_URL: str | None = None
+    CRAWLER_REQUEST_TIMEOUT_SECONDS: float = Field(default=270.0, gt=0)
     BACKEND_INGESTION_URL: str | None = None
     INGESTION_API_KEY: str = "dev-internal-ingestion-key"
+    CRON_SECRET: str | None = None
+    VERCEL_URL: str | None = None
+    VERCEL_PROJECT_PRODUCTION_URL: str | None = None
 
     # CORS
     BACKEND_CORS_ORIGINS: list[str] = [
@@ -209,6 +216,20 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_secret_key(self) -> Settings:
+        # Automatically permit Vercel deployment origins for same-project requests
+        vercel_public_host: str | None = None
+        for vercel_host in (self.VERCEL_PROJECT_PRODUCTION_URL, self.VERCEL_URL):
+            host = (vercel_host or "").strip().removeprefix("https://").removeprefix("http://")
+            if host:
+                if vercel_public_host is None:
+                    vercel_public_host = host
+                origin = f"https://{host}"
+                if origin not in self.BACKEND_CORS_ORIGINS:
+                    self.BACKEND_CORS_ORIGINS.append(origin)
+
+        if vercel_public_host and self.FRONTEND_BASE_URL == "http://localhost:5173":
+            self.FRONTEND_BASE_URL = f"https://{vercel_public_host}"
+
         samesite_clean = self.REFRESH_COOKIE_SAMESITE.strip().lower()
         if samesite_clean not in {"lax", "strict", "none"}:
             raise ValueError("REFRESH_COOKIE_SAMESITE must be one of: lax, strict, none")
