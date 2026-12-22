@@ -1,0 +1,87 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "fluid": true,
+  "regions": ["dub1"],
+  "services": {
+    "backend": {
+      "root": "backend",
+      "framework": "fastapi",
+      "entrypoint": "app.main:app",
+      "functions": {
+        "app/main.py": {
+          "excludeFiles": "{tests/**,evaluation/runs/**}"
+        }
+      },
+      "bindings": [
+        {
+          "type": "service",
+          "service": "crawler",
+          "format": "url",
+          "env": "CRAWLER_URL"
+        }
+      ]
+    },
+    "crawler": {
+      "root": "crawler",
+      "runtime": "python",
+      "entrypoint": "service:app",
+      "functions": {
+        "service.py": {
+          "excludeFiles": "{tests/**}"
+        }
+      },
+      "bindings": [
+        {
+          "type": "service",
+          "service": "backend",
+          "format": "url",
+          "env": "BACKEND_URL"
+        }
+      ]
+    },
+    "frontend": {
+      "root": "frontend",
+      "framework": "vite",
+      "rewrites": [
+        {
+          "source": "/(.*)",
+          "destination": "/index.html"
+        }
+      ]
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/api/(.*)",
+      "destination": {
+        "service": "backend"
+      }
+    },
+    {
+      "source": "/health",
+      "destination": {
+        "service": "backend"
+      }
+    },
+    {
+      "source": "/(.*)",
+      "destination": {
+        "service": "frontend"
+      }
+    }
+  ],
+  "schedules": {
+    "freshness-and-reminders": {
+      "schedule": "0 * * * *",
+      "timezone": "Asia/Kuala_Lumpur",
+      "path": "/api/v1/internal/scheduler/tick",
+      "requestMethod": "POST"
+    },
+    "daily-portal-crawl": {
+      "schedule": "0 2 * * *",
+      "timezone": "Asia/Kuala_Lumpur",
+      "path": "/api/v1/internal/scheduler/tick?run_crawler=true",
+      "requestMethod": "POST"
+    }
+  }
+}

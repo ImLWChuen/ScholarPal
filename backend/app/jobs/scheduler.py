@@ -19,8 +19,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import urljoin
 from zoneinfo import ZoneInfo
 
+import httpx
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import settings
@@ -325,8 +327,75 @@ def build_scrapy_argv(source: Source, *, allowed_spiders: set[str] | None = None
     return cmd
 
 
+def _resolve_crawler_service_url() -> str | None:
+    """Resolve Vercel-injected `CRAWLER_URL` service binding at runtime (never build time)."""
+    raw = os.getenv("CRAWLER_URL") or settings.CRAWLER_URL or ""
+    cleaned = raw.strip()
+    return cleaned or None
+
+
+async def _launch_remote_crawler_service(
+    source: Source,
+    crawler_url: str,
+) -> CrawlLaunchResult:
+    """Invoke the internal Vercel `crawler` service via its bound `CRAWLER_URL`."""
+    config: dict[str, Any] = source.config or {}
+    spider_name = str(source.spider_name or config.get("spider_name") or "").strip()
+    if not spider_name:
+        return CrawlLaunchResult(
+            exit_code=1,
+            error=f"Missing spider_name for source '{source.id}'.",
+        )
+
+    seed_urls = source.seed_urls or []
+    listing_url = (seed_urls[0] if seed_urls else None) or config.get("listing_url")
+    portal_key = source.portal_key or config.get("portal_key")
+    payload: dict[str, Any] = {
+        "source_id": source.id,
+        "spider_name": spider_name,
+    }
+    if listing_url:
+        payload["listing_url"] = listing_url
+    if portal_key and spider_name == "generic_malaysia":
+        payload["portal_key"] = portal_key
+
+    crawl_endpoint = urljoin(crawler_url.rstrip("/") + "/", "crawl")
+    headers = {"Content-Type": "application/json"}
+    if settings.INGESTION_API_KEY:
+        headers["X-Ingestion-Token"] = settings.INGESTION_API_KEY
+
+    try:
+        async with httpx.AsyncClient(timeout=settings.CRAWLER_REQUEST_TIMEOUT_SECONDS) as client:
+            resp = await client.post(crawl_endpoint, json=payload, headers=headers)
+    except httpx.HTTPError as exc:
+        return CrawlLaunchResult(
+            exit_code=1,
+            error=f"Remote crawler service request failed: {exc}",
+        )
+
+    try:
+        body = resp.json()
+    except ValueError:
+        body = {}
+
+    if resp.status_code >= 400:
+        detail = body.get("error") or body.get("detail") or resp.text[:500]
+        return CrawlLaunchResult(
+            exit_code=int(body.get("exit_code") or 1),
+            error=f"Crawler service returned HTTP {resp.status_code}: {detail}",
+        )
+
+    exit_code = int(body.get("exit_code", 0))
+    error = body.get("error")
+    return CrawlLaunchResult(exit_code=exit_code, error=str(error) if error else None)
+
+
 async def launch_scrapy_spider(source: Source) -> CrawlLaunchResult:
-    """Launch the configured Scrapy spider in a subprocess (`shell=False`) for a Source."""
+    """Launch the configured Scrapy spider via Vercel `CRAWLER_URL` binding or local subprocess."""
+    remote_crawler_url = _resolve_crawler_service_url()
+    if remote_crawler_url:
+        return await _launch_remote_crawler_service(source, remote_crawler_url)
+
     registered = discover_registered_spiders()
     try:
         cmd = build_scrapy_argv(source, allowed_spiders=registered)

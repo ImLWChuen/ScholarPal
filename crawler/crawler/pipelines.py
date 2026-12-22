@@ -19,6 +19,7 @@ from datetime import UTC, datetime
 from io import BytesIO
 from pathlib import Path
 from typing import Any
+from urllib.parse import urljoin
 
 import httpx
 import trafilatura
@@ -526,6 +527,25 @@ class ContentCleaningPipeline:
         return item
 
 
+def resolve_backend_ingestion_url(explicit_url: str | None = None) -> str | None:
+    """
+    Resolve the backend ingestion endpoint URL in priority order:
+    1. Explicit `ingestion_url` argument / Scrapy setting
+    2. `BACKEND_INGESTION_URL` environment variable (local dev / Docker Compose)
+    3. `BACKEND_URL` Vercel service binding -> `{BACKEND_URL}/api/v1/ingestion/retrievals`
+    """
+    if explicit_url is not None:
+        cleaned = explicit_url.strip()
+        return cleaned or None
+    env_ingestion = (os.getenv("BACKEND_INGESTION_URL") or "").strip()
+    if env_ingestion:
+        return env_ingestion
+    backend_base = (os.getenv("BACKEND_URL") or "").strip()
+    if backend_base:
+        return urljoin(backend_base.rstrip("/") + "/", "api/v1/ingestion/retrievals")
+    return None
+
+
 class BackendSyncPipeline:
     """
     Persists retrieval attempt outcomes to the backend ingestion API with service auth,
@@ -543,9 +563,7 @@ class BackendSyncPipeline:
         retry_backoff_seconds: float = 0.5,
         crawler: Any = None,
     ) -> None:
-        self.ingestion_url = (
-            ingestion_url if ingestion_url is not None else os.getenv("BACKEND_INGESTION_URL")
-        )
+        self.ingestion_url = resolve_backend_ingestion_url(ingestion_url)
         resolved_token = (
             ingestion_token
             if ingestion_token is not None
