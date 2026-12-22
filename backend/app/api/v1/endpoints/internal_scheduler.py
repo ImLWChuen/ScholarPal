@@ -2,7 +2,7 @@
 
 Replaces the long-running `backend/app/jobs/runner.py` daemon when deployed on
 Vercel Serverless / Fluid Compute. Protected strictly by `CRON_SECRET` via
-`Authorization: Bearer <CRON_SECRET>` using constant-time comparison.
+`Authorization: Bearer <CRON_SECRET>` using constant-time byte comparison.
 """
 
 from __future__ import annotations
@@ -15,7 +15,9 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, Request, status
 
 from app.core.config import settings
+from app.core.db import AsyncSessionLocal
 from app.jobs.scheduler import audit_freshness_job, trigger_crawler_sync_job
+from app.services.portal_registry import sync_portal_registry_to_db
 from app.services.reassessment_service import reconcile_unreassessed_versions_job
 from app.services.reminder_service import process_reminders_job
 
@@ -38,7 +40,9 @@ def _verify_schedule_authorization(request: Request) -> None:
 
     auth_header = (request.headers.get("authorization") or "").strip()
     expected_header = f"Bearer {expected}"
-    if not auth_header or not hmac.compare_digest(auth_header, expected_header):
+    if not auth_header or not hmac.compare_digest(
+        auth_header.encode("utf-8"), expected_header.encode("utf-8")
+    ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Unauthorized schedule invocation.",
@@ -50,7 +54,7 @@ async def run_scheduled_tick(
     request: Request,
     run_crawler: bool = Query(
         default=False,
-        description="Also trigger due automated portal crawls via CRAWLER_URL binding.",
+        description="Also sync registry and trigger due automated portal crawls via CRAWLER_URL.",
     ),
 ) -> dict[str, Any]:
     """Execute one idempotent maintenance tick (freshness, reassessments, reminders, crawl)."""
@@ -66,6 +70,14 @@ async def run_scheduled_tick(
     )
 
     errors: list[str] = []
+
+    registry_sync: dict[str, int] | None = None
+    try:
+        async with AsyncSessionLocal() as db:
+            registry_sync = await sync_portal_registry_to_db(db)
+    except Exception as exc:
+        logger.exception("Scheduled portal registry sync failed")
+        errors.append(f"registry_sync: {type(exc).__name__}")
 
     try:
         await audit_freshness_job()
@@ -103,6 +115,7 @@ async def run_scheduled_tick(
         "status": "ok" if not errors else "partial_error",
         "execution_id": execution_id,
         "schedule_name": schedule_name,
+        "registry_sync": registry_sync,
         "freshness_ok": freshness_ok,
         "reassessment_ok": reassessment_ok,
         "reminders_ok": reminders_ok,

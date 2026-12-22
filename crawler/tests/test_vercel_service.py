@@ -14,7 +14,7 @@ async def _call_asgi(
     *,
     body: bytes = b"",
     headers: dict[str, str] | None = None,
-) -> tuple[int, dict[str, Any]]:
+) -> tuple[int, dict[str, str], bytes]:
     raw_headers = [
         (k.lower().encode("latin1"), v.encode("latin1")) for k, v in (headers or {}).items()
     ]
@@ -40,10 +40,13 @@ async def _call_asgi(
 
     await crawler_service.app(scope, receive, send)
     start = next(m for m in messages if m["type"] == "http.response.start")
+    resp_headers = {
+        k.decode("latin1").lower(): v.decode("latin1") for k, v in start.get("headers", [])
+    }
     payload_bytes = b"".join(
         m.get("body", b"") for m in messages if m["type"] == "http.response.body"
     )
-    return int(start["status"]), json.loads(payload_bytes.decode("utf-8"))
+    return int(start["status"]), resp_headers, payload_bytes
 
 
 def test_resolve_backend_ingestion_url_priority(monkeypatch):
@@ -52,7 +55,6 @@ def test_resolve_backend_ingestion_url_priority(monkeypatch):
 
     assert resolve_backend_ingestion_url() is None
 
-    # Falls back to Vercel BACKEND_URL service binding
     monkeypatch.setenv("BACKEND_URL", "https://backend.internal.vercel.local")
     assert (
         resolve_backend_ingestion_url()
@@ -64,11 +66,9 @@ def test_resolve_backend_ingestion_url_priority(monkeypatch):
         == "https://backend.internal.vercel.local/api/v1/ingestion/retrievals"
     )
 
-    # Explicit BACKEND_INGESTION_URL takes precedence over BACKEND_URL
     monkeypatch.setenv("BACKEND_INGESTION_URL", "http://localhost:9000/api/v1/ingestion/retrievals")
     assert resolve_backend_ingestion_url() == "http://localhost:9000/api/v1/ingestion/retrievals"
 
-    # Explicit argument takes highest precedence
     assert (
         resolve_backend_ingestion_url("https://custom.example/ingest")
         == "https://custom.example/ingest"
@@ -76,9 +76,9 @@ def test_resolve_backend_ingestion_url_priority(monkeypatch):
 
 
 def test_crawler_service_health_reports_ok():
-    status, data = asyncio.run(_call_asgi("GET", "/health"))
+    status, _headers, raw = asyncio.run(_call_asgi("GET", "/health"))
     assert status == 200
-    assert data == {"status": "ok", "service": "crawler"}
+    assert json.loads(raw.decode("utf-8")) == {"status": "ok", "service": "crawler"}
 
 
 def test_backend_sync_pipeline_captures_payloads_to_jsonl(tmp_path):
@@ -101,11 +101,11 @@ def test_backend_sync_pipeline_captures_payloads_to_jsonl(tmp_path):
     assert record["content_hash"] == "abc123"
 
 
-def test_crawler_service_crawl_auth_and_validation(monkeypatch):
+def test_crawler_service_crawl_auth_including_non_ascii_and_validation(monkeypatch):
     # No token configured -> 503 fail closed
     monkeypatch.delenv("BACKEND_INGESTION_TOKEN", raising=False)
     monkeypatch.delenv("INGESTION_API_KEY", raising=False)
-    status, data = asyncio.run(
+    status, _h, _raw = asyncio.run(
         _call_asgi(
             "POST",
             "/crawl",
@@ -114,9 +114,9 @@ def test_crawler_service_crawl_auth_and_validation(monkeypatch):
     )
     assert status == 503
 
-    # Token configured, invalid header -> 401
+    # Token configured, invalid ASCII header -> 401
     monkeypatch.setenv("INGESTION_API_KEY", "test-secret-token")
-    status, data = asyncio.run(
+    status, _h, _raw = asyncio.run(
         _call_asgi(
             "POST",
             "/crawl",
@@ -126,8 +126,19 @@ def test_crawler_service_crawl_auth_and_validation(monkeypatch):
     )
     assert status == 401
 
+    # Non-ASCII token (latin1 header value 'tokén') -> 401 (never TypeError)
+    status, _h, _raw = asyncio.run(
+        _call_asgi(
+            "POST",
+            "/crawl",
+            body=json.dumps({"source_id": "s1", "spider_name": "yayasan_khazanah"}).encode(),
+            headers={"X-Ingestion-Token": "tok\xe9n"},
+        )
+    )
+    assert status == 401
+
     # Disallowed spider -> 400
-    status, data = asyncio.run(
+    status, _h, raw = asyncio.run(
         _call_asgi(
             "POST",
             "/crawl",
@@ -136,26 +147,28 @@ def test_crawler_service_crawl_auth_and_validation(monkeypatch):
         )
     )
     assert status == 400
-    assert "not allowed" in data["error"]
+    assert "not allowed" in json.loads(raw.decode("utf-8"))["error"]
 
 
-def test_crawler_service_dispatches_allowed_spider(monkeypatch):
+def test_crawler_service_streams_ndjson_events_incrementally(monkeypatch):
     monkeypatch.setenv("INGESTION_API_KEY", "test-secret-token")
-    monkeypatch.setenv("BACKEND_URL", "https://backend.internal.vercel.local")
 
     called: dict[str, Any] = {}
 
-    async def fake_run_spider(**kwargs):
+    async def fake_stream_events(**kwargs):
         called.update(kwargs)
-        return (
-            0,
-            None,
-            [{"source_id": "src-kuok", "url": "https://kuokfoundation.com/study-awards/"}],
-        )
+        yield {
+            "type": "retrieval",
+            "payload": {
+                "source_id": "src-kuok",
+                "url": "https://kuokfoundation.com/study-awards/",
+            },
+        }
+        yield {"type": "done", "exit_code": 0, "error": None}
 
-    monkeypatch.setattr(crawler_service, "run_spider_subprocess", fake_run_spider)
+    monkeypatch.setattr(crawler_service, "stream_spider_events", fake_stream_events)
 
-    status, data = asyncio.run(
+    status, headers, raw = asyncio.run(
         _call_asgi(
             "POST",
             "/crawl",
@@ -165,17 +178,77 @@ def test_crawler_service_dispatches_allowed_spider(monkeypatch):
                     "spider_name": "generic_malaysia",
                     "listing_url": "https://kuokfoundation.com/study-awards/",
                     "portal_key": "kuok_foundation",
+                    "max_runtime_seconds": 180,
                 }
             ).encode(),
             headers={"X-Ingestion-Token": "test-secret-token"},
         )
     )
     assert status == 200
-    assert data["exit_code"] == 0
-    assert len(data["retrievals"]) == 1
+    assert headers["content-type"] == "application/x-ndjson"
+    events = [json.loads(line) for line in raw.decode("utf-8").splitlines() if line.strip()]
+    assert events[0]["type"] == "retrieval"
+    assert events[1]["type"] == "done"
+    assert events[1]["exit_code"] == 0
     assert called == {
         "source_id": "src-kuok",
         "spider_name": "generic_malaysia",
         "listing_url": "https://kuokfoundation.com/study-awards/",
         "portal_key": "kuok_foundation",
+        "max_runtime_seconds": 180,
     }
+
+
+def test_build_scrapy_cmd_includes_closespider_timeout():
+    cmd = crawler_service._build_scrapy_cmd(
+        source_id="src-kuok",
+        spider_name="generic_malaysia",
+        portal_key="kuok_foundation",
+        max_runtime_seconds=200,
+    )
+    assert "CLOSESPIDER_TIMEOUT=200" in cmd
+
+
+def test_stream_spider_events_kills_and_reaps_child_before_unlink(monkeypatch):
+    killed = False
+    waited = False
+
+    class _FakeProc:
+        returncode = None
+        stdout = None
+        stderr = None
+
+        def kill(self):
+            nonlocal killed
+            killed = True
+            self.returncode = -9
+
+        async def wait(self):
+            nonlocal waited
+            if not killed:
+                await asyncio.sleep(10)
+            waited = True
+            return self.returncode
+
+    async def fake_exec(*args, **kwargs):
+        return _FakeProc()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    async def run_and_cancel():
+        gen = crawler_service.stream_spider_events(
+            source_id="src-yk",
+            spider_name="yayasan_khazanah",
+        )
+        task = asyncio.create_task(gen.__anext__())
+        await asyncio.sleep(0.05)
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        await gen.aclose()
+
+    asyncio.run(run_and_cancel())
+    assert killed is True
+    assert waited is True

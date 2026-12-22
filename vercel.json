@@ -9,6 +9,7 @@
       "entrypoint": "app.main:app",
       "functions": {
         "app/main.py": {
+          "maxDuration": 300,
           "excludeFiles": "{tests/**,evaluation/runs/**}"
         }
       },
@@ -27,6 +28,7 @@
       "entrypoint": "service:app",
       "functions": {
         "service.py": {
+          "maxDuration": 300,
           "excludeFiles": "{tests/**}"
         }
       }
@@ -65,12 +67,6 @@
   "schedules": {
     "freshness-and-reminders": {
       "schedule": "0 * * * *",
-      "timezone": "Asia/Kuala_Lumpur",
-      "path": "/api/v1/internal/scheduler/tick",
-      "requestMethod": "POST"
-    },
-    "daily-portal-crawl": {
-      "schedule": "0 2 * * *",
       "timezone": "Asia/Kuala_Lumpur",
       "path": "/api/v1/internal/scheduler/tick?run_crawler=true",
       "requestMethod": "POST"

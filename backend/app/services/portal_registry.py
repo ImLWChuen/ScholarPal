@@ -135,8 +135,16 @@ MANUAL_ONLY_PORTALS: tuple[dict[str, Any], ...] = (
 )
 
 
+def bundled_portal_registry_path() -> Path:
+    """Backend-local copy of `portal_registry.yaml` for standalone deployments (e.g. Vercel)."""
+    return Path(__file__).resolve().parents[1] / "data" / "portal_registry.yaml"
+
+
 def default_portal_registry_path() -> Path:
-    return Path(settings.CRAWLER_WORKDIR) / "crawler" / "portal_registry.yaml"
+    crawler_path = Path(settings.CRAWLER_WORKDIR) / "crawler" / "portal_registry.yaml"
+    if crawler_path.is_file():
+        return crawler_path
+    return bundled_portal_registry_path()
 
 
 def load_yaml_portals(registry_path: Path | None = None) -> list[dict[str, Any]]:

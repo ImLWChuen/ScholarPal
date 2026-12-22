@@ -55,7 +55,7 @@ class Settings(BaseSettings):
     CRAWLER_WORKDIR: str = str(ROOT_DIR / "crawler")
     # Injected at runtime by Vercel service binding (do not set manually in Vercel env)
     CRAWLER_URL: str | None = None
-    CRAWLER_REQUEST_TIMEOUT_SECONDS: float = Field(default=120.0, gt=0)
+    CRAWLER_REQUEST_TIMEOUT_SECONDS: float = Field(default=270.0, gt=0)
     BACKEND_INGESTION_URL: str | None = None
     INGESTION_API_KEY: str = "dev-internal-ingestion-key"
     CRON_SECRET: str | None = None
