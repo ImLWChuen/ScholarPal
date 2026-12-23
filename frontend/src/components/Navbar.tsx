@@ -272,7 +272,7 @@ export const SidebarNav: React.FC = () => {
           </button>
 
           {accountMenuOpen && (
-            <div className="lg-sidebar-account-menu" role="menu">
+            <div className="lg-sidebar-account-menu sp-menu-origin" data-origin="bottom-left" role="menu">
               <div className="lg-account-menu-header">
                 <strong>{effectiveName}</strong>
                 <span>{effectiveEmail}</span>
@@ -319,6 +319,8 @@ export const Navbar: React.FC = () => {
   const [drawerAccountOpen, setDrawerAccountOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState(() => searchParams.get("q") || "");
+  const [searchExpanded, setSearchExpanded] = useState(() => Boolean(searchParams.get("q")));
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const skipNextSearchSyncRef = useRef(false);
   const [drawerExtras, setDrawerExtras] = useState(() => loadSupplementaryProfile(user?.id));
 
@@ -561,20 +563,59 @@ export const Navbar: React.FC = () => {
           )}
 
           <form
-            className="lg-search-form"
+            className={`lg-search-form sp-search-expand ${searchExpanded || searchTerm ? "is-expanded" : ""}`}
             role="search"
             onSubmit={handleSearchSubmit}
             aria-label="Search scholarships"
           >
-            <Search size={16} className="lg-search-icon" aria-hidden="true" />
+            <button
+              type="button"
+              className="sp-search-trigger-btn"
+              aria-label="Focus scholarship search"
+              onClick={() => {
+                setSearchExpanded(true);
+                searchInputRef.current?.focus();
+              }}
+            >
+              <Search size={16} className="lg-search-icon" aria-hidden="true" />
+            </button>
             <input
+              ref={searchInputRef}
               type="search"
               value={searchTerm}
+              onFocus={() => setSearchExpanded(true)}
+              onBlur={() => {
+                if (!searchTerm.trim()) setSearchExpanded(false);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  if (searchTerm) {
+                    handleSearchChange("");
+                  } else {
+                    setSearchExpanded(false);
+                    searchInputRef.current?.blur();
+                  }
+                }
+              }}
               onChange={(e) => handleSearchChange(e.target.value)}
               placeholder="Search..."
               className="lg-search-input"
               aria-label="Search scholarships or providers"
             />
+            {searchTerm && (
+              <button
+                type="button"
+                className="sp-search-clear-btn"
+                aria-label="Clear search"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  handleSearchChange("");
+                  searchInputRef.current?.focus();
+                }}
+              >
+                <X size={13} aria-hidden="true" />
+              </button>
+            )}
           </form>
         </div>
 
@@ -599,7 +640,12 @@ export const Navbar: React.FC = () => {
                 </button>
 
                 {notifOpen && (
-                  <div className="lg-dropdown-glass" role="menu" aria-label="Notifications">
+                  <div
+                    className="lg-dropdown-glass sp-menu-origin"
+                    data-origin="top-right"
+                    role="menu"
+                    aria-label="Notifications"
+                  >
                     <div className="sp-notif-header">
                       <span>Notifications</span>
                       <span>{notifications.length}</span>
