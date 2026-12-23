@@ -3,3 +3,4 @@ export * from "./Card";
 export * from "./Badge";
 export * from "./Input";
 export * from "./ModalPortal";
+export * from "./MicroPrimitives";

@@ -24,7 +24,7 @@ import {
 import { extractComparisonConflict } from "../api/comparisons";
 import { parseProfileApiError } from "../api/profiles";
 import { ApplicationStatusBadge, FreshnessBadge } from "../components/StatusBadges";
-import { Button } from "../components/ui";
+import { Button, ToggleSwitch } from "../components/ui";
 import { useAuth } from "../features/auth/AuthContext";
 import {
   useAddComparisonBoardItem,
@@ -260,6 +260,28 @@ export const ScholarshipsPage: React.FC = () => {
     return map;
   }, [eligibilityEvalByScholarshipId]);
 
+  const [burstingIds, setBurstingIds] = useState<Record<string, boolean>>({});
+  const burstTimersRef = useRef<Record<string, number>>({});
+
+  useEffect(() => {
+    return () => {
+      Object.values(burstTimersRef.current).forEach((t) => window.clearTimeout(t));
+    };
+  }, []);
+
+  const triggerSaveBurst = (id: string) => {
+    setBurstingIds((prev) => ({ ...prev, [id]: true }));
+    if (burstTimersRef.current[id]) window.clearTimeout(burstTimersRef.current[id]);
+    burstTimersRef.current[id] = window.setTimeout(() => {
+      setBurstingIds((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+      delete burstTimersRef.current[id];
+    }, 420);
+  };
+
   const handleToggleCompare = async (id: string) => {
     if (!isStudent) return;
     setCompareNotice(null);
@@ -271,6 +293,7 @@ export const ScholarshipsPage: React.FC = () => {
       }
       return;
     }
+    triggerSaveBurst(id);
     try {
       await addComparisonMutation.mutateAsync({ item_type: "scholarship", item_id: id });
     } catch (err) {
@@ -501,27 +524,12 @@ export const ScholarshipsPage: React.FC = () => {
               </select>
             </div>
 
-            <label
+            <ToggleSwitch
+              checked={showClosed}
+              onChange={setShowClosed}
+              label="Show closed / past cycles"
               className="sp-closed-toggle"
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "0.4rem",
-                fontSize: "0.82rem",
-                fontWeight: 600,
-                color: "#2F2B24",
-                cursor: "pointer",
-                whiteSpace: "nowrap",
-              }}
-            >
-              <input
-                type="checkbox"
-                checked={showClosed}
-                onChange={(e) => setShowClosed(e.target.checked)}
-                aria-label="Show closed / past cycles"
-              />
-              <span>Show closed / past cycles</span>
-            </label>
+            />
 
             <button
               ref={filterToggleBtnRef}
@@ -746,8 +754,30 @@ export const ScholarshipsPage: React.FC = () => {
       </div>
 
       {isLoading ? (
-        <div className="filter-bar-card">
-          <p className="text-muted">Loading published scholarships…</p>
+        <div
+          className="sp-skel-grid"
+          role="status"
+          aria-busy="true"
+          aria-label="Loading published scholarships"
+        >
+          {[0, 1, 2].map((idx) => (
+            <div key={idx} className="sp-skel-card sp-skel-shimmer">
+              <div className="sp-skel-banner" />
+              <div className="sp-skel-line is-title" />
+              <div className="sp-skel-line is-sub" />
+              <div className="sp-skel-meta-grid">
+                <div className="sp-skel-meta-box" />
+                <div className="sp-skel-meta-box" />
+                <div className="sp-skel-meta-box" />
+                <div className="sp-skel-meta-box" />
+              </div>
+              <div className="sp-skel-footer">
+                <div className="sp-skel-orb" />
+                <div className="sp-skel-orb" />
+                <div className="sp-skel-orb" />
+              </div>
+            </div>
+          ))}
         </div>
       ) : isError ? (
         <div className="filter-bar-card">
@@ -771,7 +801,7 @@ export const ScholarshipsPage: React.FC = () => {
         </div>
       ) : (
         /* Scholarship Cards Grid */
-        <div className="scholarships-grid">
+        <div className="scholarships-grid sp-handoff-enter">
           {filtered.map((sch) => {
             const meta = scholarshipMetaById.get(sch.id);
             const coverage = meta?.coverage ?? parseScholarshipCoverage(sch.coverage_details);
@@ -1034,7 +1064,7 @@ export const ScholarshipsPage: React.FC = () => {
                     {isStudent && (
                       <button
                         type="button"
-                        className={`sp-sch-icon-btn ${isComparing ? "is-active" : ""}`}
+                        className={`sp-sch-icon-btn sp-liquid-save ${isComparing ? "is-active" : ""} ${burstingIds[sch.id] ? "is-bursting" : ""}`}
                         disabled={addComparisonMutation.isPending || removeComparisonMutation.isPending}
                         onClick={() => void handleToggleCompare(sch.id)}
                         title={isComparing ? "Remove from Compare Board" : "Add to Compare Board"}
@@ -1045,7 +1075,18 @@ export const ScholarshipsPage: React.FC = () => {
                         }
                         aria-pressed={isComparing}
                       >
-                        <Scale size={18} aria-hidden="true" />
+                        <span className="sp-liquid-ring" aria-hidden="true" />
+                        <span className="sp-liquid-dots" aria-hidden="true">
+                          <span className="sp-liquid-dot" />
+                          <span className="sp-liquid-dot" />
+                          <span className="sp-liquid-dot" />
+                          <span className="sp-liquid-dot" />
+                          <span className="sp-liquid-dot" />
+                          <span className="sp-liquid-dot" />
+                        </span>
+                        <span className="sp-liquid-glyph">
+                          <Scale size={18} aria-hidden="true" />
+                        </span>
                         {isComparing && (
                           <span className="sp-sch-icon-check" aria-hidden="true">
                             <Check size={10} strokeWidth={3} />

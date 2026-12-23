@@ -22,7 +22,15 @@ import {
 import { parseProfileApiError } from "../api/profiles";
 import { ReadinessBar } from "../components/ReadinessBar";
 import { ApplicationStatusBadge, FreshnessBadge, StageBadge } from "../components/StatusBadges";
-import { Badge, Button, Card, Input, ModalPortal } from "../components/ui";
+import {
+  Badge,
+  Button,
+  Card,
+  HoldConfirmButton,
+  Input,
+  ModalPortal,
+  useTabPillGlide,
+} from "../components/ui";
 import {
   useApplications,
   useDeleteApplication,
@@ -117,6 +125,7 @@ export const ApplicationsPage: React.FC = () => {
   const [newReminderDays, setNewReminderDays] = useState("3");
   const [hubNotice, setHubNotice] = useState<string | null>(null);
   const [pendingDeleteApp, setPendingDeleteApp] = useState<ApplicationRead | null>(null);
+  const tabGlide = useTabPillGlide(activeTab);
 
   const [cachedQualifications, setCachedQualifications] = useState(
     () => loadSupplementaryProfile(user?.id).academicQualifications
@@ -455,7 +464,17 @@ export const ApplicationsPage: React.FC = () => {
       </div>
 
       {/* Sub-navigation Tabs for Board / Documents / Tasks / Reminders */}
-      <div className="lg-subtabs" role="tablist" aria-label="Application workspace views">
+      <div
+        ref={tabGlide.containerRef}
+        className={`lg-subtabs sp-glide-tabs ${tabGlide.visible ? "has-glide-pill" : ""}`}
+        role="tablist"
+        aria-label="Application workspace views"
+      >
+        <span
+          className={`sp-glide-pill ${tabGlide.visible ? "is-visible" : ""} ${tabGlide.ready ? "is-ready" : ""}`}
+          style={tabGlide.pillStyle}
+          aria-hidden="true"
+        />
         <button
           type="button"
           role="tab"
@@ -1291,15 +1310,12 @@ export const ApplicationsPage: React.FC = () => {
               >
                 Cancel
               </Button>
-              <Button
-                type="button"
-                variant="danger"
-                size="sm"
-                disabled={deleteApplicationMutation.isPending}
-                onClick={() => void confirmDeleteApplication()}
-              >
-                {deleteApplicationMutation.isPending ? "Removing..." : "Remove Application"}
-              </Button>
+              <HoldConfirmButton
+                holdLabel="Hold to Remove"
+                loadingLabel="Removing..."
+                loading={deleteApplicationMutation.isPending}
+                onConfirm={() => void confirmDeleteApplication()}
+              />
             </div>
           </div>
         </div>
@@ -1404,10 +1420,19 @@ export const ApplicationsPage: React.FC = () => {
                 >
                   Cancel
                 </Button>
-                <Button type="submit" disabled={updateApplicationMutation.isPending}>
-                  {updateApplicationMutation.isPending
-                    ? "Saving..."
-                    : "Confirm I Submitted on Official Portal"}
+                <Button
+                  type="submit"
+                  loading={updateApplicationMutation.isPending}
+                  loadingLabel="Saving..."
+                  progressStatus={
+                    submitModalError
+                      ? "error"
+                      : updateApplicationMutation.isPending
+                        ? "loading"
+                        : "idle"
+                  }
+                >
+                  Confirm I Submitted on Official Portal
                 </Button>
               </div>
             </form>

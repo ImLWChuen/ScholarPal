@@ -1,0 +1,598 @@
+/* ==========================================================================
+   ScholarPal Selective Microinteractions — Balanced Energy (GPU-only)
+   Centralized motion tokens, keyframes, and reduced-motion fallbacks.
+   ========================================================================== */
+
+:root {
+  --mi-ease-overshoot: cubic-bezier(0.34, 1.48, 0.64, 1);
+  --mi-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --mi-ease-in: cubic-bezier(0.4, 0, 1, 1);
+  --mi-dur-in: 110ms;
+  --mi-dur-menu: 160ms;
+  --mi-dur-toggle: 210ms;
+  --mi-dur-handoff: 220ms;
+  --mi-dur-glide: 240ms;
+  --mi-dur-burst: 400ms;
+  --mi-dur-hold: 900ms;
+  --mi-accent: #fdc408;
+  --mi-ink: #0c0b08;
+}
+
+/* 1. Toggle Squash (#1) -------------------------------------------------- */
+.sp-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: #2f2b24;
+  cursor: pointer;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.sp-switch-input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  pointer-events: none;
+}
+
+.sp-switch-track {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 36px;
+  height: 20px;
+  padding: 2px;
+  border-radius: 999px;
+  background: rgba(12, 11, 8, 0.14);
+  border: 1px solid rgba(12, 11, 8, 0.12);
+  transition: background-color 180ms var(--mi-ease-out), border-color 180ms var(--mi-ease-out);
+  flex-shrink: 0;
+}
+
+.sp-switch-input:checked + .sp-switch-track {
+  background: var(--mi-accent);
+  border-color: rgba(12, 11, 8, 0.22);
+}
+
+.sp-switch-input:focus-visible + .sp-switch-track {
+  outline: 2px solid var(--mi-ink);
+  outline-offset: 2px;
+}
+
+.sp-switch-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: #faf9f5;
+  box-shadow: 0 1px 3px rgba(12, 11, 8, 0.28);
+  transform: translate3d(0, 0, 0) scale(1, 1);
+  transition: transform var(--mi-dur-toggle) var(--mi-ease-overshoot);
+  will-change: transform;
+}
+
+.sp-switch-input:checked + .sp-switch-track .sp-switch-thumb {
+  transform: translate3d(16px, 0, 0) scale(1, 1);
+}
+
+.sp-switch.is-squashing-on .sp-switch-thumb {
+  animation: sp-thumb-squash-on var(--mi-dur-toggle) var(--mi-ease-overshoot) forwards;
+}
+
+.sp-switch.is-squashing-off .sp-switch-thumb {
+  animation: sp-thumb-squash-off var(--mi-dur-toggle) var(--mi-ease-overshoot) forwards;
+}
+
+@keyframes sp-thumb-squash-on {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1, 1);
+  }
+  45% {
+    transform: translate3d(8px, 0, 0) scale(1.3, 0.84);
+  }
+  100% {
+    transform: translate3d(16px, 0, 0) scale(1, 1);
+  }
+}
+
+@keyframes sp-thumb-squash-off {
+  0% {
+    transform: translate3d(16px, 0, 0) scale(1, 1);
+  }
+  45% {
+    transform: translate3d(8px, 0, 0) scale(1.3, 0.84);
+  }
+  100% {
+    transform: translate3d(0, 0, 0) scale(1, 1);
+  }
+}
+
+/* 2. Hold to Confirm (#2) ------------------------------------------------ */
+.sp-hold-btn {
+  position: relative;
+  overflow: hidden;
+  user-select: none;
+  touch-action: manipulation;
+  transition: transform 140ms var(--mi-ease-out);
+  will-change: transform;
+}
+
+.sp-hold-btn.is-holding {
+  transform: scale(0.97);
+}
+
+.sp-hold-fill {
+  position: absolute;
+  inset: 0;
+  background: rgba(12, 11, 8, 0.24);
+  transform-origin: left center;
+  transform: scaleX(0);
+  pointer-events: none;
+  will-change: transform;
+}
+
+.sp-hold-btn.is-holding .sp-hold-fill {
+  transform: scaleX(1);
+  transition: transform var(--mi-dur-hold) linear;
+}
+
+.sp-hold-content {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+/* 3. Tab Pill Glide (#3) ------------------------------------------------- */
+.sp-glide-tabs {
+  position: relative;
+}
+
+.sp-glide-tabs > [role="tab"] {
+  position: relative;
+  z-index: 1;
+}
+
+.sp-glide-pill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border-radius: 999px;
+  background: var(--mi-accent);
+  box-shadow: 0 2px 10px rgba(253, 196, 8, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  pointer-events: none;
+  z-index: 0;
+  transform-origin: left top;
+  will-change: transform, opacity;
+  opacity: 0;
+}
+
+.sp-glide-pill.is-visible {
+  opacity: 1;
+}
+
+.sp-glide-pill.is-ready {
+  transition:
+    transform var(--mi-dur-glide) var(--mi-ease-out),
+    opacity 120ms var(--mi-ease-out);
+}
+
+.sp-glide-tabs.has-glide-pill > .lg-subtab.active {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+/* 4. Skeleton Handoff (#4) ----------------------------------------------- */
+.sp-skel-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+  gap: 1.15rem;
+}
+
+.sp-skel-card {
+  border-radius: 22px;
+  padding: 1.25rem;
+  min-height: 360px;
+  background: rgba(250, 249, 245, 0.72);
+  border: 1px solid rgba(12, 11, 8, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  overflow: hidden;
+  position: relative;
+}
+
+.sp-skel-banner {
+  height: 56px;
+  border-radius: 14px;
+  background: rgba(12, 11, 8, 0.08);
+}
+
+.sp-skel-line {
+  height: 14px;
+  border-radius: 999px;
+  background: rgba(12, 11, 8, 0.08);
+}
+
+.sp-skel-line.is-title {
+  height: 20px;
+  width: 72%;
+  margin: 0.25rem auto 0;
+}
+
+.sp-skel-line.is-sub {
+  width: 52%;
+  margin: 0 auto;
+}
+
+.sp-skel-meta-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.7rem;
+  margin-top: 0.4rem;
+}
+
+.sp-skel-meta-box {
+  height: 38px;
+  border-radius: 10px;
+  background: rgba(12, 11, 8, 0.06);
+}
+
+.sp-skel-footer {
+  margin-top: auto;
+  display: flex;
+  justify-content: center;
+  gap: 0.75rem;
+}
+
+.sp-skel-orb {
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  background: rgba(253, 196, 8, 0.25);
+}
+
+.sp-skel-shimmer {
+  position: relative;
+  overflow: hidden;
+}
+
+.sp-skel-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.55) 50%,
+    transparent 100%
+  );
+  transform: translate3d(-100%, 0, 0);
+  animation: sp-shimmer 1.35s var(--mi-ease-out) infinite;
+}
+
+@keyframes sp-shimmer {
+  to {
+    transform: translate3d(100%, 0, 0);
+  }
+}
+
+.sp-handoff-enter {
+  animation: sp-handoff-in var(--mi-dur-handoff) var(--mi-ease-out) both;
+}
+
+@keyframes sp-handoff-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+/* 5. Button to Progress (#5) --------------------------------------------- */
+.sp-btn-progress {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  transition: transform 140ms var(--mi-ease-out), opacity 140ms var(--mi-ease-out);
+}
+
+.sp-btn-progress.is-error-shake {
+  animation: sp-btn-shake 320ms var(--mi-ease-out);
+}
+
+.sp-btn-spinner {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  display: inline-block;
+  animation: sp-spin 650ms linear infinite;
+  flex-shrink: 0;
+}
+
+.sp-btn-check {
+  display: inline-flex;
+  animation: sp-pop-in 220ms var(--mi-ease-overshoot) both;
+}
+
+@keyframes sp-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes sp-pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes sp-btn-shake {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  20% {
+    transform: translate3d(-5px, 0, 0);
+  }
+  45% {
+    transform: translate3d(5px, 0, 0);
+  }
+  70% {
+    transform: translate3d(-3px, 0, 0);
+  }
+  85% {
+    transform: translate3d(2px, 0, 0);
+  }
+}
+
+/* 6. Origin-Aware Menu (#6) ---------------------------------------------- */
+.sp-menu-origin {
+  will-change: transform, opacity;
+  animation: sp-menu-open var(--mi-dur-menu) var(--mi-ease-out) both;
+}
+
+.sp-menu-origin[data-origin="top-right"] {
+  transform-origin: top right;
+}
+
+.sp-menu-origin[data-origin="bottom-left"] {
+  transform-origin: bottom left;
+}
+
+.sp-menu-origin[data-origin="top-left"] {
+  transform-origin: top left;
+}
+
+.sp-menu-origin[data-origin="bottom-right"] {
+  transform-origin: bottom right;
+}
+
+@keyframes sp-menu-open {
+  from {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* 7. Search Expand (#7) -------------------------------------------------- */
+.lg-search-form.sp-search-expand {
+  position: relative;
+  border-radius: 999px;
+  transition:
+    transform 180ms var(--mi-ease-out),
+    box-shadow 180ms var(--mi-ease-out);
+}
+
+.lg-search-form.sp-search-expand .lg-search-input {
+  padding-right: 2.35rem;
+}
+
+.lg-search-form.sp-search-expand.is-expanded {
+  transform: scale(1.015);
+  box-shadow: 0 6px 20px rgba(253, 196, 8, 0.2), 0 0 0 1.5px rgba(253, 196, 8, 0.65);
+}
+
+.sp-search-trigger-btn {
+  position: absolute;
+  left: 0.75rem;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: #6b655b;
+  cursor: pointer;
+}
+
+.sp-search-trigger-btn .lg-search-icon {
+  position: static;
+  transform: none;
+  pointer-events: none;
+}
+
+.sp-search-clear-btn {
+  position: absolute;
+  right: 0.6rem;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  border: 0;
+  background: rgba(12, 11, 8, 0.08);
+  color: var(--mi-ink);
+  cursor: pointer;
+  animation: sp-clear-in 140ms var(--mi-ease-out) both;
+}
+
+@keyframes sp-clear-in {
+  from {
+    opacity: 0;
+    transform: translateY(-50%) scale(0.75);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(-50%) scale(1);
+  }
+}
+
+.sp-search-clear-btn:hover {
+  background: rgba(12, 11, 8, 0.16);
+}
+
+/* 8. Liquid Save / Compare Burst (#8) ------------------------------------ */
+.sp-liquid-save {
+  position: relative;
+  overflow: visible !important;
+}
+
+.sp-liquid-save .sp-liquid-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  will-change: transform;
+}
+
+.sp-liquid-save.is-bursting .sp-liquid-glyph {
+  animation: sp-liquid-pop var(--mi-dur-burst) var(--mi-ease-overshoot);
+}
+
+.sp-liquid-ring {
+  position: absolute;
+  inset: -3px;
+  border-radius: inherit;
+  border: 2px solid var(--mi-accent);
+  opacity: 0;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+
+.sp-liquid-save.is-bursting .sp-liquid-ring {
+  animation: sp-burst-ring var(--mi-dur-burst) var(--mi-ease-out) forwards;
+}
+
+.sp-liquid-dots {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.sp-liquid-dot {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 5px;
+  height: 5px;
+  margin: -2.5px 0 0 -2.5px;
+  border-radius: 999px;
+  background: var(--mi-accent);
+  opacity: 0;
+  will-change: transform, opacity;
+}
+
+.sp-liquid-save.is-bursting .sp-liquid-dot {
+  animation: sp-burst-dot var(--mi-dur-burst) var(--mi-ease-out) forwards;
+}
+
+.sp-liquid-dot:nth-child(1) { --dot-x: 0px; --dot-y: -24px; }
+.sp-liquid-dot:nth-child(2) { --dot-x: 21px; --dot-y: -12px; }
+.sp-liquid-dot:nth-child(3) { --dot-x: 21px; --dot-y: 12px; }
+.sp-liquid-dot:nth-child(4) { --dot-x: 0px; --dot-y: 24px; }
+.sp-liquid-dot:nth-child(5) { --dot-x: -21px; --dot-y: 12px; }
+.sp-liquid-dot:nth-child(6) { --dot-x: -21px; --dot-y: -12px; }
+
+@keyframes sp-liquid-pop {
+  0% {
+    transform: scale(1);
+  }
+  28% {
+    transform: scale(0.8);
+  }
+  65% {
+    transform: scale(1.2);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes sp-burst-ring {
+  0% {
+    opacity: 0.9;
+    transform: scale(0.85);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.45);
+  }
+}
+
+@keyframes sp-burst-dot {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--dot-x), var(--dot-y), 0) scale(0.35);
+  }
+}
+
+/* Reduced Motion — disable decorative motion, keep hold & loading clear -- */
+@media (prefers-reduced-motion: reduce) {
+  .sp-switch-thumb,
+  .sp-switch.is-squashing-on .sp-switch-thumb,
+  .sp-switch.is-squashing-off .sp-switch-thumb,
+  .sp-glide-pill.is-ready,
+  .sp-skel-shimmer::after,
+  .sp-handoff-enter,
+  .sp-menu-origin,
+  .lg-search-form.sp-search-expand,
+  .sp-search-clear-btn,
+  .sp-btn-progress.is-error-shake,
+  .sp-btn-check,
+  .sp-liquid-save.is-bursting .sp-liquid-glyph,
+  .sp-liquid-save.is-bursting .sp-liquid-ring,
+  .sp-liquid-save.is-bursting .sp-liquid-dot {
+    animation: none !important;
+    transition-duration: 0.01ms !important;
+  }
+
+  .sp-hold-btn.is-holding {
+    transform: none;
+  }
+}
