@@ -87,32 +87,53 @@ export const HoldConfirmButton: React.FC<HoldConfirmButtonProps> = ({
   ...props
 }) => {
   const [holding, setHolding] = useState(false);
+  // Two-step explicit click confirmation for screen-reader / voice-control click-only activation
+  const [armedForClick, setArmedForClick] = useState(false);
   const timerRef = useRef<number | null>(null);
+  const armTimerRef = useRef<number | null>(null);
   const firedRef = useRef(false);
+  const activePointerIdRef = useRef<number | null>(null);
+  const sawPointerDownRef = useRef(false);
+
+  const clearArm = useCallback(() => {
+    if (armTimerRef.current !== null) {
+      window.clearTimeout(armTimerRef.current);
+      armTimerRef.current = null;
+    }
+    setArmedForClick(false);
+  }, []);
 
   const cancelHold = useCallback(() => {
     if (timerRef.current !== null) {
       window.clearTimeout(timerRef.current);
       timerRef.current = null;
     }
+    activePointerIdRef.current = null;
     setHolding(false);
   }, []);
 
-  useEffect(() => cancelHold, [cancelHold]);
+  useEffect(() => {
+    return () => {
+      cancelHold();
+      clearArm();
+    };
+  }, [cancelHold, clearArm]);
 
   const startHold = useCallback(() => {
     if (disabled || loading || timerRef.current !== null) return;
     firedRef.current = false;
+    clearArm();
     setHolding(true);
     timerRef.current = window.setTimeout(() => {
       timerRef.current = null;
+      activePointerIdRef.current = null;
       setHolding(false);
       if (!firedRef.current) {
         firedRef.current = true;
         onConfirm();
       }
     }, holdDurationMs);
-  }, [disabled, loading, holdDurationMs, onConfirm]);
+  }, [disabled, loading, holdDurationMs, onConfirm, clearArm]);
 
   return (
     <button
@@ -121,18 +142,57 @@ export const HoldConfirmButton: React.FC<HoldConfirmButtonProps> = ({
       style={{ ["--mi-dur-hold" as string]: `${holdDurationMs}ms` }}
       disabled={disabled || loading}
       aria-busy={loading || undefined}
-      aria-description={`Press and hold for ${(holdDurationMs / 1000).toFixed(1)} seconds to confirm`}
+      aria-description={`Press and hold for ${(holdDurationMs / 1000).toFixed(1)} seconds, or activate twice via assistive technology to confirm`}
       onPointerDown={(e) => {
         if (e.button !== 0) return;
+        sawPointerDownRef.current = true;
+        activePointerIdRef.current = e.pointerId;
         startHold();
+      }}
+      onPointerMove={(e) => {
+        if (!holding || activePointerIdRef.current !== e.pointerId) return;
+        const rect = e.currentTarget.getBoundingClientRect();
+        if (
+          e.clientX < rect.left ||
+          e.clientX > rect.right ||
+          e.clientY < rect.top ||
+          e.clientY > rect.bottom
+        ) {
+          cancelHold();
+        }
       }}
       onPointerUp={cancelHold}
       onPointerLeave={cancelHold}
       onPointerCancel={cancelHold}
-      onBlur={cancelHold}
+      onBlur={() => {
+        cancelHold();
+        clearArm();
+      }}
+      onClick={(e) => {
+        // Ordinary pointer clicks already went through pointerdown; never let them bypass the hold.
+        if (sawPointerDownRef.current || e.detail > 0) {
+          sawPointerDownRef.current = false;
+          return;
+        }
+        // Assistive tech (screen reader / voice control) synthetic click without pointerdown:
+        // require an explicit 2-step activation so accidental single activation cannot delete.
+        if (disabled || loading) return;
+        if (!armedForClick) {
+          setArmedForClick(true);
+          if (armTimerRef.current !== null) window.clearTimeout(armTimerRef.current);
+          armTimerRef.current = window.setTimeout(() => {
+            armTimerRef.current = null;
+            setArmedForClick(false);
+          }, 5000);
+          return;
+        }
+        clearArm();
+        onConfirm();
+      }}
       onKeyDown={(e) => {
         if (e.key === "Escape") {
           cancelHold();
+          clearArm();
           return;
         }
         if ((e.key === " " || e.key === "Enter") && !e.repeat) {
@@ -155,24 +215,24 @@ export const HoldConfirmButton: React.FC<HoldConfirmButtonProps> = ({
             <span>{loadingLabel}</span>
           </>
         ) : (
-          <span>{holdLabel}</span>
+          <span>{armedForClick ? "Activate again to confirm" : holdLabel}</span>
         )}
       </span>
     </button>
   );
 };
 
-/* 3. useTabPillGlide — GPU-only sliding tab pill with resize & no mount fly-in (#3) */
+/* 3. useTabPillGlide — GPU-only sliding tab pill with callback ref & tab observers (#3) */
 export function useTabPillGlide<T extends string>(activeKey: T) {
-  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [containerEl, setContainerEl] = useState<HTMLDivElement | null>(null);
   const [pillStyle, setPillStyle] = useState<React.CSSProperties>({});
   const [visible, setVisible] = useState(false);
   const [ready, setReady] = useState(false);
+  const readyRef = useRef(false);
 
   const measure = useCallback(() => {
-    const container = containerRef.current;
-    if (!container) return;
-    const activeEl = container.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+    if (!containerEl) return;
+    const activeEl = containerEl.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
     if (!activeEl) {
       setVisible(false);
       return;
@@ -189,30 +249,49 @@ export function useTabPillGlide<T extends string>(activeKey: T) {
       transform: `translate3d(${left}px, ${top}px, 0)`,
     });
     setVisible(true);
-    if (!ready) {
+    if (!readyRef.current) {
+      readyRef.current = true;
       window.requestAnimationFrame(() => setReady(true));
     }
-  }, [ready]);
+  }, [containerEl]);
 
   useLayoutEffect(() => {
     measure();
   }, [activeKey, measure]);
 
   useEffect(() => {
-    const container = containerRef.current;
-    if (!container) return;
+    if (!containerEl) return;
     const onResize = () => measure();
     window.addEventListener("resize", onResize);
+
     let ro: ResizeObserver | null = null;
+    const observeAll = () => {
+      if (!ro) return;
+      ro.disconnect();
+      ro.observe(containerEl);
+      containerEl.querySelectorAll<HTMLElement>('[role="tab"]').forEach((tab) => ro?.observe(tab));
+    };
+
     if (typeof ResizeObserver !== "undefined") {
       ro = new ResizeObserver(onResize);
-      ro.observe(container);
+      observeAll();
     }
+
+    let mo: MutationObserver | null = null;
+    if (typeof MutationObserver !== "undefined") {
+      mo = new MutationObserver(() => {
+        observeAll();
+        measure();
+      });
+      mo.observe(containerEl, { childList: true, subtree: true, characterData: true });
+    }
+
     return () => {
       window.removeEventListener("resize", onResize);
       ro?.disconnect();
+      mo?.disconnect();
     };
-  }, [measure]);
+  }, [containerEl, measure]);
 
-  return { containerRef, pillStyle, visible, ready };
+  return { containerRef: setContainerEl, pillStyle, visible, ready };
 }

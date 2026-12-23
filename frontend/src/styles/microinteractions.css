@@ -401,9 +401,14 @@
 /* 7. Search Expand (#7) -------------------------------------------------- */
 .lg-search-form.sp-search-expand {
   position: relative;
+  border-radius: 999px;
   transition:
     transform 180ms var(--mi-ease-out),
     box-shadow 180ms var(--mi-ease-out);
+}
+
+.lg-search-form.sp-search-expand .lg-search-input {
+  padding-right: 2.35rem;
 }
 
 .lg-search-form.sp-search-expand.is-expanded {
@@ -412,17 +417,35 @@
 }
 
 .sp-search-trigger-btn {
+  position: absolute;
+  left: 0.75rem;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 2;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  width: 24px;
+  height: 24px;
   background: transparent;
   border: 0;
   padding: 0;
-  color: inherit;
+  color: #6b655b;
   cursor: pointer;
 }
 
+.sp-search-trigger-btn .lg-search-icon {
+  position: static;
+  transform: none;
+  pointer-events: none;
+}
+
 .sp-search-clear-btn {
+  position: absolute;
+  right: 0.6rem;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 2;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -433,8 +456,18 @@
   background: rgba(12, 11, 8, 0.08);
   color: var(--mi-ink);
   cursor: pointer;
-  flex-shrink: 0;
-  animation: sp-pop-in 140ms var(--mi-ease-out) both;
+  animation: sp-clear-in 140ms var(--mi-ease-out) both;
+}
+
+@keyframes sp-clear-in {
+  from {
+    opacity: 0;
+    transform: translateY(-50%) scale(0.75);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(-50%) scale(1);
+  }
 }
 
 .sp-search-clear-btn:hover {
