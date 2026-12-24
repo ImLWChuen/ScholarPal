@@ -1,10 +1,12 @@
 """
 JPA Penajaan (eSila) scholarship spider.
 
-Starts at the JPA portal hub (`https://penajaan.jpa.gov.my`), follows student and
-in-service programme hubs and standard query pagination (`?start=`, `?page=`),
-crawls each programme detail page, and fetches linked PDF circulars/instructions
-while keeping failed or unreadable PDFs flagged rather than dropping the programme.
+Starts at the JPA portal hub (`https://penajaan.jpa.gov.my`), follows student
+programme hubs (`latihan-sebelum-perkhidmatan/program-pelajar`) and standard
+query pagination (`?start=`, `?page=`), skips civil-servant-only in-service
+(`program-penjawat-awam`) programmes except BYDPA (which is open to Malaysian
+postgraduate students), crawls each programme detail page, and fetches linked
+PDF circulars/instructions while keeping failed or unreadable PDFs flagged.
 """
 
 from __future__ import annotations
@@ -20,16 +22,21 @@ from crawler.spiders.base_spider import (
     extract_programme_id_from_url,
 )
 
-_PROGRAMME_DETAIL_PREFIXES = (
-    "/info-penajaan/latihan-sebelum-perkhidmatan/program-pelajar/",
-    "/info-penajaan/latihan-dalam-perkhidmatan-ldp/program-penjawat-awam/",
+_PROGRAMME_DETAIL_PREFIXES = ("/info-penajaan/latihan-sebelum-perkhidmatan/program-pelajar/",)
+# BYDPA sits under JPA's LDP path on penajaan.jpa.gov.my but is open to Malaysian
+# postgraduate students (not restricted to civil servants / Penjawat Awam).
+_STUDENT_OPEN_LDP_PATHS = frozenset(
+    {
+        (
+            "/info-penajaan/latihan-dalam-perkhidmatan-ldp/program-penjawat-awam/"
+            "biasiswa-yang-di-pertuan-agong-bydpa.html"
+        ),
+    }
 )
 _HUB_PATHS = frozenset(
     {
         "/program-pelajar.html",
         "/info-penajaan/latihan-sebelum-perkhidmatan/program-pelajar.html",
-        "/program-penjawat-awam.html",
-        "/info-penajaan/latihan-dalam-perkhidmatan-ldp/program-penjawat-awam.html",
     }
 )
 _PAGINATION_QUERY_KEYS = frozenset({"start", "page", "limitstart"})
@@ -90,30 +97,27 @@ class JpaSpider(BaseScholarshipSpider):
             if parsed.netloc not in {"penajaan.jpa.gov.my"}:
                 continue
 
-            lower_path = parsed.path.lower()
-            if lower_path.endswith(".pdf"):
+            lower_normalized = parsed.path.rstrip("/").lower()
+            if lower_normalized.endswith((".pdf", "-menu.html")):
                 continue
-
-            normalized_path = parsed.path.rstrip("/")
-            if normalized_path.lower().endswith("-menu.html"):
-                continue
-            if normalized_path.startswith(_PROGRAMME_DETAIL_PREFIXES) and (
-                normalized_path not in _HUB_PATHS
-            ):
+            is_student_detail = (
+                lower_normalized.startswith(_PROGRAMME_DETAIL_PREFIXES)
+                and lower_normalized not in _HUB_PATHS
+            ) or lower_normalized in _STUDENT_OPEN_LDP_PATHS
+            if is_student_detail:
                 detail_url = canonicalize_http_url(absolute_url, preserve_query=False)
                 if detail_url and detail_url not in self._seen_programme_urls:
                     self._seen_programme_urls.add(detail_url)
                     programme_urls.append(detail_url)
                 continue
 
+            if lower_normalized not in _HUB_PATHS:
+                continue
+
             query_keys = set(parse_qs(parsed.query).keys())
             is_pagination = (
                 bool(query_keys & _PAGINATION_QUERY_KEYS) or raw_href in pagination_hrefs
             )
-            is_hub = normalized_path in _HUB_PATHS or is_pagination
-            if not is_hub:
-                continue
-
             hub_url = canonicalize_http_url(absolute_url, preserve_query=is_pagination)
             if hub_url and hub_url not in self._seen_hub_urls:
                 self._seen_hub_urls.add(hub_url)
