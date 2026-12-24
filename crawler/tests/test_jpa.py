@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import json
 
+from scrapy.http import HtmlResponse, Request, Response
+from scrapy.spidermiddlewares.httperror import HttpError
+from twisted.python.failure import Failure
+
 from crawler.pipelines import (
     _MAX_PDF_BYTES,
     BackendSyncPipeline,
@@ -13,9 +17,6 @@ from crawler.pipelines import (
 from crawler.spiders.base_spider import extract_programme_id_from_url
 from crawler.spiders.jpa import JpaSpider
 from crawler.spiders.yayasan_khazanah import YayasanKhazanahSpider
-from scrapy.http import HtmlResponse, Request, Response
-from scrapy.spidermiddlewares.httperror import HttpError
-from twisted.python.failure import Failure
 
 JPA_ROOT = "https://penajaan.jpa.gov.my"
 JPA_STUDENT_HUB = (
@@ -93,12 +94,20 @@ def test_jpa_hub_and_pagination_discovery_deduplicates_programmes():
         "/info-penajaan/latihan-sebelum-perkhidmatan/program-pelajar/"
         "program-dermasiswa-b40-db40.html"
     )
+    ldp_hub_path = "/info-penajaan/latihan-dalam-perkhidmatan-ldp/program-penjawat-awam.html"
+    hlp_path = (
+        "/info-penajaan/latihan-dalam-perkhidmatan-ldp/"
+        "program-penjawat-awam/hadiah-latihan-persekutuan-hlp.html"
+    )
     hub_page_1 = f"""
     <html>
       <body>
         <main>
           <a href="{JPA_PPN_URL}/">PPN Dup</a>
           <a href="{JPA_BYDPA_URL}">BYDPA</a>
+          <a href="{ldp_hub_path}">Penjawat Awam Hub</a>
+          <a href="{ldp_hub_path}?start=10">Penjawat Awam Page 2</a>
+          <a href="{hlp_path}">HLP Civil Servants Only</a>
           <ul class="uk-pagination">
             <li><a href="{JPA_STUDENT_HUB}?start=10">2</a></li>
           </ul>
