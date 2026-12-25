@@ -516,7 +516,24 @@ async def launch_scrapy_spider(source: Source) -> CrawlLaunchResult:
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
-    stdout_bytes, stderr_bytes = await proc.communicate()
+    try:
+        stdout_bytes, stderr_bytes = await proc.communicate()
+    except BaseException:
+        # Ensure cancelled/timed-out Scrapy child is terminated, drained, and reaped
+        # BEFORE caller cleanup releases in-process and DB source locks.
+        if proc.returncode is None:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+            try:
+                await proc.communicate()
+            except Exception:
+                try:
+                    await proc.wait()
+                except Exception:
+                    pass
+        raise
     if proc.returncode != 0:
         err_text = (
             stderr_bytes.decode("utf-8", errors="replace").strip()

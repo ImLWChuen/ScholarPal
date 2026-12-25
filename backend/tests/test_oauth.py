@@ -875,3 +875,56 @@ async def test_oauth_link_enqueues_security_email_and_terms_update_mode(
     assert resp_terms.status_code == 302
     assert "/finish-signup?" in resp_terms.headers["location"]
     assert "mode=terms_update" in resp_terms.headers["location"]
+
+
+@pytest.mark.asyncio
+async def test_apple_exchange_never_trusts_unsigned_form_email_or_missing_email_verified(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from unittest.mock import MagicMock
+
+    from app.core.oauth import OAuthProviderError, exchange_apple_code
+
+    monkeypatch.setattr(settings, "APPLE_CLIENT_ID", "com.scholarpal.web")
+    monkeypatch.setattr(settings, "APPLE_TEAM_ID", "TEAM123456")
+    monkeypatch.setattr(settings, "APPLE_KEY_ID", "KEY1234567")
+    monkeypatch.setattr(
+        settings,
+        "APPLE_PRIVATE_KEY",
+        "-----BEGIN PRIVATE KEY-----\nTEST\n-----END PRIVATE KEY-----",
+    )
+    monkeypatch.setattr(
+        settings,
+        "APPLE_REDIRECT_URI",
+        "https://scholarpal.my/api/v1/auth/oauth/apple/callback",
+    )
+
+    fake_resp = MagicMock()
+    fake_resp.status_code = 200
+    fake_resp.json.return_value = {"id_token": "fake.jwt.token"}
+
+    async def _fake_post(*args, **kwargs):
+        return fake_resp
+
+    monkeypatch.setattr("app.core.oauth.generate_apple_client_secret", lambda: "signed-secret")
+    monkeypatch.setattr("app.core.oauth.httpx.AsyncClient.post", _fake_post)
+
+    # 1. ID token omits `email`; unsigned form `user` email MUST NOT be trusted
+    monkeypatch.setattr(
+        "app.core.oauth._verify_oidc_id_token",
+        AsyncMock(return_value={"sub": "apple-sub-no-email"}),
+    )
+    with pytest.raises(OAuthProviderError, match="did not provide an email"):
+        await exchange_apple_code(
+            code="auth-code",
+            expected_nonce="nonce-1",
+            user_json='{"email": "spoofed@example.com", "name": {"firstName": "Test"}}',
+        )
+
+    # 2. ID token has `email` but omits `email_verified` -> rejected
+    monkeypatch.setattr(
+        "app.core.oauth._verify_oidc_id_token",
+        AsyncMock(return_value={"sub": "apple-sub-unverified", "email": "user@example.com"}),
+    )
+    with pytest.raises(OAuthProviderError, match="must be verified"):
+        await exchange_apple_code(code="auth-code", expected_nonce="nonce-1", user_json=None)

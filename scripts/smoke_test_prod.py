@@ -25,6 +25,16 @@ from typing import Any
 _LOCAL_HTTP_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Reject HTTP redirects so Bearer tokens never leave the validated target origin."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler)
+
+
 def normalize_base_url(raw_url: str, *, allow_http_local: bool = False) -> str:
     """Validate and normalize --base-url (strips trailing slashes, enforces HTTPS)."""
     cleaned = (raw_url or "").strip()
@@ -69,7 +79,7 @@ def _request_json(
     req = urllib.request.Request(url, data=data, headers=req_headers, method=method.upper())
 
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _NO_REDIRECT_OPENER.open(req, timeout=timeout) as resp:
             status_code = int(resp.getcode() or 0)
             raw = resp.read()
     except urllib.error.HTTPError as exc:
@@ -180,14 +190,16 @@ def run_smoke_tests(
             f"Expected HTTP 401/503, got HTTP {code} ({err or body})",
         )
 
-    # 5. Optional authenticated lightweight tick using CRON_SECRET from environment only
+    # 5. Optional authenticated lightweight tick using LIGHTWEIGHT_CRON_SECRET or CRON_SECRET
     if trigger_tick:
-        cron_secret = (os.environ.get("CRON_SECRET") or "").strip()
+        cron_secret = (
+            os.environ.get("LIGHTWEIGHT_CRON_SECRET") or os.environ.get("CRON_SECRET") or ""
+        ).strip()
         if not cron_secret:
             report(
                 "FAIL",
                 "POST /api/v1/internal/scheduler/tick (--trigger-tick)",
-                "CRON_SECRET environment variable is not set.",
+                "Neither LIGHTWEIGHT_CRON_SECRET nor CRON_SECRET env var is set.",
             )
         else:
             code, body, err = _request_json(
@@ -209,7 +221,12 @@ def run_smoke_tests(
                     "errors",
                 )
                 formatted = ", ".join(f"{k}={body.get(k)!r}" for k in summary_fields)
-                level = "PASS" if body.get("status") == "ok" and not body.get("errors") else "WARN"
+                has_errors = bool(body.get("errors"))
+                has_failed_emails = int(body.get("emails_failed") or 0) > 0
+                is_clean_ok = (
+                    body.get("status") == "ok" and not has_errors and not has_failed_emails
+                )
+                level = "PASS" if is_clean_ok else "FAIL"
                 report(level, "POST /api/v1/internal/scheduler/tick (auth)", formatted)
             else:
                 detail = err or (body.get("detail") if isinstance(body, dict) else body)

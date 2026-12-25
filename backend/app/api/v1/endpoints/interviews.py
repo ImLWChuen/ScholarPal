@@ -275,6 +275,7 @@ async def update_interview(
         "duration_minutes": existing.duration_minutes,
         "status": existing.status,
     }
+    audit_entry = None
     try:
         await db.flush()
         if before_snapshot != after_snapshot:
@@ -288,7 +289,7 @@ async def update_interview(
                         Reminder.is_sent.is_(False),
                     )
                 )
-            await audit_log_repository.record_event(
+            audit_entry = await audit_log_repository.record_event(
                 db,
                 actor_id=current_user.id,
                 action="interview_rescheduled"
@@ -306,6 +307,11 @@ async def update_interview(
         await db.rollback()
         raise
     updated = existing
+    transition_id = (
+        audit_entry.id
+        if audit_entry is not None
+        else f"{_as_utc(updated.updated_at).isoformat()}:{uuid.uuid4().hex[:8]}"
+    )
 
     hydrated = await interview_repository.get_by_id_scoped(
         db, id=updated.id, user_id=current_user.id
@@ -345,9 +351,7 @@ async def update_interview(
                 interview_format=serialized.format,
                 location_or_link=serialized.location_or_link,
                 status_label=serialized.status,
-                idempotency_key=(
-                    f"interview_rescheduled:{serialized.id}:{after_snapshot['scheduled_at']}"
-                ),
+                idempotency_key=f"interview_rescheduled:{serialized.id}:{transition_id}",
                 flush_now=True,
             )
         except Exception:
@@ -367,8 +371,7 @@ async def update_interview(
                 location_or_link=serialized.location_or_link,
                 status_label=serialized.status,
                 idempotency_key=(
-                    f"interview_status:{serialized.id}:{after_snapshot['status']}:"
-                    f"{after_snapshot['scheduled_at']}"
+                    f"interview_status:{serialized.id}:{after_snapshot['status']}:{transition_id}"
                 ),
                 flush_now=True,
             )
@@ -393,7 +396,6 @@ async def update_interview(
             ),
         )
         try:
-            conflict_sig = ",".join(sorted(serialized.conflicting_interview_ids))
             await enqueue_interview_email(
                 db,
                 user=current_user,
@@ -406,10 +408,7 @@ async def update_interview(
                 interview_format=serialized.format,
                 location_or_link=serialized.location_or_link,
                 status_label=serialized.status,
-                idempotency_key=(
-                    f"interview_conflict:{serialized.id}:{after_snapshot['scheduled_at']}:"
-                    f"{conflict_sig}"
-                ),
+                idempotency_key=f"interview_conflict:{serialized.id}:{transition_id}",
                 flush_now=True,
             )
         except Exception:

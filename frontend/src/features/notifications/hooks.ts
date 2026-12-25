@@ -91,6 +91,9 @@ export function useUpdateEmailPreferences() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (payload: EmailPreferencesUpdateDto) => updateEmailPreferences(payload),
+    onMutate: async () => {
+      await queryClient.cancelQueries({ queryKey: notificationKeys.emailPreferences() });
+    },
     onSuccess: (updated) => {
       queryClient.setQueryData(notificationKeys.emailPreferences(), updated);
     },

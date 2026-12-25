@@ -111,7 +111,7 @@ def test_vercel_json_services_rewrites_and_bindings():
     assert config["fluid"] is True
     assert config["regions"] == ["dub1"]
     schedules = config["schedules"]
-    assert schedules["freshness-and-reminders"]["schedule"] == "0 2 * * *"
+    assert schedules["freshness-and-reminders"]["schedule"] == "0 10 * * *"
     assert schedules["freshness-and-reminders"]["timezone"] == "Asia/Kuala_Lumpur"
     assert (
         schedules["freshness-and-reminders"]["path"]
@@ -126,8 +126,10 @@ def test_vercel_json_services_rewrites_and_bindings():
     assert "/api/v1/internal/scheduler/tick?run_crawler=false" in gh_text
     assert "--retry 2" in gh_text
     assert "https://*" in gh_text
+    assert "LIGHTWEIGHT_CRON_SECRET" in gh_text
     assert "CRON_SECRET" in gh_text
     assert "APP_BASE_URL" in gh_text
+    assert 'status != "ok"' in gh_text
 
 
 def test_bundled_portal_registry_matches_crawler_registry():
@@ -597,3 +599,111 @@ async def test_trigger_crawler_sync_job_enforces_timeout_headroom_and_rule4(asyn
         assert sch.status == "open"
         assert sch.application_status == "open"
         assert sch.freshness == FreshnessStatus.UNCERTAIN.value
+
+
+@pytest.mark.asyncio
+async def test_lightweight_cron_secret_enforces_no_crawl_scope_and_terminal_failure_status(
+    monkeypatch,
+):
+    transport = ASGITransport(app=app)
+    monkeypatch.setenv("CRON_SECRET", "primary-cron-secret-0123456789abcdef")
+    monkeypatch.setenv("LIGHTWEIGHT_CRON_SECRET", "light-cron-secret-fedcba9876543210")
+
+    @asynccontextmanager
+    async def _fake_session():
+        yield object()
+
+    with (
+        patch("app.api.v1.endpoints.internal_scheduler.AsyncSessionLocal", new=_fake_session),
+        patch(
+            "app.api.v1.endpoints.internal_scheduler.sync_portal_registry_to_db",
+            new=AsyncMock(return_value={"inserted": 0, "preserved": 1}),
+        ),
+        patch("app.api.v1.endpoints.internal_scheduler.audit_freshness_job", new=AsyncMock()),
+        patch(
+            "app.api.v1.endpoints.internal_scheduler.reconcile_unreassessed_versions_job",
+            new=AsyncMock(),
+        ),
+        patch("app.api.v1.endpoints.internal_scheduler.process_reminders_job", new=AsyncMock()),
+        patch(
+            "app.api.v1.endpoints.internal_scheduler.process_email_outbox_job",
+            new=AsyncMock(
+                return_value={
+                    "emails_sent": 0,
+                    "emails_failed": 1,
+                    "emails_skipped": 0,
+                    "outbox_pending": 0,
+                }
+            ),
+        ),
+    ):
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            # Lightweight secret CANNOT invoke run_crawler=true -> 403 Forbidden
+            r_forbidden = await client.post(
+                "/api/v1/internal/scheduler/tick?run_crawler=true",
+                headers={"Authorization": "Bearer light-cron-secret-fedcba9876543210"},
+            )
+            assert r_forbidden.status_code == 403
+
+            # Lightweight secret allows run_crawler=false; terminal failures flag partial_error
+            r_ok = await client.post(
+                "/api/v1/internal/scheduler/tick?run_crawler=false",
+                headers={"Authorization": "Bearer light-cron-secret-fedcba9876543210"},
+            )
+            assert r_ok.status_code == 200
+            body = r_ok.json()
+            assert body["status"] == "partial_error"
+            assert body["emails_failed"] == 1
+            assert any("terminal failure" in e for e in body["errors"])
+
+
+@pytest.mark.asyncio
+async def test_launch_scrapy_spider_kills_local_subprocess_on_cancellation(monkeypatch):
+    import asyncio
+
+    monkeypatch.delenv("CRAWLER_URL", raising=False)
+    monkeypatch.setattr("app.jobs.scheduler.settings.CRAWLER_URL", None)
+
+    killed = False
+    reaped = False
+
+    class _FakeSubprocess:
+        returncode: int | None = None
+
+        def kill(self) -> None:
+            nonlocal killed
+            killed = True
+            self.returncode = -9
+
+        async def communicate(self):
+            nonlocal reaped
+            if not killed:
+                await asyncio.sleep(10)
+            reaped = True
+            return b"", b""
+
+        async def wait(self):
+            nonlocal reaped
+            reaped = True
+            return self.returncode
+
+    async def _fake_exec(*args, **kwargs):
+        return _FakeSubprocess()
+
+    source = Source(
+        id="src-cancel-local",
+        name="Local Cancel Test",
+        base_url="https://example.my",
+        spider_name="yayasan_khazanah",
+        config={},
+    )
+
+    with (
+        patch("app.jobs.scheduler.discover_registered_spiders", return_value={"yayasan_khazanah"}),
+        patch("app.jobs.scheduler.asyncio.create_subprocess_exec", new=_fake_exec),
+    ):
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(launch_scrapy_spider(source), timeout=0.05)
+
+    assert killed is True
+    assert reaped is True

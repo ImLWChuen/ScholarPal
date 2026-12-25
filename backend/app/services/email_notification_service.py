@@ -21,9 +21,9 @@ from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
 import jwt
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import and_, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from app.core.config import settings
 from app.core.db import AsyncSessionLocal
@@ -179,15 +179,32 @@ async def get_user_email_preferences(db: AsyncSession, user_id: str) -> EmailPre
     return EmailPreferencesRead.model_validate(pref)
 
 
+async def _get_or_create_email_preferences(db: AsyncSession, user_id: str) -> EmailPreference:
+    """Atomically fetch or create a user's EmailPreference row (safe under concurrent writes)."""
+    pref = await db.scalar(select(EmailPreference).where(EmailPreference.user_id == user_id))
+    if pref is not None:
+        return pref
+    candidate = EmailPreference(id=f"epref_{uuid.uuid4().hex[:16]}", user_id=user_id)
+    try:
+        async with db.begin_nested():
+            db.add(candidate)
+            await db.flush()
+        return candidate
+    except IntegrityError:
+        existing = await db.scalar(
+            select(EmailPreference).where(EmailPreference.user_id == user_id)
+        )
+        if existing is not None:
+            return existing
+        raise
+
+
 async def update_user_email_preferences(
     db: AsyncSession,
     user_id: str,
     updates: dict[str, bool],
 ) -> EmailPreferencesRead:
-    pref = await db.scalar(select(EmailPreference).where(EmailPreference.user_id == user_id))
-    if pref is None:
-        pref = EmailPreference(id=f"epref_{uuid.uuid4().hex[:16]}", user_id=user_id)
-        db.add(pref)
+    pref = await _get_or_create_email_preferences(db, user_id)
     for field_name, val in updates.items():
         if field_name in EMAIL_PREFERENCE_FIELDS and isinstance(val, bool):
             setattr(pref, field_name, val)
@@ -197,9 +214,18 @@ async def update_user_email_preferences(
     return EmailPreferencesRead.model_validate(pref)
 
 
-def create_unsubscribe_token(user_id: str, category: str = "all") -> str:
-    """Create a signed stateless JWT token for one-click email unsubscribe (RFC 8058)."""
-    now = datetime.now(UTC)
+def create_unsubscribe_token(
+    user_id: str,
+    category: str = "all",
+    *,
+    issued_at: datetime | None = None,
+) -> str:
+    """Create a signed stateless JWT token for one-click email unsubscribe (RFC 8058).
+
+    Passing a stable `issued_at` (e.g., `EmailDelivery.created_at`) guarantees deterministic
+    token bytes across delivery retries so Resend idempotency keys never hit body conflicts.
+    """
+    now = _as_utc(issued_at or datetime.now(UTC))
     payload = {
         "type": "email_unsubscribe",
         "sub": str(user_id),
@@ -231,6 +257,22 @@ def decode_unsubscribe_token(token: str) -> tuple[str, str]:
     return user_id, category
 
 
+async def preview_unsubscribe_token(db: AsyncSession, token: str) -> tuple[str, str]:
+    """Read-only validation for GET `/unsubscribe` (RFC 8058 §1 safe against link scanners)."""
+    user_id, category = decode_unsubscribe_token(token)
+    if category in SECURITY_CATEGORIES:
+        raise ValueError("Account security emails cannot be unsubscribed.")
+
+    user = await db.get(User, user_id)
+    if user is None:
+        raise ValueError("Invalid or expired unsubscribe link.")
+
+    if category in CATEGORY_TO_PREF_FIELD:
+        label = CATEGORY_LABELS.get(category, category.replace("_", " "))
+        return category, f"Confirm to unsubscribe from {label} emails."
+    return "all", "Confirm to unsubscribe from non-security ScholarPal emails."
+
+
 async def apply_unsubscribe_token(db: AsyncSession, token: str) -> tuple[str, str]:
     """Apply a signed one-click unsubscribe token to the user's EmailPreference row."""
     user_id, category = decode_unsubscribe_token(token)
@@ -241,10 +283,7 @@ async def apply_unsubscribe_token(db: AsyncSession, token: str) -> tuple[str, st
     if user is None:
         raise ValueError("Invalid or expired unsubscribe link.")
 
-    pref = await db.scalar(select(EmailPreference).where(EmailPreference.user_id == user_id))
-    if pref is None:
-        pref = EmailPreference(id=f"epref_{uuid.uuid4().hex[:16]}", user_id=user_id)
-        db.add(pref)
+    pref = await _get_or_create_email_preferences(db, user_id)
 
     if category in CATEGORY_TO_PREF_FIELD:
         setattr(pref, CATEGORY_TO_PREF_FIELD[category], False)
@@ -265,11 +304,14 @@ async def apply_unsubscribe_token(db: AsyncSession, token: str) -> tuple[str, st
 # Template Rendering per Category
 # ---------------------------------------------------------------------------
 def _build_unsubscribe_urls(
-    user_id: str | None, category: str
+    user_id: str | None,
+    category: str,
+    *,
+    issued_at: datetime | None = None,
 ) -> tuple[str | None, dict[str, str] | None, str | None]:
     if not user_id or category in SECURITY_CATEGORIES:
         return None, None, None
-    token = create_unsubscribe_token(user_id, category)
+    token = create_unsubscribe_token(user_id, category, issued_at=issued_at)
     qs = urlencode({"token": token})
     api_unsub_url = build_safe_app_url(f"/api/v1/notifications/unsubscribe?{qs}")
     web_unsub_url = build_safe_app_url(f"/unsubscribe?{qs}")
@@ -282,16 +324,30 @@ def _build_unsubscribe_urls(
     return web_unsub_url, headers, prefs_url
 
 
-def render_delivery_message(delivery: EmailDelivery) -> EmailMessagePayload:
+def render_delivery_message(
+    delivery: EmailDelivery,
+    *,
+    payload_override: dict[str, Any] | None = None,
+    subject_override: str | None = None,
+) -> EmailMessagePayload:
     """Render an EmailDelivery outbox row into a safe multipart HTML + plain-text email."""
-    payload = delivery.payload if isinstance(delivery.payload, dict) else {}
+    payload = (
+        payload_override
+        if isinstance(payload_override, dict)
+        else (delivery.payload if isinstance(delivery.payload, dict) else {})
+    )
     category = delivery.category
     recipient_name = str(payload.get("recipient_name") or "").strip()
     greeting = f"Hi {recipient_name}," if recipient_name else None
-    unsub_url, extra_headers, prefs_url = _build_unsubscribe_urls(delivery.user_id, category)
+    unsub_url, extra_headers, prefs_url = _build_unsubscribe_urls(
+        delivery.user_id,
+        category,
+        issued_at=delivery.created_at,
+    )
 
     sections: list[EmailSection] = []
-    title = delivery.subject
+    effective_subject = subject_override or delivery.subject
+    title = effective_subject
     intro = ""
     cta_label: str | None = None
     cta_url: str | None = None
@@ -312,13 +368,17 @@ def render_delivery_message(delivery: EmailDelivery) -> EmailMessagePayload:
             title = "Your ScholarPal password was reset"
             intro = (
                 f"Your ScholarPal password was successfully reset on {occurred_at}. "
-                "All previous sign-in sessions were revoked."
+                "All saved sign-in sessions (refresh tokens) were revoked; any previously "
+                f"issued access tokens expire automatically within "
+                f"{settings.ACCESS_TOKEN_EXPIRE_MINUTES} minute(s)."
             )
         else:
             title = "Your ScholarPal password was changed"
             intro = (
                 f"Your ScholarPal password was updated on {occurred_at}. "
-                "All previous sign-in sessions were revoked."
+                "All saved sign-in sessions (refresh tokens) were revoked; any previously "
+                f"issued access tokens expire automatically within "
+                f"{settings.ACCESS_TOKEN_EXPIRE_MINUTES} minute(s)."
             )
         cta_label = "Sign in to ScholarPal"
         cta_url = build_safe_app_url("/login")
@@ -625,7 +685,7 @@ def render_delivery_message(delivery: EmailDelivery) -> EmailMessagePayload:
     )
     return EmailMessagePayload(
         to_email=delivery.recipient_email,
-        subject=delivery.subject,
+        subject=effective_subject,
         text_body=text_body,
         html_body=html_body,
         idempotency_key=delivery.idempotency_key,
@@ -665,6 +725,7 @@ async def enqueue_email(
     if existing is not None:
         return None
 
+    now_utc = datetime.now(UTC)
     safe_payload = sanitize_email_payload(payload)
     row = EmailDelivery(
         id=f"eml_{uuid.uuid4().hex[:16]}",
@@ -676,7 +737,9 @@ async def enqueue_email(
         payload=safe_payload,
         status="pending",
         attempts=0,
-        scheduled_for=_as_utc(scheduled_for or datetime.now(UTC)),
+        scheduled_for=_as_utc(scheduled_for or now_utc),
+        created_at=now_utc,
+        updated_at=now_utc,
     )
     try:
         async with db.begin_nested():
@@ -690,20 +753,151 @@ async def enqueue_email(
     return row
 
 
+async def _acquire_daily_quota_lock(db: AsyncSession, myt_date: str) -> None:
+    """Serialize non-security daily quota reservation on PostgreSQL via xact advisory lock."""
+    bind = db.get_bind()
+    if bind is not None and bind.dialect.name == "postgresql":
+        await db.execute(
+            text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+            {"lock_key": f"scholarpal_email_quota:{myt_date}"},
+        )
+
+
+async def _count_reserved_non_security_today(db: AsyncSession, day_start_utc: datetime) -> int:
+    """Count non-security emails already sent or currently processing in the current MYT day."""
+    return int(
+        (
+            await db.scalar(
+                select(func.count(EmailDelivery.id)).where(
+                    EmailDelivery.category.notin_(SECURITY_CATEGORIES),
+                    or_(
+                        and_(
+                            EmailDelivery.status == "sent",
+                            EmailDelivery.sent_at >= day_start_utc,
+                        ),
+                        and_(
+                            EmailDelivery.status == "processing",
+                            EmailDelivery.updated_at >= day_start_utc,
+                        ),
+                    ),
+                )
+            )
+        )
+        or 0
+    )
+
+
+async def _student_digest_already_claimed_today(
+    db: AsyncSession,
+    *,
+    user_id: str,
+    exclude_delivery_id: str,
+    day_start_utc: datetime,
+) -> bool:
+    """Return True if a student digest was already sent or claimed today (MYT) for this user."""
+    existing_id = await db.scalar(
+        select(EmailDelivery.id)
+        .where(
+            EmailDelivery.user_id == user_id,
+            EmailDelivery.category == CAT_NEW_SCHOLARSHIP_DIGEST,
+            EmailDelivery.id != exclude_delivery_id,
+            or_(
+                and_(
+                    EmailDelivery.status == "sent",
+                    EmailDelivery.sent_at >= day_start_utc,
+                ),
+                and_(
+                    EmailDelivery.status == "processing",
+                    EmailDelivery.updated_at >= day_start_utc,
+                ),
+            ),
+        )
+        .limit(1)
+    )
+    return existing_id is not None
+
+
+async def _revalidate_student_digest_payload(
+    db: AsyncSession,
+    delivery: EmailDelivery,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Revalidate pending student digest items against current approved, non-demo DB state.
+
+    Returns `(filtered_payload, effective_subject)` or `(None, None)` if no valid items remain.
+    """
+    raw_payload = delivery.payload if isinstance(delivery.payload, dict) else {}
+    raw_items = [item for item in (raw_payload.get("items") or []) if isinstance(item, dict)]
+    raw_version_ids = [str(v) for v in (raw_payload.get("version_ids") or []) if v]
+    if not raw_items:
+        return None, None
+
+    # Pair each digest item with its ScholarshipVersion ID (explicit field or positional match)
+    item_version_pairs: list[tuple[dict[str, Any], str | None]] = []
+    for idx, item in enumerate(raw_items):
+        vid = str(item.get("version_id") or "").strip() or (
+            raw_version_ids[idx] if idx < len(raw_version_ids) else None
+        )
+        item_version_pairs.append((item, vid))
+
+    lookup_vids = [vid for _, vid in item_version_pairs if vid]
+    valid_vids: set[str] = set()
+    if lookup_vids:
+        rows = (
+            await db.execute(
+                select(ScholarshipVersion.id)
+                .join(Scholarship, Scholarship.id == ScholarshipVersion.scholarship_id)
+                .where(
+                    ScholarshipVersion.id.in_(lookup_vids),
+                    ScholarshipVersion.status == VersionStatus.APPROVED.value,
+                    Scholarship.is_demo.is_(False),
+                    Scholarship.status != "demo",
+                    Scholarship.status != "closed",
+                    Scholarship.application_status != "closed",
+                )
+            )
+        ).scalars()
+        valid_vids = set(rows.all())
+
+    kept_items: list[dict[str, Any]] = []
+    kept_vids: list[str] = []
+    for item, vid in item_version_pairs:
+        if vid and vid in valid_vids:
+            kept_items.append(item)
+            kept_vids.append(vid)
+
+    if not kept_items:
+        return None, None
+
+    updated_payload = dict(raw_payload)
+    updated_payload["items"] = kept_items
+    updated_payload["version_ids"] = kept_vids
+    effective_subject = (
+        delivery.subject
+        if len(kept_items) == len(raw_items)
+        else (
+            f"ScholarPal Digest: {len(kept_items)} new approved "
+            f"scholarship{'s' if len(kept_items) != 1 else ''}"
+        )
+    )
+    return updated_payload, effective_subject
+
+
 async def _deliver_outbox_row(
     db: AsyncSession,
     delivery_id: str,
     *,
     timeout: float | None = None,
     now: datetime | None = None,
-) -> Literal["sent", "skipped", "failed", "pending", "not_claimed"]:
+) -> Literal["sent", "skipped", "failed", "pending", "not_claimed", "quota_limited", "deferred"]:
     now_utc = _as_utc(now or datetime.now(UTC))
     row = await db.get(EmailDelivery, delivery_id)
     if row is None or row.status != "pending":
         return "not_claimed"
 
+    is_security = row.category in SECURITY_CATEGORIES
+
     # Re-check user preferences right before claiming/sending
-    if row.user_id and row.category not in SECURITY_CATEGORIES:
+    if row.user_id and not is_security:
         pref = await db.scalar(
             select(EmailPreference).where(EmailPreference.user_id == row.user_id)
         )
@@ -719,6 +913,33 @@ async def _deliver_outbox_row(
             )
             await db.commit()
             return "skipped" if claim_skip.rowcount == 1 else "not_claimed"
+
+    # Atomically enforce non-security daily quota & max-1 student digest per MYT delivery day
+    # across ALL send paths (both scheduled sweeps and inline transactional flushes).
+    day_start_utc = _myt_day_start_utc(now_utc)
+    if not is_security:
+        await _acquire_daily_quota_lock(db, _myt_date_str(now_utc))
+        reserved_today = await _count_reserved_non_security_today(db, day_start_utc)
+        if reserved_today >= settings.EMAIL_DAILY_LIMIT:
+            await db.rollback()
+            return "quota_limited"
+
+        if row.category == CAT_NEW_SCHOLARSHIP_DIGEST and row.user_id:
+            already_sent_today = await _student_digest_already_claimed_today(
+                db,
+                user_id=row.user_id,
+                exclude_delivery_id=row.id,
+                day_start_utc=day_start_utc,
+            )
+            if already_sent_today:
+                next_day_utc = day_start_utc + timedelta(days=1)
+                await db.execute(
+                    update(EmailDelivery)
+                    .where(EmailDelivery.id == row.id, EmailDelivery.status == "pending")
+                    .values(scheduled_for=next_day_utc, updated_at=now_utc)
+                )
+                await db.commit()
+                return "deferred"
 
     next_attempt = int(row.attempts or 0) + 1
     claim = await db.execute(
@@ -743,8 +964,33 @@ async def _deliver_outbox_row(
     if claimed_row is None:
         return "not_claimed"
 
+    payload_override: dict[str, Any] | None = None
+    subject_override: str | None = None
+    if claimed_row.category == CAT_NEW_SCHOLARSHIP_DIGEST:
+        payload_override, subject_override = await _revalidate_student_digest_payload(
+            db, claimed_row
+        )
+        if payload_override is None:
+            await db.execute(
+                update(EmailDelivery)
+                .where(EmailDelivery.id == delivery_id)
+                .values(
+                    status="skipped",
+                    last_error=(
+                        "Skipped: digest scholarships are no longer approved, open, or non-demo."
+                    ),
+                    updated_at=datetime.now(UTC),
+                )
+            )
+            await db.commit()
+            return "skipped"
+
     try:
-        message = render_delivery_message(claimed_row)
+        message = render_delivery_message(
+            claimed_row,
+            payload_override=payload_override,
+            subject_override=subject_override,
+        )
         result = await send_email(message, timeout=timeout)
     except (EmailDeliveryError, Exception) as exc:
         err_msg = f"{type(exc).__name__}: {exc}"[:500]
@@ -805,19 +1051,31 @@ async def _deliver_outbox_row(
 
 
 async def flush_email_delivery_now(db: AsyncSession, delivery_id: str) -> str:
-    """Attempt one short-timeout immediate send for a freshly queued transactional email."""
-    try:
-        return await _deliver_outbox_row(
-            db,
-            delivery_id,
-            timeout=settings.EMAIL_INLINE_TIMEOUT_SECONDS,
+    """Attempt one short-timeout immediate send in an isolated DB session.
+
+    Using a separate session bound to the same engine guarantees that any rollback or
+    transient error during inline delivery never expires ORM objects in the caller's session.
+    """
+    bind = db.get_bind()
+    if bind is not None:
+        async_bind = bind if isinstance(bind, AsyncEngine) else AsyncEngine(bind)
+        session_factory = async_sessionmaker(
+            bind=async_bind,
+            class_=AsyncSession,
+            expire_on_commit=False,
+            autoflush=False,
         )
+    else:
+        session_factory = AsyncSessionLocal
+    try:
+        async with session_factory() as isolated_db:
+            return await _deliver_outbox_row(
+                isolated_db,
+                delivery_id,
+                timeout=settings.EMAIL_INLINE_TIMEOUT_SECONDS,
+            )
     except Exception:
         logger.exception("Immediate email flush failed for %s; scheduler will retry", delivery_id)
-        try:
-            await db.rollback()
-        except Exception:
-            pass
         return "pending"
 
 
@@ -826,9 +1084,11 @@ async def process_email_outbox(
     *,
     max_batch: int | None = None,
     now: datetime | None = None,
+    deadline: datetime | None = None,
 ) -> dict[str, int]:
-    """Process due pending email_deliveries rows within batch and daily rate limits."""
+    """Process due pending email_deliveries rows within batch, quota, and runtime budgets."""
     now_utc = _as_utc(now or datetime.now(UTC))
+    deadline_utc = _as_utc(deadline) if deadline is not None else None
     batch_limit = min(max_batch or settings.EMAIL_BATCH_LIMIT, settings.EMAIL_BATCH_LIMIT)
 
     # 1. Reclaim any orphaned `processing` rows older than 10 minutes (serverless crash safety)
@@ -853,20 +1113,6 @@ async def process_email_outbox(
     )
     await db.commit()
 
-    # 2. Enforce daily quota (in MYT day) for non-security deliveries
-    day_start_utc = _myt_day_start_utc(now_utc)
-    sent_today = int(
-        (
-            await db.scalar(
-                select(func.count(EmailDelivery.id)).where(
-                    EmailDelivery.status == "sent",
-                    EmailDelivery.sent_at >= day_start_utc,
-                )
-            )
-        )
-        or 0
-    )
-
     due_rows = list(
         (
             await db.scalars(
@@ -889,19 +1135,32 @@ async def process_email_outbox(
     sent_count = 0
     failed_count = 0
     skipped_count = 0
+    quota_exhausted = False
 
     for row in due_rows:
+        if deadline_utc is not None and datetime.now(UTC) >= deadline_utc:
+            logger.info("Email outbox sweep paused at shared runtime deadline.")
+            break
         is_security = row.category in SECURITY_CATEGORIES
-        if not is_security and (sent_today + sent_count) >= settings.EMAIL_DAILY_LIMIT:
+        if quota_exhausted and not is_security:
             continue
 
-        outcome = await _deliver_outbox_row(db, row.id, now=now_utc)
+        remaining_timeout: float | None = None
+        if deadline_utc is not None:
+            remaining_s = (deadline_utc - datetime.now(UTC)).total_seconds()
+            if remaining_s <= 0.5:
+                break
+            remaining_timeout = min(float(settings.EMAIL_TIMEOUT_SECONDS), remaining_s)
+
+        outcome = await _deliver_outbox_row(db, row.id, timeout=remaining_timeout, now=now_utc)
         if outcome == "sent":
             sent_count += 1
         elif outcome == "failed":
             failed_count += 1
         elif outcome == "skipped":
             skipped_count += 1
+        elif outcome == "quota_limited" and not is_security:
+            quota_exhausted = True
 
     outbox_pending = int(
         (
@@ -924,6 +1183,7 @@ async def process_email_outbox_job(
     session_factory: async_sessionmaker[AsyncSession] = AsyncSessionLocal,
     max_batch: int | None = None,
     now: datetime | None = None,
+    deadline: datetime | None = None,
 ) -> dict[str, int]:
     """Scheduled background job entry point for digest generation + outbox delivery."""
     async with session_factory() as db:
@@ -932,7 +1192,7 @@ async def process_email_outbox_job(
         except Exception:
             logger.exception("Failed building new-scholarship student digests")
             await db.rollback()
-        summary = await process_email_outbox(db, max_batch=max_batch, now=now)
+        summary = await process_email_outbox(db, max_batch=max_batch, now=now, deadline=deadline)
     if any(summary.values()):
         logger.info("Email outbox tick completed: %s", summary)
     return summary
@@ -961,6 +1221,7 @@ async def enqueue_security_email(
     event_type: Literal["password_changed", "password_reset", "oauth_linked"],
     idempotency_key: str,
     provider: str | None = None,
+    commit: bool = True,
     flush_now: bool = True,
 ) -> EmailDelivery | None:
     if event_type == "oauth_linked":
@@ -984,9 +1245,9 @@ async def enqueue_security_email(
             "recipient_name": user.full_name,
             "occurred_at": datetime.now(UTC).isoformat(),
         },
-        commit=True,
+        commit=commit,
     )
-    if row is not None and flush_now:
+    if row is not None and flush_now and commit:
         await flush_email_delivery_now(db, row.id)
     return row
 
@@ -1248,7 +1509,10 @@ async def enqueue_support_report_update_email(
         user_id=user.id,
         recipient_email=user.email,
         category=CAT_SUPPORT_REPORT_UPDATE,
-        idempotency_key=f"support_report_update:{report.id}:{report.status}",
+        idempotency_key=(
+            f"support_report_update:{report.id}:{report.status}:"
+            f"{report.resolved_at.isoformat() if report.resolved_at else 'none'}"
+        ),
         subject=f"Your ScholarPal support report was {status_label.lower()}",
         payload={
             "recipient_name": user.full_name,
@@ -1497,6 +1761,8 @@ async def enqueue_new_scholarship_digests(
                 ScholarshipVersion.approved_at >= cutoff,
                 Scholarship.is_demo.is_(False),
                 Scholarship.status != "demo",
+                Scholarship.status != "closed",
+                Scholarship.application_status != "closed",
             )
             .order_by(ScholarshipVersion.approved_at.desc())
             .limit(50)
@@ -1608,6 +1874,7 @@ async def enqueue_new_scholarship_digests(
                     rank,
                     {
                         "scholarship_id": sch.id,
+                        "version_id": ver.id,
                         "title": ver.title or sch.title,
                         "provider": sch.provider,
                         "application_cycle": ver.application_cycle,

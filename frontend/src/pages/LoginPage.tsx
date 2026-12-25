@@ -75,6 +75,19 @@ export const LoginPage: React.FC = () => {
     }
   }, [isAuthenticated, user, navigate, fromLocation]);
 
+  // Reset OAuth retry spinner if browser restores /login from bfcache (Back button)
+  useEffect(() => {
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        setIsRetryingOAuth(false);
+      }
+    };
+    window.addEventListener("pageshow", handlePageShow);
+    return () => {
+      window.removeEventListener("pageshow", handlePageShow);
+    };
+  }, []);
+
   const validate = (): boolean => {
     const errors: { email?: string; password?: string } = {};
     const trimmedEmail = email.trim();

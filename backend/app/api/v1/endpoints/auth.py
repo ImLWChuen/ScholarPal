@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import secrets
+import time
 from datetime import UTC, datetime
 from urllib.parse import parse_qs, urlencode, urlsplit
 from uuid import uuid4
@@ -78,7 +80,10 @@ from app.domain.profile_preparation.models import OAuthAccount, StudentProfile, 
 from app.domain.profile_preparation.schemas import UserRead
 from app.domain.shared_enums import UserRole
 from app.repositories.audit_repository import audit_log_repository
-from app.services.email_notification_service import enqueue_security_email
+from app.services.email_notification_service import (
+    enqueue_security_email,
+    flush_email_delivery_now,
+)
 
 logger = logging.getLogger("scholarpal.auth")
 
@@ -343,17 +348,18 @@ async def change_password(
         ip_address=get_client_ip(request),
         commit=False,
     )
+    # Record the security alert atomically in the same transaction as the password update
+    security_delivery = await enqueue_security_email(
+        db,
+        user=current_user,
+        event_type="password_changed",
+        idempotency_key=f"security:pwd_changed:{current_user.id}:{uuid4().hex[:12]}",
+        commit=False,
+        flush_now=False,
+    )
     await db.commit()
-    try:
-        await enqueue_security_email(
-            db,
-            user=current_user,
-            event_type="password_changed",
-            idempotency_key=f"security:pwd_changed:{current_user.id}:{uuid4().hex[:12]}",
-            flush_now=True,
-        )
-    except Exception:
-        logger.exception("Failed enqueuing password_changed security email for %s", current_user.id)
+    if security_delivery is not None:
+        await flush_email_delivery_now(db, security_delivery.id)
     return MessageResponse(message="Password updated successfully.")
 
 
@@ -855,7 +861,7 @@ async def link_oauth_account(
             OAuthAccount.provider_subject == provider_subject,
         )
     )
-    newly_linked = False
+    security_delivery = None
     if not existing_link:
         db.add(
             OAuthAccount(
@@ -866,21 +872,20 @@ async def link_oauth_account(
                 provider_email=provider_email,
             )
         )
+        # Record the security alert atomically in the same transaction as the new OAuth link
+        security_delivery = await enqueue_security_email(
+            db,
+            user=user,
+            event_type="oauth_linked",
+            provider=str(provider or ""),
+            idempotency_key=f"security:oauth_linked:{user.id}:{provider}:{provider_subject}",
+            commit=False,
+            flush_now=False,
+        )
         await db.commit()
-        newly_linked = True
 
-    if newly_linked:
-        try:
-            await enqueue_security_email(
-                db,
-                user=user,
-                event_type="oauth_linked",
-                provider=str(provider or ""),
-                idempotency_key=f"security:oauth_linked:{user.id}:{provider}:{provider_subject}",
-                flush_now=True,
-            )
-        except Exception:
-            logger.exception("Failed enqueuing oauth_linked security email for %s", user.id)
+    if security_delivery is not None:
+        await flush_email_delivery_now(db, security_delivery.id)
 
     access_token = create_access_token(subject=user.id, role=user.role)
     refresh_token, _session = await issue_refresh_session(db, user_id=user.id)
@@ -915,6 +920,7 @@ async def forgot_password(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> MessageResponse:
+    started = time.monotonic()
     email_clean = data.email.lower().strip()
     forgot_password_rate_limiter.check_and_record(f"{get_client_ip(request)}:{email_clean}")
     user = await db.scalar(select(User).where(User.email == email_clean))
@@ -923,6 +929,20 @@ async def forgot_password(
         reset_url = f"{settings.FRONTEND_BASE_URL.rstrip('/')}/reset-password?token={token}"
         # Awaited with short timeout instead of BackgroundTasks (Vercel serverless-safe)
         await _deliver_password_reset_safely(user.email, reset_url)
+
+    # Apply a uniform minimum response floor when using real network transport so
+    # missing/inactive accounts cannot be distinguished from active accounts by timing.
+    if (
+        settings.resolved_email_provider in {"resend", "smtp"}
+        and settings.PASSWORD_RESET_MIN_RESPONSE_MS > 0
+    ):
+        target_seconds = min(
+            float(settings.EMAIL_INLINE_TIMEOUT_SECONDS),
+            (settings.PASSWORD_RESET_MIN_RESPONSE_MS + secrets.randbelow(120)) / 1000.0,
+        )
+        remaining = target_seconds - (time.monotonic() - started)
+        if remaining > 0:
+            await asyncio.sleep(remaining)
 
     return MessageResponse(message="If an account uses this email, we’ll send a reset link.")
 
@@ -985,17 +1005,18 @@ async def reset_password(
         ip_address=get_client_ip(request),
         commit=False,
     )
+    # Record the security alert atomically in the same transaction as the password reset
+    security_delivery = await enqueue_security_email(
+        db,
+        user=user,
+        event_type="password_reset",
+        idempotency_key=f"security:pwd_reset:{user.id}:{uuid4().hex[:12]}",
+        commit=False,
+        flush_now=False,
+    )
     await db.commit()
-    try:
-        await enqueue_security_email(
-            db,
-            user=user,
-            event_type="password_reset",
-            idempotency_key=f"security:pwd_reset:{user.id}:{uuid4().hex[:12]}",
-            flush_now=True,
-        )
-    except Exception:
-        logger.exception("Failed enqueuing password_reset security email for %s", user.id)
+    if security_delivery is not None:
+        await flush_email_delivery_now(db, security_delivery.id)
 
     return MessageResponse(message="Your password has been updated. You can now sign in.")
 
