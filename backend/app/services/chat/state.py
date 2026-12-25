@@ -35,6 +35,7 @@ class ChatSession:
     last_proposal_id: str | None = None
     turn_count: int = 0
     turn_limit_reset_notice: bool = False
+    session_expired_reset: bool = False
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -42,8 +43,11 @@ class ChatStateStore:
     """
     In-memory conversational session store (TTL + per-user/global bounds).
 
-    Single-worker assumption: session state is process-local. Multi-worker deployments
-    should back chat sessions with Redis or sticky session routing.
+    Single-worker assumption: session state is process-local. When a caller presents
+    an unrecognized or expired ``session_id`` (for example after a serverless cold start
+    or instance switch), ``get_or_create`` starts a fresh session and sets
+    ``session_expired_reset=True`` rather than failing with 404. Active sessions owned
+    by a different user still raise ``ChatStateError`` (HTTP 404).
     """
 
     def __init__(
@@ -66,14 +70,20 @@ class ChatStateStore:
     async def get_or_create(self, user_id: str, session_id: str | None) -> ChatSession:
         async with self._guard:
             self._expire()
+            turn_limit_reset = False
+            expired_reset = False
             if session_id:
                 session = self._sessions.get(session_id)
-                if session is None or session.user_id != user_id:
-                    raise ChatStateError("Chat session not found")
-                if session.turn_count < self.turns_limit:
-                    session.touched_at = self.clock()
-                    return session
-                self._sessions.pop(session_id, None)
+                if session is not None:
+                    if session.user_id != user_id:
+                        raise ChatStateError("Chat session not found")
+                    if session.turn_count < self.turns_limit:
+                        session.touched_at = self.clock()
+                        return session
+                    self._sessions.pop(session_id, None)
+                    turn_limit_reset = True
+                else:
+                    expired_reset = True
             owned = sorted(
                 (item for item in self._sessions.values() if item.user_id == user_id),
                 key=lambda item: item.touched_at,
@@ -87,7 +97,8 @@ class ChatStateStore:
                 uuid.uuid4().hex,
                 user_id,
                 self.clock(),
-                turn_limit_reset_notice=bool(session_id),
+                turn_limit_reset_notice=turn_limit_reset,
+                session_expired_reset=expired_reset,
             )
             self._sessions[session.id] = session
             return session

@@ -903,10 +903,15 @@ class ChatOrchestrator:
                 *blocks,
             ]
             session.turn_limit_reset_notice = False
+        session_reset = False
+        if session.session_expired_reset:
+            session_reset = True
+            session.session_expired_reset = False
         return ChatMessageResponse(
             session_id=session.id,
             blocks=blocks,
             quick_replies=ChatOrchestrator._suggestions(session, blocks),
+            session_reset=session_reset,
         )
 
     @staticmethod

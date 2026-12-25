@@ -48,6 +48,7 @@ export const ChatAssistantPanel: React.FC<ChatAssistantPanelProps> = ({ profileM
   const [input, setInput] = useState("");
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [chatError, setChatError] = useState<string | null>(null);
+  const [sessionResetNotice, setSessionResetNotice] = useState<string | null>(null);
   const [resolvedProposals, setResolvedProposals] = useState<
     Record<string, "confirmed" | "cancelled">
   >({});
@@ -72,6 +73,11 @@ export const ChatAssistantPanel: React.FC<ChatAssistantPanelProps> = ({ profileM
       }
       setSessionId(res.session_id);
       setChatError(null);
+      setSessionResetNotice(
+        res.session_reset
+          ? "Your previous chat session expired after idle time. Started a fresh session."
+          : null,
+      );
       setTurns((prev) => [
         ...prev,
         {
@@ -138,6 +144,7 @@ export const ChatAssistantPanel: React.FC<ChatAssistantPanelProps> = ({ profileM
     setSessionId(null);
     setTurns([]);
     setChatError(null);
+    setSessionResetNotice(null);
     if (currentSessionId) {
       try {
         await deleteChatSession(currentSessionId);
@@ -287,6 +294,16 @@ export const ChatAssistantPanel: React.FC<ChatAssistantPanelProps> = ({ profileM
         </div>
       )}
 
+      {sessionResetNotice && (
+        <p
+          className="eligibility-muted"
+          role="status"
+          style={{ display: "flex", alignItems: "center", gap: "0.4rem", margin: 0 }}
+        >
+          <Info size={14} aria-hidden="true" />
+          {sessionResetNotice}
+        </p>
+      )}
       {sendMutation.isPending && (
         <p className="eligibility-muted" role="status">ScholarPal is working on your question...</p>
       )}

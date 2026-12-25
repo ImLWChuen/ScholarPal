@@ -545,6 +545,7 @@ export interface ChatMessageResponse {
   session_id: string;
   blocks: (TextBlock | NoticeBlock | ClarificationBlock | EligibilityCardBlock | WhatIfDiffBlock | ProposalCardBlock)[];
   quick_replies?: Record<string, string>[];
+  session_reset?: boolean;
 }
 
 export interface ChatOverrides {

@@ -142,6 +142,56 @@ describe("Phase 4 eligibility and profile flows", () => {
     expect(api.sendChatMessage.mock.calls[1][0]).toMatchObject({ session_id: "demo", message: "Why?" });
   });
 
+  it("shows a non-blocking notice and adopts the new session_id on session_reset", async () => {
+    const user = userEvent.setup();
+    api.getChatStatus.mockResolvedValue({
+      enabled: true,
+      assistant_available: true,
+      external_llm_allowed: true,
+    });
+    api.sendChatMessage
+      .mockResolvedValueOnce({
+        session_id: "fresh-session-2",
+        session_reset: true,
+        blocks: [{ type: "text", text: "Started cleanly." }],
+      })
+      .mockResolvedValueOnce({
+        session_id: "fresh-session-2",
+        session_reset: false,
+        blocks: [{ type: "text", text: "Follow-up reply." }],
+      });
+
+    renderPage(<EligibilityPage />);
+    await user.click(await screen.findByRole("button", { name: "Ask ScholarPal" }));
+    expect(screen.getByText(/Messages may be parsed by an external AI service/)).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Show open scholarships" }));
+    expect(
+      await screen.findByText(
+        "Your previous chat session expired after idle time. Started a fresh session.",
+      ),
+    ).toBeTruthy();
+
+    const input = screen.getByLabelText("Message eligibility assistant");
+    await user.type(input, "Thanks!");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByText("Follow-up reply.");
+
+    expect(api.sendChatMessage.mock.calls[1][0]).toMatchObject({
+      session_id: "fresh-session-2",
+      message: "Thanks!",
+    });
+    expect(
+      screen.queryByText(
+        "Your previous chat session expired after idle time. Started a fresh session.",
+      ),
+    ).toBeNull();
+
+    // Explicit Reset clears turns and starts fresh without an old session_id.
+    await user.click(screen.getByRole("button", { name: "Reset" }));
+    expect(screen.queryByText("Follow-up reply.")).toBeNull();
+  });
+
   it("sends an explicit null for unknown household income in a what-if", async () => {
     const user = userEvent.setup();
     renderPage(<EligibilityPage />);

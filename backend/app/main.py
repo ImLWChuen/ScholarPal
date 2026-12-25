@@ -57,7 +57,10 @@ class SecurityHeadersMiddleware:
 
 @asynccontextmanager
 async def _lifespan(_application: FastAPI):
-    if settings.CHAT_ENABLED:
+    configured_chat_providers = [
+        name.strip().lower() for name in settings.CHAT_PROVIDER_ORDER.split(",") if name.strip()
+    ]
+    if settings.CHAT_ENABLED and "ollama" in configured_chat_providers:
         chat_provider_router.start_warmup()
     try:
         yield

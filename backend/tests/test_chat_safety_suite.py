@@ -334,9 +334,9 @@ async def test_another_students_session_and_proposal_return_404(
     state_store = ChatStateStore()
     orchestrator = ChatOrchestrator(ProviderRouter([FakeProvider([])]), state_store)
     limiter = ChatRateLimiter(per_minute=100, per_day=100)
-    monkeypatch.setattr(chat_endpoint, "get_orchestrator", lambda: orchestrator)
-    monkeypatch.setattr(chat_endpoint, "get_state_store", lambda: state_store)
-    monkeypatch.setattr(chat_endpoint, "get_rate_limiter", lambda: limiter)
+    monkeypatch.setattr(chat_endpoint, "chat_orchestrator", orchestrator)
+    monkeypatch.setattr(chat_endpoint, "chat_state_store", state_store)
+    monkeypatch.setattr(chat_endpoint, "chat_rate_limiter", limiter)
 
     other_student_id = "usr-demo-income-boundary"
     foreign_session = await state_store.get_or_create(STUDENT_ID, None)

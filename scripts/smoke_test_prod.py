@@ -172,7 +172,46 @@ def run_smoke_tests(
     else:
         report("FAIL", "GET /api/v1/auth/oauth/providers", f"HTTP {code} ({err or body})")
 
-    # 4. Unauthenticated POST /api/v1/internal/scheduler/tick?run_crawler=false -> 401 (or 503)
+    # 4. Read-only GET /api/v1/chat/status check (unauth -> 401; SMOKE_STUDENT_TOKEN -> 200)
+    chat_status_url = f"{base_url}/api/v1/chat/status"
+    code, body, err = _request_json("GET", chat_status_url, timeout=timeout)
+    if code == 401:
+        report("PASS", "GET /api/v1/chat/status (unauth)", "HTTP 401 (student auth enforced)")
+    else:
+        report(
+            "FAIL",
+            "GET /api/v1/chat/status (unauth)",
+            f"Expected HTTP 401, got HTTP {code} ({err or body})",
+        )
+
+    smoke_student_token = (os.environ.get("SMOKE_STUDENT_TOKEN") or "").strip()
+    if smoke_student_token:
+        code, body, err = _request_json(
+            "GET",
+            chat_status_url,
+            headers={"Authorization": f"Bearer {smoke_student_token}"},
+            timeout=timeout,
+        )
+        if code == 200 and isinstance(body, dict) and isinstance(body.get("enabled"), bool):
+            enabled = body.get("enabled")
+            available = body.get("assistant_available")
+            ext_allowed = body.get("external_llm_allowed")
+            warming = body.get("warming_up")
+            level = "PASS" if enabled and available else "WARN"
+            report(
+                level,
+                "GET /api/v1/chat/status (student)",
+                f"HTTP 200 (enabled={enabled}, assistant_available={available}, "
+                f"external_llm_allowed={ext_allowed}, warming_up={warming})",
+            )
+        else:
+            report(
+                "FAIL",
+                "GET /api/v1/chat/status (student)",
+                f"HTTP {code} ({err or body})",
+            )
+
+    # 5. Unauthenticated POST /api/v1/internal/scheduler/tick?run_crawler=false -> 401 (or 503)
     tick_url = f"{base_url}/api/v1/internal/scheduler/tick?run_crawler=false"
     code, body, err = _request_json("POST", tick_url, timeout=timeout)
     if code == 401:

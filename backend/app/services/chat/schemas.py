@@ -159,6 +159,7 @@ class ChatMessageResponse(BaseModel):
     session_id: str
     blocks: list[ChatBlock]
     quick_replies: list[dict[str, str]] = Field(default_factory=list)
+    session_reset: bool = False
 
 
 class ChatStatusResponse(BaseModel):

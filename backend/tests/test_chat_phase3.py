@@ -423,13 +423,23 @@ async def test_chat_state_is_scoped_bounded_and_expires() -> None:
     first = await store.get_or_create("u1", None)
     await store.get_or_create("u1", None)
     third = await store.get_or_create("u1", None)
-    with pytest.raises(ChatStateError):
-        await store.get_or_create("u1", first.id)
+
+    # Evicted session_id recovers cleanly with a fresh session instead of 404.
+    recovered_evicted = await store.get_or_create("u1", first.id)
+    assert recovered_evicted.id != first.id
+    assert recovered_evicted.session_expired_reset is True
+    assert recovered_evicted.turn_limit_reset_notice is False
+
+    # Active session belonging to another user still fails closed (Rule 8).
     with pytest.raises(ChatStateError):
         await store.get_or_create("u2", third.id)
+
+    # TTL-expired session_id recovers cleanly with a fresh session.
     clock[0] = 20.0
-    with pytest.raises(ChatStateError):
-        await store.get_or_create("u1", third.id)
+    recovered_expired = await store.get_or_create("u1", third.id)
+    assert recovered_expired.id != third.id
+    assert recovered_expired.session_expired_reset is True
+    assert recovered_expired.turn_limit_reset_notice is False
 
 
 @pytest.mark.asyncio
@@ -440,8 +450,89 @@ async def test_chat_session_restarts_after_turn_limit() -> None:
     restarted = await store.get_or_create("u1", session.id)
     assert restarted.id != session.id
     assert restarted.turn_limit_reset_notice is True
-    with pytest.raises(ChatStateError):
-        await store.get_or_create("u1", session.id)
+    assert restarted.session_expired_reset is False
+
+    # Re-using the popped session ID recovers with an expired-session reset flag.
+    recovered = await store.get_or_create("u1", session.id)
+    assert recovered.id not in {session.id, restarted.id}
+    assert recovered.session_expired_reset is True
+    assert recovered.turn_limit_reset_notice is False
+
+
+@pytest.mark.asyncio
+async def test_unknown_session_id_recovers_gracefully_with_session_reset_flag(
+    async_client, async_db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.api.v1.endpoints import chat as chat_ep
+    from app.core.security import create_access_token
+
+    async with async_db() as db:
+        await _seed_sample_database(db)
+
+    monkeypatch.setattr(settings, "CHAT_ENABLED", True)
+    store = ChatStateStore()
+    orchestrator = ChatOrchestrator(ProviderRouter([FakeProvider([])]), store)
+    limiter = ChatRateLimiter(per_minute=100, per_day=100)
+    monkeypatch.setattr(chat_ep, "chat_orchestrator", orchestrator)
+    monkeypatch.setattr(chat_ep, "chat_state_store", store)
+    monkeypatch.setattr(chat_ep, "chat_rate_limiter", limiter)
+
+    headers = {"Authorization": f"Bearer {create_access_token('student-demo-123', role='student')}"}
+
+    # Unrecognized/stale session_id (e.g. after serverless cold start) recovers instead of 404.
+    recovered = await async_client.post(
+        "/api/v1/chat/messages",
+        json={"session_id": "stale-cold-start-id", "message": "Hi!"},
+        headers=headers,
+    )
+    assert recovered.status_code == 200
+    body = recovered.json()
+    assert body["session_reset"] is True
+    assert body["session_id"] and body["session_id"] != "stale-cold-start-id"
+
+    # Follow-up adopting the new session_id continues normally without resetting again.
+    followup = await async_client.post(
+        "/api/v1/chat/messages",
+        json={"session_id": body["session_id"], "message": "Thanks!"},
+        headers=headers,
+    )
+    assert followup.status_code == 200
+    followup_body = followup.json()
+    assert followup_body["session_id"] == body["session_id"]
+    assert followup_body["session_reset"] is False
+
+    # Explicit DELETE of an unknown session still returns 404.
+    deleted = await async_client.delete("/api/v1/chat/sessions/does-not-exist", headers=headers)
+    assert deleted.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_router_and_lifespan_skip_ollama_warmup_when_gemini_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app import main as app_main
+
+    monkeypatch.setattr(settings, "CHAT_ENABLED", True)
+    monkeypatch.setattr(settings, "CHAT_PROVIDER_ORDER", "gemini")
+    monkeypatch.setattr(settings, "CHAT_ALLOW_EXTERNAL_LLM", True)
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "test-gemini-key")
+
+    router = ProviderRouter()
+    assert [p.name for p in router.providers] == ["gemini"]
+    assert router.start_warmup() is None
+    assert router.is_warming_up is False
+    assert router.is_available() is True
+
+    warmup_called = False
+
+    def _fail_if_called():
+        nonlocal warmup_called
+        warmup_called = True
+
+    monkeypatch.setattr(app_main.chat_provider_router, "start_warmup", _fail_if_called)
+    async with app_main._lifespan(app_main.app):
+        pass
+    assert warmup_called is False
 
 
 @pytest.mark.asyncio

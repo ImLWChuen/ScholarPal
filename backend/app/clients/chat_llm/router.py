@@ -31,14 +31,21 @@ class ProviderRouter:
         clock=time.monotonic,
     ) -> None:
         if providers is None:
-            available: dict[str, ChatNLUProvider] = {"ollama": OllamaProvider()}
-            if settings.CHAT_ALLOW_EXTERNAL_LLM and settings.GEMINI_API_KEY:
-                available["gemini"] = GeminiProvider()
-            providers = [
-                available[name.strip()]
+            requested = [
+                name.strip().lower()
                 for name in settings.CHAT_PROVIDER_ORDER.split(",")
-                if name.strip() in available
+                if name.strip()
             ]
+            available: dict[str, ChatNLUProvider] = {}
+            if "ollama" in requested:
+                available["ollama"] = OllamaProvider()
+            if (
+                "gemini" in requested
+                and settings.CHAT_ALLOW_EXTERNAL_LLM
+                and settings.GEMINI_API_KEY
+            ):
+                available["gemini"] = GeminiProvider()
+            providers = [available[name] for name in requested if name in available]
         self.providers = list(providers)
         self.queue_limit = queue_limit
         self.wait_seconds = wait_seconds
