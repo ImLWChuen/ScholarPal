@@ -188,3 +188,59 @@ class SupportReportRead(BaseModel):
     reporter_email: str | None = None
     created_at: datetime
     updated_at: datetime
+
+
+# ---------------------------------------------------------------------------
+# Email Notification Preferences & Unsubscribe Schemas
+# ---------------------------------------------------------------------------
+EMAIL_PREFERENCE_FIELDS: tuple[str, ...] = (
+    "email_enabled",
+    "new_scholarships_digest",
+    "scholarship_updates",
+    "interview_alerts",
+    "deadline_reminders",
+    "offer_alerts",
+    "support_report_updates",
+    "admin_crawler_digest",
+    "admin_source_alerts",
+    "admin_support_reports",
+)
+
+
+class EmailPreferencesRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    email_enabled: bool = True
+    new_scholarships_digest: bool = True
+    scholarship_updates: bool = True
+    interview_alerts: bool = True
+    deadline_reminders: bool = True
+    offer_alerts: bool = True
+    support_report_updates: bool = True
+    admin_crawler_digest: bool = True
+    admin_source_alerts: bool = True
+    admin_support_reports: bool = True
+    updated_at: datetime | None = None
+
+
+class EmailPreferencesUpdate(BaseModel):
+    email_enabled: bool | None = None
+    new_scholarships_digest: bool | None = None
+    scholarship_updates: bool | None = None
+    interview_alerts: bool | None = None
+    deadline_reminders: bool | None = None
+    offer_alerts: bool | None = None
+    support_report_updates: bool | None = None
+    admin_crawler_digest: bool | None = None
+    admin_source_alerts: bool | None = None
+    admin_support_reports: bool | None = None
+
+    @model_validator(mode="after")
+    def validate_non_nullable_fields(self) -> EmailPreferencesUpdate:
+        return reject_explicit_nulls(self, EMAIL_PREFERENCE_FIELDS)
+
+
+class EmailUnsubscribeResponse(BaseModel):
+    unsubscribed: bool
+    category: str
+    message: str

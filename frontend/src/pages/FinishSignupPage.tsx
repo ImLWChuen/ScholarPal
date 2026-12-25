@@ -17,11 +17,16 @@ export const FinishSignupPage: React.FC = () => {
   const provider = searchParams.get("provider") || "";
   const email = searchParams.get("email") || "";
   const initialName = searchParams.get("name") || "";
+  const mode = searchParams.get("mode") || "signup";
+  const isTermsUpdate = mode === "terms_update";
+  const isApplePrivateRelay = email.toLowerCase().endsWith("@privaterelay.appleid.com");
 
   const savedDraft = (() => {
     try {
       const raw = sessionStorage.getItem(FINISH_DRAFT_KEY);
-      return raw ? (JSON.parse(raw) as { token?: string; fullName?: string; acceptTerms?: boolean }) : null;
+      return raw
+        ? (JSON.parse(raw) as { token?: string; fullName?: string; acceptTerms?: boolean })
+        : null;
     } catch {
       return null;
     }
@@ -36,14 +41,18 @@ export const FinishSignupPage: React.FC = () => {
     savedDraft?.token === token ? Boolean(savedDraft.acceptTerms) : false
   );
   const [termsError, setTermsError] = useState<string | null>(null);
-  const [apiError, setApiError] = useState<string | null>(null);
+  const [apiError, setApiError] = useState<string | null>(
+    token ? null : "Your sign-in session link is missing or expired. Please sign in again."
+  );
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
     if (isAuthenticated && user) {
-      navigate(user.role === "administrator" ? "/admin" : "/profile", { replace: true });
+      const destination =
+        user.role === "administrator" ? "/admin" : isTermsUpdate ? "/dashboard" : "/profile";
+      navigate(destination, { replace: true });
     }
-  }, [isAuthenticated, user, navigate]);
+  }, [isAuthenticated, user, isTermsUpdate, navigate]);
 
   useEffect(() => {
     if (!token) return;
@@ -70,7 +79,11 @@ export const FinishSignupPage: React.FC = () => {
     }
 
     if (!acceptTerms) {
-      setTermsError("You must agree to the Terms of Service to create your account.");
+      setTermsError(
+        isTermsUpdate
+          ? "Please review and accept the updated Terms of Service to continue."
+          : "You must agree to the Terms of Service to create your account."
+      );
       return;
     }
 
@@ -78,7 +91,7 @@ export const FinishSignupPage: React.FC = () => {
     try {
       const createdUser = await completeOAuthRegistration(
         token,
-        fullName.trim() || undefined,
+        isTermsUpdate ? undefined : fullName.trim() || undefined,
         true
       );
       try {
@@ -86,12 +99,18 @@ export const FinishSignupPage: React.FC = () => {
       } catch {
         // Ignore
       }
-      navigate(createdUser.role === "administrator" ? "/admin" : "/profile", { replace: true });
+      const destination =
+        createdUser.role === "administrator"
+          ? "/admin"
+          : isTermsUpdate
+            ? "/dashboard"
+            : "/profile";
+      navigate(destination, { replace: true });
     } catch (err) {
       if (err instanceof ApiError) {
         setApiError(err.message);
       } else {
-        setApiError("Unable to complete registration right now. Please try again.");
+        setApiError("Unable to complete sign-in right now. Please try again.");
       }
     } finally {
       setIsSubmitting(false);
@@ -142,7 +161,11 @@ export const FinishSignupPage: React.FC = () => {
               alt="ScholarPal"
               className="signin-brand-logo"
             />
-            <h1 className="signin-heading">Finish creating your account</h1>
+            <h1 className="signin-heading">
+              {isTermsUpdate
+                ? "Review updated Terms of Service"
+                : "Finish creating your account"}
+            </h1>
             <p className="signin-supporting-text">
               Continuing with {providerLabel}
               {email ? (
@@ -151,8 +174,18 @@ export const FinishSignupPage: React.FC = () => {
                   as <strong>{email}</strong>
                 </>
               ) : null}
-              . Confirm your details and accept the Terms to open your student workspace.
+              .{" "}
+              {isTermsUpdate
+                ? "Please accept the latest Terms of Service to continue to your workspace."
+                : "Confirm your details and accept the Terms to open your student workspace."}
             </p>
+
+            {isApplePrivateRelay && (
+              <p className="signin-supporting-text" style={{ marginTop: "-0.35rem" }}>
+                Apple Hide My Email is supported — ScholarPal deadline reminders and account
+                notices will forward safely through Apple Private Relay.
+              </p>
+            )}
 
             {apiError && (
               <div className="signin-error-banner" role="alert" aria-live="assertive">
@@ -162,22 +195,24 @@ export const FinishSignupPage: React.FC = () => {
             )}
 
             <form onSubmit={handleSubmit} noValidate className="signin-form">
-              <div className="signin-field">
-                <label htmlFor="finish-full-name" className="signin-label">
-                  Full name
-                </label>
-                <input
-                  id="finish-full-name"
-                  name="fullName"
-                  type="text"
-                  autoComplete="name"
-                  value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
-                  placeholder="Enter your full name"
-                  className="signin-input"
-                  disabled={isSubmitting}
-                />
-              </div>
+              {!isTermsUpdate && (
+                <div className="signin-field">
+                  <label htmlFor="finish-full-name" className="signin-label">
+                    Full name
+                  </label>
+                  <input
+                    id="finish-full-name"
+                    name="fullName"
+                    type="text"
+                    autoComplete="name"
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    placeholder="Enter your full name"
+                    className="signin-input"
+                    disabled={isSubmitting || !token}
+                  />
+                </div>
+              )}
 
               <TermsAcceptanceBlock
                 checkboxId="finish-accept-terms"
@@ -187,11 +222,21 @@ export const FinishSignupPage: React.FC = () => {
                   if (termsError) setTermsError(null);
                 }}
                 error={termsError}
-                disabled={isSubmitting}
+                disabled={isSubmitting || !token}
               />
 
-              <button type="submit" className="signin-submit-btn" disabled={isSubmitting}>
-                {isSubmitting ? "Creating account…" : "Create student account"}
+              <button
+                type="submit"
+                className="signin-submit-btn"
+                disabled={isSubmitting || !token}
+              >
+                {isSubmitting
+                  ? isTermsUpdate
+                    ? "Continuing…"
+                    : "Creating account…"
+                  : isTermsUpdate
+                    ? "Accept & continue"
+                    : "Create student account"}
               </button>
             </form>
 

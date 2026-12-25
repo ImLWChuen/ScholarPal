@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -25,7 +26,9 @@ from app.repositories import (
     notification_repository,
 )
 from app.repositories.audit_repository import audit_log_repository
+from app.services.email_notification_service import enqueue_interview_email
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 INACTIVE_INTERVIEW_STATUSES = {"cancelled", "completed"}
@@ -152,6 +155,25 @@ async def create_interview(
         db, user_id=current_user.id
     )
     serialized = _serialize_interview(hydrated or created, all_interviews)
+    try:
+        await enqueue_interview_email(
+            db,
+            user=current_user,
+            event_type="created",
+            interview_id=serialized.id,
+            scholarship_title=serialized.scholarship_title,
+            round_name=serialized.round_name,
+            scheduled_at=serialized.scheduled_at,
+            duration_minutes=serialized.duration_minutes,
+            interview_format=serialized.format,
+            location_or_link=serialized.location_or_link,
+            status_label=serialized.status,
+            idempotency_key=f"interview_created:{serialized.id}",
+            flush_now=True,
+        )
+    except Exception:
+        logger.exception("Failed enqueuing interview confirmation email for %s", serialized.id)
+
     if serialized.has_conflict:
         await notification_repository.create(
             db,
@@ -169,6 +191,25 @@ async def create_interview(
                 is_read=False,
             ),
         )
+        try:
+            conflict_sig = ",".join(sorted(serialized.conflicting_interview_ids))
+            await enqueue_interview_email(
+                db,
+                user=current_user,
+                event_type="conflict",
+                interview_id=serialized.id,
+                scholarship_title=serialized.scholarship_title,
+                round_name=serialized.round_name,
+                scheduled_at=serialized.scheduled_at,
+                duration_minutes=serialized.duration_minutes,
+                interview_format=serialized.format,
+                location_or_link=serialized.location_or_link,
+                status_label=serialized.status,
+                idempotency_key=f"interview_conflict:{serialized.id}:{conflict_sig}",
+                flush_now=True,
+            )
+        except Exception:
+            logger.exception("Failed enqueuing interview conflict email for %s", serialized.id)
     return serialized
 
 
@@ -291,6 +332,49 @@ async def update_interview(
                 is_read=False,
             ),
         )
+        try:
+            await enqueue_interview_email(
+                db,
+                user=current_user,
+                event_type="rescheduled",
+                interview_id=serialized.id,
+                scholarship_title=serialized.scholarship_title,
+                round_name=serialized.round_name,
+                scheduled_at=serialized.scheduled_at,
+                duration_minutes=serialized.duration_minutes,
+                interview_format=serialized.format,
+                location_or_link=serialized.location_or_link,
+                status_label=serialized.status,
+                idempotency_key=(
+                    f"interview_rescheduled:{serialized.id}:{after_snapshot['scheduled_at']}"
+                ),
+                flush_now=True,
+            )
+        except Exception:
+            logger.exception("Failed enqueuing interview rescheduled email for %s", serialized.id)
+    elif before_snapshot["status"] != after_snapshot["status"]:
+        try:
+            await enqueue_interview_email(
+                db,
+                user=current_user,
+                event_type="status_changed",
+                interview_id=serialized.id,
+                scholarship_title=serialized.scholarship_title,
+                round_name=serialized.round_name,
+                scheduled_at=serialized.scheduled_at,
+                duration_minutes=serialized.duration_minutes,
+                interview_format=serialized.format,
+                location_or_link=serialized.location_or_link,
+                status_label=serialized.status,
+                idempotency_key=(
+                    f"interview_status:{serialized.id}:{after_snapshot['status']}:"
+                    f"{after_snapshot['scheduled_at']}"
+                ),
+                flush_now=True,
+            )
+        except Exception:
+            logger.exception("Failed enqueuing interview status email for %s", serialized.id)
+
     if before_snapshot != after_snapshot and serialized.has_conflict:
         await notification_repository.create(
             db,
@@ -308,6 +392,28 @@ async def update_interview(
                 is_read=False,
             ),
         )
+        try:
+            conflict_sig = ",".join(sorted(serialized.conflicting_interview_ids))
+            await enqueue_interview_email(
+                db,
+                user=current_user,
+                event_type="conflict",
+                interview_id=serialized.id,
+                scholarship_title=serialized.scholarship_title,
+                round_name=serialized.round_name,
+                scheduled_at=serialized.scheduled_at,
+                duration_minutes=serialized.duration_minutes,
+                interview_format=serialized.format,
+                location_or_link=serialized.location_or_link,
+                status_label=serialized.status,
+                idempotency_key=(
+                    f"interview_conflict:{serialized.id}:{after_snapshot['scheduled_at']}:"
+                    f"{conflict_sig}"
+                ),
+                flush_now=True,
+            )
+        except Exception:
+            logger.exception("Failed enqueuing interview conflict email for %s", serialized.id)
     return serialized
 
 

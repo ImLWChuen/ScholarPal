@@ -605,6 +605,7 @@ class IngestionService(BaseService[RetrievalRepository]):
             source_documents=source_documents,
             retrieved_at=retrieved_at,
         )
+        prev_consecutive_failures = int(source.consecutive_failures or 0)
         try:
             db.add(entry)
             await db.flush()
@@ -634,6 +635,23 @@ class IngestionService(BaseService[RetrievalRepository]):
                     db, source, existing.url, attempted_at=existing.retrieved_at
                 )
             return existing
+
+        try:
+            from app.services.email_notification_service import enqueue_admin_source_alert
+
+            await enqueue_admin_source_alert(
+                db,
+                source=source,
+                outcome=resolved_outcome,
+                consecutive_failures=int(source.consecutive_failures or 0),
+                prev_consecutive_failures=prev_consecutive_failures,
+                error_summary=error_message,
+                now=retrieved_at,
+            )
+        except Exception:
+            logging.getLogger(__name__).exception(
+                "Failed enqueuing source health alert for source '%s'", source.id
+            )
 
         return entry
 

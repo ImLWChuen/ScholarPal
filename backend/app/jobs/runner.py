@@ -13,6 +13,7 @@ import time
 from app.core.config import settings
 from app.core.db import AsyncSessionLocal
 from app.jobs.scheduler import audit_freshness_job, trigger_crawler_sync_job
+from app.services.email_notification_service import process_email_outbox_job
 from app.services.portal_registry import sync_portal_registry_to_db
 from app.services.reassessment_service import reconcile_unreassessed_versions_job
 from app.services.reminder_service import process_reminders_job
@@ -99,6 +100,12 @@ class SchedulerRunner:
 
                 # 4. Trigger crawler sync without blocking heartbeat
                 self._dispatch_crawler_sync()
+
+                # 5. Deliver queued transactional and digest emails
+                try:
+                    await process_email_outbox_job()
+                except Exception:
+                    logger.exception("Email outbox processing job failed")
 
                 self.touch_heartbeat()
                 logger.info(f"--- Scheduler iteration #{iteration} completed ---")

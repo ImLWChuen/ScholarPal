@@ -17,6 +17,7 @@ import { ForgotPasswordPage } from "../pages/ForgotPasswordPage";
 import { ResetPasswordPage } from "../pages/ResetPasswordPage";
 import { TermsOfServicePage } from "../pages/TermsOfServicePage";
 import { PrivacyNoticePage } from "../pages/PrivacyNoticePage";
+import { UnsubscribePage } from "../pages/UnsubscribePage";
 import { NotFoundPage } from "../pages/NotFoundPage";
 import { EligibilityPage } from "../pages/EligibilityPage";
 import { ReportPage } from "../pages/ReportPage";
@@ -52,6 +53,10 @@ export const router = createBrowserRouter([
   {
     path: "/privacy",
     element: <PrivacyNoticePage />,
+  },
+  {
+    path: "/unsubscribe",
+    element: <UnsubscribePage />,
   },
   {
     element: <Layout />,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from typing import Any
 
@@ -34,6 +35,7 @@ from app.jobs.scheduler import (
 )
 from app.repositories.audit_repository import audit_log_repository
 from app.repositories.retrieval_repository import retrieval_repository
+from app.services.email_notification_service import enqueue_admin_crawl_digest
 from app.services.manual_import import (
     MAX_PDF_UPLOAD_BYTES,
     ManualImportError,
@@ -44,6 +46,7 @@ from app.services.manual_import import (
 )
 from app.services.portal_registry import sync_portal_registry_to_db
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
@@ -335,6 +338,18 @@ async def manual_import_url(
         },
         ip_address=get_client_ip(request),
     )
+    if result.created_version_ids or result.clarification_ids:
+        try:
+            await enqueue_admin_crawl_digest(
+                db,
+                run_batch_id=f"manual_{result.retrieval_id}",
+                crawled_source_ids=[source.id],
+                created_version_ids=result.created_version_ids,
+                created_clarification_ids=result.clarification_ids,
+                trigger_label="Manual URL import",
+            )
+        except Exception:
+            logger.exception("Failed enqueuing admin digest after manual URL import")
     return result
 
 
@@ -393,6 +408,18 @@ async def manual_import_snapshot(
         },
         ip_address=get_client_ip(request),
     )
+    if result.created_version_ids or result.clarification_ids:
+        try:
+            await enqueue_admin_crawl_digest(
+                db,
+                run_batch_id=f"manual_{result.retrieval_id}",
+                crawled_source_ids=[source.id],
+                created_version_ids=result.created_version_ids,
+                created_clarification_ids=result.clarification_ids,
+                trigger_label="Manual snapshot import",
+            )
+        except Exception:
+            logger.exception("Failed enqueuing admin digest after manual snapshot import")
     return result
 
 
@@ -459,6 +486,18 @@ async def manual_import_pdf(
         },
         ip_address=get_client_ip(request),
     )
+    if result.created_version_ids or result.clarification_ids:
+        try:
+            await enqueue_admin_crawl_digest(
+                db,
+                run_batch_id=f"manual_{result.retrieval_id}",
+                crawled_source_ids=[source.id],
+                created_version_ids=result.created_version_ids,
+                created_clarification_ids=result.clarification_ids,
+                trigger_label="Manual PDF import",
+            )
+        except Exception:
+            logger.exception("Failed enqueuing admin digest after manual PDF import")
     return result
 
 

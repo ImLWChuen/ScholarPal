@@ -3,20 +3,91 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_db, require_student
+from app.api.deps import get_current_user, get_db, require_student
 from app.domain.audit_notifications.models import Notification
 from app.domain.audit_notifications.schemas import (
+    EmailPreferencesRead,
+    EmailPreferencesUpdate,
+    EmailUnsubscribeResponse,
     NotificationCreate,
     NotificationRead,
     NotificationUpdate,
 )
 from app.domain.profile_preparation.models import User
 from app.repositories import notification_repository
+from app.services.email_notification_service import (
+    apply_unsubscribe_token,
+    get_user_email_preferences,
+    update_user_email_preferences,
+)
 
 router = APIRouter()
+
+
+@router.get("/preferences", response_model=EmailPreferencesRead)
+async def get_my_email_preferences(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Return authenticated user's own email notification preferences (Rule 8)."""
+    return await get_user_email_preferences(db, current_user.id)
+
+
+@router.patch("/preferences", response_model=EmailPreferencesRead)
+async def patch_my_email_preferences(
+    payload: EmailPreferencesUpdate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Update authenticated user's own email notification preferences (Rule 8)."""
+    updates = payload.model_dump(exclude_unset=True)
+    return await update_user_email_preferences(db, current_user.id, updates)
+
+
+@router.get("/unsubscribe", response_model=EmailUnsubscribeResponse)
+@router.post("/unsubscribe", response_model=EmailUnsubscribeResponse)
+async def unsubscribe_email_notifications(
+    request: Request,
+    token: str | None = Query(default=None, min_length=1),
+    db: AsyncSession = Depends(get_db),
+) -> EmailUnsubscribeResponse:
+    """
+    Signed stateless one-click unsubscribe endpoint (supports RFC 8058 POST
+    `List-Unsubscribe=One-Click` and browser/API GET/POST with `?token=...`).
+    Security alerts cannot be unsubscribed.
+    """
+    resolved_token = (token or "").strip()
+    if not resolved_token and request.method == "POST":
+        content_type = (request.headers.get("content-type") or "").lower()
+        if "application/json" in content_type:
+            try:
+                body = await request.json()
+                if isinstance(body, dict) and isinstance(body.get("token"), str):
+                    resolved_token = body["token"].strip()
+            except ValueError:
+                pass
+    if not resolved_token:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Missing unsubscribe token.",
+        )
+
+    try:
+        category, message = await apply_unsubscribe_token(db, resolved_token)
+    except ValueError as err:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(err),
+        ) from err
+
+    return EmailUnsubscribeResponse(
+        unsubscribed=True,
+        category=category,
+        message=message,
+    )
 
 
 @router.get("", response_model=list[NotificationRead])

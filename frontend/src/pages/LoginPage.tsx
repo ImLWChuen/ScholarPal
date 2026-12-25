@@ -61,6 +61,7 @@ export const LoginPage: React.FC = () => {
   const [fieldErrors, setFieldErrors] = useState<{ email?: string; password?: string }>({});
   const [apiError, setApiError] = useState<string | null>(oauthErrorParam);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isRetryingOAuth, setIsRetryingOAuth] = useState(false);
 
   useEffect(() => {
     if (oauthErrorParam) {
@@ -146,7 +147,9 @@ export const LoginPage: React.FC = () => {
   };
 
   const handleRetryOAuth = () => {
+    if (isRetryingOAuth) return;
     if (oauthProviderParam === "google" || oauthProviderParam === "apple") {
+      setIsRetryingOAuth(true);
       window.location.assign(getOAuthLoginUrl(oauthProviderParam, requestedFrom));
       return;
     }
@@ -273,9 +276,10 @@ export const LoginPage: React.FC = () => {
                           type="button"
                           className="signin-retry-btn"
                           onClick={handleRetryOAuth}
+                          disabled={isRetryingOAuth}
                         >
                           <RotateCcw size={13} aria-hidden="true" />
-                          <span>Try again</span>
+                          <span>{isRetryingOAuth ? "Redirecting…" : "Try again"}</span>
                         </button>
                       )}
                     </div>

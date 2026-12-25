@@ -84,3 +84,10 @@ class OAuthCompleteRegistrationRequest(BaseModel):
     accept_terms: bool = Field(
         ..., description="Explicit acceptance of ScholarPal Terms of Service"
     )
+
+
+class OAuthProvidersStatusResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    google: bool = Field(..., description="Whether Sign in with Google is configured")
+    apple: bool = Field(..., description="Whether Sign in with Apple is configured")

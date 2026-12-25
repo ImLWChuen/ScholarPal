@@ -20,9 +20,10 @@ from app.domain.eligibility_impact.models import Requirement
 from app.domain.eligibility_impact.registry import ProfileView, RequirementView
 from app.domain.extraction_review.models import RequiredDocument
 from app.domain.profile_preparation.models import StudentProfile
-from app.domain.scholarship_discovery.models import ScholarshipVersion, VersionStatus
+from app.domain.scholarship_discovery.models import Scholarship, ScholarshipVersion, VersionStatus
 from app.repositories.audit_repository import audit_log_repository
 from app.services.eligibility_service import compare_profiles
+from app.services.email_notification_service import enqueue_scholarship_update_email
 from app.services.reminder_service import suppress_pending_deadline_reminders
 
 logger = logging.getLogger(__name__)
@@ -214,6 +215,7 @@ async def reassess_after_publish(
         new.status == VersionStatus.ARCHIVED.value and new.approved_at is not None
     ):
         return True
+    scholarship = await db.get(Scholarship, scholarship_id)
     old = await _publication_baseline(db, new)
     version_ids = [version.id for version in (old, new) if version is not None]
     reqs_by_version: dict[str, list[Requirement]] = defaultdict(list)
@@ -304,6 +306,21 @@ async def reassess_after_publish(
                             reference_url=reference,
                         )
                     )
+                    if (
+                        scholarship is not None
+                        and not scholarship.is_demo
+                        and scholarship.status != "demo"
+                    ):
+                        await enqueue_scholarship_update_email(
+                            db,
+                            user_id=user_id,
+                            scholarship_id=scholarship_id,
+                            scholarship_title=new.title or scholarship.title,
+                            provider=scholarship.provider,
+                            official_portal_url=scholarship.official_portal_url,
+                            new_version_id=new_version_id,
+                            changes=student_changes,
+                        )
                 task_key = f"reassess:version:{new_version_id}"
                 deadline_changed = old is not None and old.deadline != new.deadline
                 published_cutoff = new.approved_at or new.created_at

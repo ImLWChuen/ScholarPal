@@ -176,10 +176,9 @@ def create_scholar_async_engine(
 ) -> AsyncEngine:
     target_url = database_url or settings.DATABASE_URL
     target_echo = (settings.ENVIRONMENT == "development") if echo is None else echo
+    vercel_env = (os.getenv("VERCEL") or "").strip().lower() in {"1", "true", "yes"}
     effective_null_pool = (
-        use_null_pool
-        if use_null_pool is not None
-        else (settings.DB_USE_NULL_POOL or bool(os.getenv("VERCEL")))
+        use_null_pool if use_null_pool is not None else (settings.DB_USE_NULL_POOL or vercel_env)
     )
     clean_url, engine_kwargs = build_async_engine_config(
         target_url,

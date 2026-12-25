@@ -149,6 +149,20 @@ def test_crawler_service_crawl_auth_including_non_ascii_and_validation(monkeypat
     assert status == 400
     assert "not allowed" in json.loads(raw.decode("utf-8"))["error"]
 
+    # Production environment rejects dev placeholder / weak INGESTION_API_KEY with 503
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.setenv("INGESTION_API_KEY", "dev-internal-ingestion-key")
+    status, _h, raw = asyncio.run(
+        _call_asgi(
+            "POST",
+            "/crawl",
+            body=json.dumps({"source_id": "s1", "spider_name": "yayasan_khazanah"}).encode(),
+            headers={"X-Ingestion-Token": "dev-internal-ingestion-key"},
+        )
+    )
+    assert status == 503
+    assert "strong production secret" in json.loads(raw.decode("utf-8"))["error"]
+
 
 def test_crawler_service_streams_ndjson_events_incrementally(monkeypatch):
     monkeypatch.setenv("INGESTION_API_KEY", "test-secret-token")

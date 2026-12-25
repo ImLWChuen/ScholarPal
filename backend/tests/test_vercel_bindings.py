@@ -107,16 +107,27 @@ def test_vercel_json_services_rewrites_and_bindings():
     assert {"source": "/api/(.*)", "destination": {"service": "backend"}} in rewrites
     assert {"source": "/health", "destination": {"service": "backend"}} in rewrites
 
-    # Validate Fluid Compute, co-located region, and aligned hourly MYT schedule
+    # Validate Fluid Compute, co-located region, and Vercel Hobby daily MYT schedule
     assert config["fluid"] is True
     assert config["regions"] == ["dub1"]
     schedules = config["schedules"]
-    assert schedules["freshness-and-reminders"]["schedule"] == "0 * * * *"
+    assert schedules["freshness-and-reminders"]["schedule"] == "0 2 * * *"
     assert schedules["freshness-and-reminders"]["timezone"] == "Asia/Kuala_Lumpur"
     assert (
         schedules["freshness-and-reminders"]["path"]
         == "/api/v1/internal/scheduler/tick?run_crawler=true"
     )
+
+    # Validate optional lightweight GitHub Actions scheduler workflow (staggered off Vercel crawl)
+    gh_workflow = REPO_ROOT / ".github" / "workflows" / "scheduler-tick.yml"
+    assert gh_workflow.is_file()
+    gh_text = gh_workflow.read_text(encoding="utf-8")
+    assert 'cron: "15 */2 * * *"' in gh_text
+    assert "/api/v1/internal/scheduler/tick?run_crawler=false" in gh_text
+    assert "--retry 2" in gh_text
+    assert "https://*" in gh_text
+    assert "CRON_SECRET" in gh_text
+    assert "APP_BASE_URL" in gh_text
 
 
 def test_bundled_portal_registry_matches_crawler_registry():
@@ -329,6 +340,25 @@ async def test_internal_scheduler_tick_auth_non_ascii_and_execution(monkeypatch)
         async def _fake_session():
             yield object()
 
+        call_order: list[str] = []
+
+        async def _fake_outbox(*args, **kwargs):
+            call_order.append("outbox")
+            return {
+                "emails_sent": 2,
+                "emails_failed": 0,
+                "emails_skipped": 1,
+                "outbox_pending": 0,
+            }
+
+        async def _fake_crawl(*args, **kwargs):
+            call_order.append("crawl")
+            return ["src-1"]
+
+        async def _fake_digest(*args, **kwargs):
+            call_order.append("crawl_digest")
+            return 1
+
         with (
             patch(
                 "app.api.v1.endpoints.internal_scheduler.AsyncSessionLocal",
@@ -352,8 +382,16 @@ async def test_internal_scheduler_tick_auth_non_ascii_and_execution(monkeypatch)
             ) as mock_rem,
             patch(
                 "app.api.v1.endpoints.internal_scheduler.trigger_crawler_sync_job",
-                new=AsyncMock(return_value=["src-1"]),
+                new=AsyncMock(side_effect=_fake_crawl),
             ) as mock_crawl,
+            patch(
+                "app.api.v1.endpoints.internal_scheduler.enqueue_admin_crawl_digest",
+                new=AsyncMock(side_effect=_fake_digest),
+            ) as mock_crawl_digest,
+            patch(
+                "app.api.v1.endpoints.internal_scheduler.process_email_outbox_job",
+                new=AsyncMock(side_effect=_fake_outbox),
+            ) as mock_outbox,
         ):
             resp_ok = await client.post(
                 "/api/v1/internal/scheduler/tick",
@@ -369,20 +407,53 @@ async def test_internal_scheduler_tick_auth_non_ascii_and_execution(monkeypatch)
             assert body["execution_id"] == "exec-abc"
             assert body["registry_sync"] == {"inserted": 0, "preserved": 11}
             assert body["run_crawler"] is False
+            assert body["run_outbox_only"] is False
+            assert body["emails_sent"] == 2
+            assert body["emails_failed"] == 0
+            assert body["emails_skipped"] == 1
+            assert body["outbox_pending"] == 0
             mock_sync.assert_awaited_once()
             mock_fresh.assert_awaited_once()
             mock_reassess.assert_awaited_once()
             mock_rem.assert_awaited_once()
             mock_crawl.assert_not_awaited()
+            mock_crawl_digest.assert_not_awaited()
+            mock_outbox.assert_awaited_once()
 
-            # 4. With run_crawler=true, also dispatches crawler sync
+            # 4. With run_crawler=true: flushes outbox BEFORE crawling AND again AFTER crawl digest
+            call_order.clear()
             resp_crawl = await client.post(
                 "/api/v1/internal/scheduler/tick?run_crawler=true",
                 headers={"Authorization": "Bearer super-secret-cron-token-123456"},
             )
             assert resp_crawl.status_code == 200
-            assert resp_crawl.json()["crawled_sources"] == ["src-1"]
-            mock_crawl.assert_awaited_once()
+            crawl_body = resp_crawl.json()
+            assert crawl_body["crawled_sources"] == ["src-1"]
+            assert crawl_body["emails_sent"] == 4
+            assert crawl_body["emails_skipped"] == 2
+            assert call_order == ["outbox", "crawl", "crawl_digest", "outbox"]
+
+            # 5. With run_outbox_only=true: skips maintenance + crawler and only flushes outbox
+            mock_sync.reset_mock()
+            mock_fresh.reset_mock()
+            mock_reassess.reset_mock()
+            mock_rem.reset_mock()
+            mock_crawl.reset_mock()
+            mock_outbox.reset_mock()
+            resp_outbox = await client.post(
+                "/api/v1/internal/scheduler/tick?run_outbox_only=true&run_crawler=true",
+                headers={"Authorization": "Bearer super-secret-cron-token-123456"},
+            )
+            assert resp_outbox.status_code == 200
+            outbox_body = resp_outbox.json()
+            assert outbox_body["run_outbox_only"] is True
+            assert outbox_body["run_crawler"] is False
+            mock_sync.assert_not_awaited()
+            mock_fresh.assert_not_awaited()
+            mock_reassess.assert_not_awaited()
+            mock_rem.assert_not_awaited()
+            mock_crawl.assert_not_awaited()
+            mock_outbox.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -442,3 +513,87 @@ async def test_admin_crawl_run_status_falls_back_to_persisted_db_last_crawl_run(
     assert data["run_id"] == "run_crossworker1"
     assert data["status"] == "completed"
     assert data["outcome"] == "success_with_items"
+
+
+@pytest.mark.asyncio
+async def test_ingestion_endpoint_rejects_non_ascii_token_with_401():
+    transport = ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.post(
+            "/api/v1/ingestion/retrievals",
+            headers=[(b"x-ingestion-token", b"bad-tok\xe9n")],
+            json={"source_id": "src-1", "url": "https://example.my", "status": "failed"},
+        )
+    assert resp.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_trigger_crawler_sync_job_enforces_timeout_headroom_and_rule4(async_db):
+    import asyncio
+    from datetime import UTC, datetime
+
+    from sqlalchemy import select
+
+    from app.core.config import Settings
+    from app.domain.scholarship_discovery.models import Retrieval, Scholarship
+    from app.domain.shared_enums import CrawlMode, CrawlOutcome, FreshnessStatus, RecordOrigin
+    from app.jobs.scheduler import CrawlLaunchResult, trigger_crawler_sync_job
+
+    # Default crawler timeout stays well under Vercel Hobby's 300s maxDuration
+    default_cfg = Settings(_env_file=None, ENVIRONMENT="development")
+    assert default_cfg.CRAWLER_REQUEST_TIMEOUT_SECONDS <= 240.0
+
+    async with async_db() as db:
+        db.add(
+            Source(
+                id="src-timeout-r4",
+                portal_key="timeout_r4",
+                name="Timeout Test Portal",
+                base_url="https://timeout.example.my",
+                spider_name="yayasan_khazanah",
+                crawl_mode=CrawlMode.AUTOMATED.value,
+                schedule="0 2 * * *",
+                is_active=True,
+                last_retrieved_at=None,
+            )
+        )
+        await db.flush()
+        db.add(
+            Scholarship(
+                id="sch-timeout-r4",
+                source_id="src-timeout-r4",
+                title="Preserved Scholarship",
+                provider="Timeout Test Portal",
+                official_portal_url="https://timeout.example.my/apply",
+                status="open",
+                application_status="open",
+                freshness=FreshnessStatus.VERIFIED.value,
+                record_origin=RecordOrigin.LIVE_CRAWL.value,
+            )
+        )
+        await db.commit()
+
+    async def _hanging_launcher(_source: Source) -> CrawlLaunchResult:
+        await asyncio.sleep(5.0)
+        return CrawlLaunchResult(exit_code=0)
+
+    launched = await trigger_crawler_sync_job(
+        session_factory=async_db,
+        spider_launcher=_hanging_launcher,
+        now=datetime(2026, 12, 24, 2, 0, 0, tzinfo=UTC),
+        available_spiders={"yayasan_khazanah"},
+        crawl_timeout_seconds=0.05,
+    )
+    assert launched == ["src-timeout-r4"]
+
+    async with async_db() as db:
+        src = await db.get(Source, "src-timeout-r4")
+        sch = await db.get(Scholarship, "sch-timeout-r4")
+        ret = await db.scalar(select(Retrieval).where(Retrieval.source_id == "src-timeout-r4"))
+        assert src is not None and src.active_run_id is None
+        assert ret is not None and ret.outcome == CrawlOutcome.TIMEOUT.value
+        # Rule 4: timeout preserves open scholarship and marks freshness uncertain (never closed)
+        assert sch is not None
+        assert sch.status == "open"
+        assert sch.application_status == "open"
+        assert sch.freshness == FreshnessStatus.UNCERTAIN.value

@@ -113,11 +113,12 @@ async def require_ingestion_service(
     Raises 401 when the X-Ingestion-Token header is missing or does not match
     settings.INGESTION_API_KEY.
     """
-    expected = settings.INGESTION_API_KEY
+    expected = (settings.INGESTION_API_KEY or "").strip()
+    supplied = (x_ingestion_token or "").strip()
     if (
-        not x_ingestion_token
+        not supplied
         or not expected
-        or not hmac.compare_digest(x_ingestion_token, expected)
+        or not hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8"))
     ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

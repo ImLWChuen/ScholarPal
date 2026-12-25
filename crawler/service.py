@@ -60,8 +60,33 @@ def discover_allowed_spiders(spiders_dir: Path = SPIDERS_DIR) -> set[str]:
     return names
 
 
+_WEAK_TOKEN_MARKERS = (
+    "change-this",
+    "placeholder",
+    "example",
+    "dev-internal",
+    "your-secret",
+    "super-secret-key",
+    "changeme",
+)
+
+
 def _expected_token() -> str:
     return (os.getenv("BACKEND_INGESTION_TOKEN") or os.getenv("INGESTION_API_KEY") or "").strip()
+
+
+def _is_non_dev_environment() -> bool:
+    env_name = (os.getenv("ENVIRONMENT") or "").strip().lower()
+    return bool(env_name) and env_name not in {"development", "dev", "test", "testing"}
+
+
+def _is_weak_production_token(token: str) -> bool:
+    lowered = token.strip().lower()
+    return (
+        len(token) < 32
+        or len(set(token)) < 8
+        or any(marker in lowered for marker in _WEAK_TOKEN_MARKERS)
+    )
 
 
 def _tokens_match(supplied: str, expected: str) -> bool:
@@ -332,6 +357,16 @@ async def app(
                 send,
                 503,
                 {"exit_code": 1, "error": "Crawler ingestion token is not configured."},
+            )
+            return
+        if _is_non_dev_environment() and _is_weak_production_token(expected):
+            await _send_json(
+                send,
+                503,
+                {
+                    "exit_code": 1,
+                    "error": "Crawler ingestion token must be a strong production secret.",
+                },
             )
             return
 

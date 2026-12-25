@@ -19,13 +19,15 @@ from app.core.db import AsyncSessionLocal
 from app.domain.applications_interviews.models import (
     Application,
     ApplicationStage,
+    AwardOffer,
     Interview,
 )
 from app.domain.audit_notifications.models import AuditLog, Notification, Reminder
 from app.domain.scholarship_discovery.models import Scholarship
-from app.domain.shared_enums import ApplicationStatus
+from app.domain.shared_enums import ApplicationStatus, DeadlineType
 from app.repositories.base import with_row_lock
 from app.services.deadline_status import compute_effective_deadline_status
+from app.services.email_notification_service import enqueue_reminder_email
 from app.services.scholarship_catalogue import (
     load_latest_approved_versions,
     resolve_effective_title,
@@ -35,6 +37,7 @@ logger = logging.getLogger(__name__)
 
 MYT_ZONE = ZoneInfo("Asia/Kuala_Lumpur")
 DEFAULT_REMINDER_INTERVALS_DAYS: tuple[int, ...] = (7, 3, 1, 0)
+OFFER_REMINDER_INTERVALS_DAYS: tuple[int, ...] = (3, 1)
 TERMINAL_OR_SUBMITTED_STAGES = {
     ApplicationStage.SUBMITTED.value,
     ApplicationStage.OFFERED.value,
@@ -167,6 +170,8 @@ async def generate_deadline_reminders(
     )
 
     for app_obj, scholarship in rows:
+        if scholarship.is_demo or scholarship.status == "demo":
+            continue
         approved_ver = approved_by_scholarship.get(scholarship.id)
         eff = compute_effective_deadline_status(scholarship, approved_ver, now=now_utc)
         if eff.deadline_passed or eff.application_status == ApplicationStatus.CLOSED:
@@ -178,7 +183,7 @@ async def generate_deadline_reminders(
                 now=now_utc,
             )
             continue
-        if eff.deadline is None:
+        if eff.deadline is None or eff.deadline_type != DeadlineType.FIXED:
             continue
 
         deadline_utc = eff.deadline
@@ -251,6 +256,64 @@ async def generate_interview_reminders(
                 message=msg,
                 application_id=app_obj.id,
                 interview_id=interview.id,
+            ):
+                created_count += 1
+
+    return created_count
+
+
+async def generate_offer_deadline_reminders(
+    db: AsyncSession,
+    *,
+    now: datetime,
+    intervals_days: Sequence[int] = OFFER_REMINDER_INTERVALS_DAYS,
+) -> int:
+    """Generate idempotent reminders (3d, 1d) for pending AwardOffer response deadlines."""
+    now_utc = _as_utc(now)
+    created_count = 0
+
+    stmt = (
+        select(AwardOffer, Application, Scholarship)
+        .join(Application, Application.id == AwardOffer.application_id)
+        .join(Scholarship, Scholarship.id == Application.scholarship_id)
+        .where(
+            AwardOffer.decision == "pending",
+            AwardOffer.response_deadline.is_not(None),
+            Application.stage != ApplicationStage.WITHDRAWN.value,
+        )
+    )
+    rows = (await db.execute(stmt)).all()
+    approved_by_scholarship = await load_latest_approved_versions(
+        db, [scholarship.id for _, _, scholarship in rows]
+    )
+
+    for offer, app_obj, scholarship in rows:
+        if scholarship.is_demo or scholarship.status == "demo" or offer.response_deadline is None:
+            continue
+        deadline_utc = _as_utc(offer.response_deadline)
+        if deadline_utc < now_utc:
+            continue
+
+        approved_ver = approved_by_scholarship.get(scholarship.id)
+        title = resolve_effective_title(scholarship, approved_ver) or scholarship.title
+        for days_before in intervals_days:
+            if days_before < 0:
+                continue
+            remind_at = deadline_utc - timedelta(days=days_before)
+            label = "today" if days_before == 0 else f"in {days_before} day(s)"
+            key = f"offer_deadline:{offer.id}:{days_before}d:{deadline_utc.date().isoformat()}"
+            msg = (
+                f"Award offer response deadline for {title} is {label} "
+                f"({_format_myt(deadline_utc)})."
+            )
+            if await _create_reminder_idempotent(
+                db,
+                user_id=app_obj.student_id,
+                reminder_key=key,
+                reminder_type="offer_deadline",
+                remind_at=remind_at,
+                message=msg,
+                application_id=app_obj.id,
             ):
                 created_count += 1
 
@@ -346,6 +409,38 @@ async def dispatch_due_reminders(db: AsyncSession, *, now: datetime) -> int:
                     )
                 )
                 continue
+        if rem.reminder_type == "offer_deadline" and rem.application_id:
+            offer_row = (
+                await db.execute(
+                    select(AwardOffer).where(AwardOffer.application_id == rem.application_id)
+                )
+            ).scalar_one_or_none()
+            app_row = await db.get(Application, rem.application_id)
+            if (
+                offer_row is None
+                or app_row is None
+                or app_row.stage == ApplicationStage.WITHDRAWN.value
+                or (offer_row.decision or "").strip().lower() != "pending"
+                or offer_row.response_deadline is None
+                or _as_utc(offer_row.response_deadline) < now_utc
+            ):
+                rem.is_cancelled = True
+                rem.suppressed_at = now_utc
+                db.add(
+                    AuditLog(
+                        id=f"aud_{uuid.uuid4().hex[:16]}",
+                        actor_id=rem.user_id,
+                        action="reminder_suppressed",
+                        entity_type="reminder_key",
+                        entity_id=rem.reminder_key or rem.id,
+                        changes={
+                            "reminder_id": rem.id,
+                            "application_id": rem.application_id,
+                            "reason": "offer_inactive_or_decided",
+                        },
+                    )
+                )
+                continue
 
         claim = await db.execute(
             update(Reminder)
@@ -362,6 +457,9 @@ async def dispatch_due_reminders(db: AsyncSession, *, now: datetime) -> int:
         if rem.interview_id:
             title = "Upcoming Interview Reminder"
             link = f"/interviews#interview-{rem.interview_id}"
+        elif rem.reminder_type == "offer_deadline":
+            title = "Award Offer Response Deadline"
+            link = "/comparison"
         elif rem.application_id:
             title = "Application Deadline Reminder"
             link = f"/applications#application-{rem.application_id}"
@@ -380,6 +478,55 @@ async def dispatch_due_reminders(db: AsyncSession, *, now: datetime) -> int:
                 is_read=False,
             )
         )
+
+        # Enqueue matching outbox email (idempotent by reminder.id; respects user prefs & Rule 3/7)
+        sch_title: str | None = None
+        official_portal_url: str | None = None
+        interview_at: datetime | None = None
+        interview_round: str | None = None
+        offer_deadline: datetime | None = None
+        is_demo_sch = False
+
+        if rem.application_id:
+            app_obj = await db.get(Application, rem.application_id)
+            if app_obj is not None:
+                sch_obj = await db.get(Scholarship, app_obj.scholarship_id)
+                if sch_obj is not None:
+                    is_demo_sch = bool(sch_obj.is_demo or sch_obj.status == "demo")
+                    approved_map = await load_latest_approved_versions(db, [sch_obj.id])
+                    sch_title = (
+                        resolve_effective_title(sch_obj, approved_map.get(sch_obj.id))
+                        or sch_obj.title
+                    )
+                    official_portal_url = sch_obj.official_portal_url
+                if rem.reminder_type == "offer_deadline":
+                    offer_obj = (
+                        await db.execute(
+                            select(AwardOffer).where(AwardOffer.application_id == app_obj.id)
+                        )
+                    ).scalar_one_or_none()
+                    if offer_obj is not None:
+                        offer_deadline = offer_obj.response_deadline
+        if rem.interview_id:
+            int_obj = await db.get(Interview, rem.interview_id)
+            if int_obj is not None:
+                interview_at = int_obj.scheduled_at
+                interview_round = int_obj.round_name
+
+        if not is_demo_sch:
+            try:
+                await enqueue_reminder_email(
+                    db,
+                    reminder=rem,
+                    scholarship_title=sch_title,
+                    official_portal_url=official_portal_url,
+                    scheduled_at=interview_at,
+                    round_name=interview_round,
+                    response_deadline=offer_deadline,
+                )
+            except Exception:
+                logger.exception("Failed enqueuing reminder email for %s", rem.id)
+
         delivered += 1
 
     return delivered
@@ -391,7 +538,7 @@ async def generate_and_dispatch_due_reminders(
     now: datetime | None = None,
     intervals_days: Sequence[int] = DEFAULT_REMINDER_INTERVALS_DAYS,
 ) -> dict[str, int]:
-    """Run deadline + interview reminder generation and due notification delivery."""
+    """Run deadline + interview + offer reminder generation and due notification delivery."""
     run_at = _as_utc(now or datetime.now(UTC))
     deadline_created = await generate_deadline_reminders(
         db, now=run_at, intervals_days=intervals_days
@@ -399,11 +546,13 @@ async def generate_and_dispatch_due_reminders(
     interview_created = await generate_interview_reminders(
         db, now=run_at, intervals_days=intervals_days
     )
+    offer_created = await generate_offer_deadline_reminders(db, now=run_at)
     delivered = await dispatch_due_reminders(db, now=run_at)
     await db.commit()
     return {
         "deadline_reminders_created": deadline_created,
         "interview_reminders_created": interview_created,
+        "offer_reminders_created": offer_created,
         "notifications_delivered": delivered,
     }
 

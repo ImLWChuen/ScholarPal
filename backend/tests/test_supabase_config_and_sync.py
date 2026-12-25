@@ -119,6 +119,96 @@ def test_supabase_url_normalization_ssl_and_pgbouncer_detection():
     assert cfg.DB_SSL_MODE == "require"
 
 
+def test_supabase_pooler_uri_encoded_password_nullpool_and_alembic_roundtrip(monkeypatch):
+    from alembic.config import Config
+    from sqlalchemy import pool
+    from sqlalchemy.engine import make_url
+
+    from app.core.db import create_scholar_async_engine
+
+    synthetic_pooler_url = (
+        "postgresql+asyncpg://postgres.projref:FAKE%2APASS%2F123"
+        "@aws-1-eu-west-1.pooler.supabase.com:6543/postgres?sslmode=require&pgbouncer=true"
+    )
+
+    # 1. Settings strips asyncpg-incompatible query params and preserves percent-encoded password
+    cfg = Settings(_env_file=None, DATABASE_URL=synthetic_pooler_url)
+    assert cfg.DB_SSL_MODE == "require"
+    assert cfg.DB_USE_PGBOUNCER is True
+    assert "pgbouncer" not in cfg.DATABASE_URL
+    assert "sslmode" not in cfg.DATABASE_URL
+    assert make_url(cfg.DATABASE_URL).password == "FAKE*PASS/123"
+
+    # 2. Direct build_async_engine_config handles raw pooler URI cleanly
+    clean_url, kwargs = build_async_engine_config(
+        synthetic_pooler_url,
+        ssl_mode="auto",
+        use_pgbouncer=None,
+        use_null_pool=True,
+    )
+    assert "pgbouncer" not in clean_url
+    assert "sslmode" not in clean_url
+    assert make_url(clean_url).password == "FAKE*PASS/123"
+    assert kwargs["connect_args"]["ssl"] == "require"
+    assert kwargs["connect_args"]["statement_cache_size"] == 0
+    assert kwargs["connect_args"]["prepared_statement_cache_size"] == 0
+    assert kwargs["poolclass"] is pool.NullPool
+
+    # 3. Alembic ConfigParser escaping (replace % -> %%) round-trips without double-escaping
+    alembic_ini = Path(__file__).resolve().parents[1] / "alembic.ini"
+    alembic_cfg = Config(str(alembic_ini))
+    alembic_cfg.set_main_option("sqlalchemy.url", cfg.DATABASE_URL.replace("%", "%%"))
+    roundtripped_url = alembic_cfg.get_main_option("sqlalchemy.url")
+    assert roundtripped_url == cfg.DATABASE_URL
+    assert make_url(roundtripped_url).password == "FAKE*PASS/123"
+
+    # 4. create_scholar_async_engine honors VERCEL=1 & DB_USE_NULL_POOL and decodes password cleanly
+    monkeypatch.setenv("VERCEL", "1")
+    engine_vercel = create_scholar_async_engine(roundtripped_url, echo=False)
+    try:
+        assert isinstance(engine_vercel.sync_engine.pool, pool.NullPool)
+        assert engine_vercel.url.password == "FAKE*PASS/123"
+        _, cparams = engine_vercel.sync_engine.dialect.create_connect_args(engine_vercel.url)
+        assert cparams["password"] == "FAKE*PASS/123"
+        assert cparams["port"] == 6543
+        assert "pgbouncer" not in cparams
+        assert "sslmode" not in cparams
+    finally:
+        engine_vercel.sync_engine.dispose()
+
+    monkeypatch.setenv("VERCEL", "0")
+    monkeypatch.setattr("app.core.db.settings.DB_USE_NULL_POOL", True)
+    engine_flag = create_scholar_async_engine(roundtripped_url, echo=False)
+    try:
+        assert isinstance(engine_flag.sync_engine.pool, pool.NullPool)
+    finally:
+        engine_flag.sync_engine.dispose()
+
+    monkeypatch.setattr("app.core.db.settings.DB_USE_NULL_POOL", False)
+    engine_pooled = create_scholar_async_engine(roundtripped_url, echo=False)
+    try:
+        assert not isinstance(engine_pooled.sync_engine.pool, pool.NullPool)
+    finally:
+        engine_pooled.sync_engine.dispose()
+
+
+def test_alembic_revisions_fit_postgres_varchar32_and_have_single_head():
+    """Guard against PostgreSQL alembic_version.version_num VARCHAR(32) truncation."""
+    from alembic.script import ScriptDirectory
+
+    alembic_dir = Path(__file__).resolve().parents[1] / "alembic"
+    script_dir = ScriptDirectory(str(alembic_dir))
+
+    revisions = list(script_dir.walk_revisions())
+    assert revisions, "Expected at least one Alembic revision"
+
+    too_long = [(rev.revision, len(rev.revision)) for rev in revisions if len(rev.revision) > 32]
+    assert not too_long, f"Alembic revision ID(s) exceed PostgreSQL VARCHAR(32): {too_long}"
+
+    heads = script_dir.get_heads()
+    assert len(heads) == 1, f"Expected exactly 1 Alembic head, found: {heads}"
+
+
 @pytest.mark.asyncio
 async def test_health_db_endpoint(async_client: AsyncClient):
     resp = await async_client.get("/api/v1/health/db")
