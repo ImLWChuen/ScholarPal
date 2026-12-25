@@ -1,6 +1,6 @@
 # ScholarPal Production Cutover Checklist (Vercel Hobby + Supabase)
 
-Ordered checklist for deploying ScholarPal to **Vercel Hobby** (`fluid: true`, `maxDuration: 300`, once-daily MYT crawl schedule `0 2 * * *`) with **Supabase PostgreSQL**.
+Ordered checklist for deploying ScholarPal to **Vercel Hobby** (`fluid: true`, `maxDuration: 300`, once-daily MYT crawl schedule `0 10 * * *`) with **Supabase PostgreSQL**.
 
 > **Security rule:** Never paste live credentials, `.env` contents, database passwords, or `.p8` private keys into Git, issues, or chat logs. Use only freshly generated secrets stored directly in Vercel / GitHub Secrets.
 
@@ -8,21 +8,27 @@ Ordered checklist for deploying ScholarPal to **Vercel Hobby** (`fluid: true`, `
 
 ## 1. Supabase Database Preparation & Migration `0020` (Run Before Vercel Deploy)
 
-1. **Rotate database password (if previously shared or used during dev)** in **Supabase Dashboard -> Project Settings -> Database -> Reset database password**.
+1. **Coordinate database password rotation (if previously shared or used during dev):**
+   - **If a live deployment already uses this database:** do **not** reset the live `postgres` password before coordinating cutover — resetting it immediately breaks live DB connections until Vercel env vars are updated and redeployed. Instead, either schedule a brief maintenance window (rotate password -> update Vercel `DATABASE_URL` -> redeploy -> verify `/api/v1/health/db`) or use a staged dedicated PostgreSQL role during cutover and retire the old credential after verifying the new deployment.
+   - Rotate in **Supabase Dashboard -> Project Settings -> Database -> Reset database password**.
    - If the password contains URL-reserved characters (`*`, `/`, `@`, `%`, `#`, `?`), percent-encode them in `DATABASE_URL` (e.g., `*` -> `%2A`, `/` -> `%2F`).
-2. **Copy the IPv4 Transaction Pooler URI** from **Supabase Dashboard -> Connect -> Transaction pooler (port `6543`)**:
+2. **Download Supabase's trusted root CA certificate** (`prod-ca-2021.crt`) from **Supabase Dashboard -> Project Settings -> Database -> SSL Configuration** so both Alembic migrations and the deployed application verify the database server's certificate and hostname (`DB_SSL_MODE=verify-full`, preventing CWE-295 MITM impersonation).
+3. **Copy the IPv4 Transaction Pooler URI** from **Supabase Dashboard -> Connect -> Transaction pooler (port `6543`)**:
    ```text
-   postgresql+asyncpg://postgres.<project-ref>:<URL_ENCODED_PASSWORD>@aws-1-<region>.pooler.supabase.com:6543/postgres?sslmode=require&pgbouncer=true
+   postgresql+asyncpg://postgres.<project-ref>:<URL_ENCODED_PASSWORD>@aws-1-<region>.pooler.supabase.com:6543/postgres?sslmode=verify-full&pgbouncer=true
    ```
-   *(ScholarPal's `config.py`, `db.py`, and `alembic/env.py` automatically strip `sslmode`/`pgbouncer`, map TLS `require`, disable asyncpg prepared-statement caches, auto-enable `NullPool` on `VERCEL=1`, and preserve `%`-encoded passwords.)*
-3. **Apply Alembic migrations up to `0020_email_notifications`** from a trusted terminal before promoting the Vercel deployment:
+   *(ScholarPal's `config.py`, `db.py`, and `alembic/env.py` automatically strip `sslmode`/`pgbouncer`, configure `ssl.SSLContext` verification via `DB_SSL_ROOT_CERT`, disable asyncpg prepared-statement caches, auto-enable `NullPool` on `VERCEL=1`, and preserve `%`-encoded passwords.)*
+4. **Apply Alembic migrations up to `0020_email_notifications`** from a trusted terminal before promoting the Vercel deployment:
    ```bash
    cd backend
-   DATABASE_URL="postgresql+asyncpg://postgres.<project-ref>:<URL_ENCODED_PASSWORD>@aws-1-<region>.pooler.supabase.com:6543/postgres?sslmode=require&pgbouncer=true" \
+   DB_SSL_MODE="verify-full" \
+   DB_SSL_ROOT_CERT="/path/to/prod-ca-2021.crt" \
+   DB_USE_PGBOUNCER="true" \
+   DATABASE_URL="postgresql+asyncpg://postgres.<project-ref>:<URL_ENCODED_PASSWORD>@aws-1-<region>.pooler.supabase.com:6543/postgres?sslmode=verify-full&pgbouncer=true" \
      alembic upgrade head
    ```
-   *(On Windows PowerShell, set `$env:DATABASE_URL="..."` first, then run `.\.venv\Scripts\alembic.exe upgrade head`.)*
-4. **Verify Supabase RLS hardening** on `email_deliveries` and `email_preferences` in **Supabase SQL Editor**:
+   *(On Windows PowerShell, set `$env:DB_SSL_MODE="verify-full"`, `$env:DB_SSL_ROOT_CERT="C:\path\to\prod-ca-2021.crt"`, `$env:DB_USE_PGBOUNCER="true"`, and `$env:DATABASE_URL="..."` first, then run `.\.venv\Scripts\python.exe -m alembic upgrade head`.)*
+5. **Verify Supabase RLS hardening** on `email_deliveries` and `email_preferences` in **Supabase SQL Editor**:
    ```sql
    -- 1. Confirm rowsecurity = true for both tables (and all public tables)
    SELECT schemaname, tablename, rowsecurity
@@ -55,7 +61,8 @@ Configure the following in **Vercel Dashboard -> Project Settings -> Environment
 | `ENVIRONMENT` | `production` | Enables fail-closed secret checks, `Secure` cookies, HSTS, and disables dev auth routes. |
 | `SECRET_KEY` | `<64-hex-random-secret-1>` | JWT signing + stateless unsubscribe tokens. Must be distinct from other secrets. |
 | `INGESTION_API_KEY` | `<64-hex-random-secret-2>` | Shared between `backend` and `crawler` services (`X-Ingestion-Token`). Must be distinct. |
-| `CRON_SECRET` | `<64-hex-random-secret-3>` | Authenticates Vercel Schedules & GitHub Actions `/api/v1/internal/scheduler/tick`. Must be distinct. |
+| `CRON_SECRET` | `<64-hex-random-secret-3>` | Authenticates Vercel Schedules (`run_crawler=true`) `/api/v1/internal/scheduler/tick`. Must be distinct. |
+| `LIGHTWEIGHT_CRON_SECRET` | `<64-hex-random-secret-4>` | Recommended least-privilege secret for GitHub Actions (`run_crawler=false` only; `403` on crawl). Must be distinct. |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | `15` | Keep short-lived (`15`–`60` mins; values `> 60` emit a production startup warning). |
 | `REFRESH_TOKEN_EXPIRE_DAYS` | `7` | Refresh cookie lifetime. |
 | `REFRESH_COOKIE_SECURE` | `true` | Automatically enforced `true` in production. |
@@ -64,8 +71,9 @@ Configure the following in **Vercel Dashboard -> Project Settings -> Environment
 | `BACKEND_CORS_ORIGINS` | `["https://<your-domain>"]` | Exact origin(s), no trailing slash, no wildcards. |
 | `VITE_API_URL` | **(UNSET — DO NOT SET)** | Leaving unset ensures browser requests & OAuth links stay same-origin (`/api/v1/...`). |
 | `CRAWLER_URL` | **(AUTO-INJECTED — DO NOT SET)** | Injected automatically by `vercel.json` service binding (`backend` -> `crawler`). |
-| `DATABASE_URL` | `postgresql+asyncpg://postgres.<ref>:<ENC_PW>@aws-1-<region>.pooler.supabase.com:6543/postgres?sslmode=require&pgbouncer=true` | Supabase IPv4 Transaction Pooler URI. |
-| `DB_SSL_MODE` | `require` | Use `verify-full` + `DB_SSL_ROOT_CERT` only if bundling Supabase's CA cert. |
+| `DATABASE_URL` | `postgresql+asyncpg://postgres.<ref>:<ENC_PW>@aws-1-<region>.pooler.supabase.com:6543/postgres?sslmode=verify-full&pgbouncer=true` | Supabase IPv4 Transaction Pooler URI. |
+| `DB_SSL_MODE` | `verify-full` | Verifies Supabase server certificate & hostname (CWE-295); pair with `DB_SSL_ROOT_CERT`. |
+| `DB_SSL_ROOT_CERT` | `/var/task/certs/prod-ca-2021.crt` (or trusted CA bundle path) | Path to Supabase's `prod-ca-2021.crt` root CA certificate. |
 | `DB_USE_PGBOUNCER` | `true` | Disables asyncpg statement caches on Transaction Pooler (`:6543`). |
 | `DB_USE_NULL_POOL` | `true` | Auto-enabled on `VERCEL=1`; setting explicitly documents intent. |
 | `RUN_MIGRATIONS` | `false` | Run Alembic manually/CI before deploy rather than inside serverless cold starts. |
@@ -90,20 +98,20 @@ Configure the following in **Vercel Dashboard -> Project Settings -> Environment
 | `TYPESAFE_API_KEY` | `<your-typesafe-jev-key>` | Evidence verification (`JEV_API_KEY` alias also accepted). |
 | `CHAT_ENABLED` | `false` | Keep disabled unless intentionally provisioned. |
 
-> **Vercel Hobby limits reminder:** `vercel.json` sets `"fluid": true`, `"maxDuration": 300`, and a once-daily schedule `"0 2 * * *"` (`Asia/Kuala_Lumpur`, i.e., `18:00` UTC). Backend enforces a `220s` per-source crawl cap (`max_runtime_seconds <= 190`) and flushes student emails **before** crawling so slow crawls never starve student reminders.
+> **Vercel Hobby limits reminder:** `vercel.json` sets `"fluid": true`, `"maxDuration": 300`, and a once-daily schedule `"0 10 * * *"` (`Asia/Kuala_Lumpur`, i.e., `02:00` UTC — after all configured 02:00–09:00 MYT portal schedules). Backend enforces a shared `260s` invocation budget across Pass 1 outbox, crawling (`<= 220s`), and Pass 2 outbox so slow crawls never starve student reminders or exceed the 300s cap.
 
 ---
 
-## 3. GitHub Actions Lightweight Scheduler Setup (Optional Recommended for Hobby)
+## 3. GitHub Actions Lightweight Scheduler Setup (Recommended on Hobby)
 
-To deliver student reminders and retry pending outbox emails every 2 hours (without running crawls):
+Because Vercel Hobby limits native schedules to once daily, configure the 2-hour lightweight workflow so same-day student reminders (e.g. approaching offer/application deadlines) and outbox retries run promptly without invoking crawls:
 
 1. Go to **GitHub Repository -> Settings -> Secrets and variables -> Actions**:
    - **Variables -> New repository variable:**
      - `APP_BASE_URL` = `https://<your-domain>` *(HTTPS required, no trailing slash, no spaces)*
    - **Secrets -> New repository secret:**
-     - `CRON_SECRET` = `<same value as Vercel CRON_SECRET>`
-2. `.github/workflows/scheduler-tick.yml` runs at `15 */2 * * *` (staggered 15 minutes past the hour so it never collides with Vercel's `18:00` UTC daily crawl).
+     - `LIGHTWEIGHT_CRON_SECRET` = `<same value as Vercel LIGHTWEIGHT_CRON_SECRET>` *(least-privilege: restricted to `run_crawler=false`; workflow falls back to `CRON_SECRET` only if unset)*
+2. `.github/workflows/scheduler-tick.yml` runs at `15 */2 * * *` (staggered 15 minutes past the hour so it never collides with Vercel's `02:00` UTC daily crawl) and fails CI if the tick returns `status != "ok"`, non-empty `errors`, or `emails_failed > 0`.
 3. Test it once via **Actions -> ScholarPal Lightweight Scheduler Tick -> Run workflow** (`workflow_dispatch`).
    - *Note:* GitHub scheduled workflows can slip slightly during peak load and may auto-pause after 60 days of repository inactivity; re-enable or trigger via `workflow_dispatch` if needed.
 

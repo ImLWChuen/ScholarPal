@@ -21,6 +21,7 @@ from app.repositories import notification_repository
 from app.services.email_notification_service import (
     apply_unsubscribe_token,
     get_user_email_preferences,
+    preview_unsubscribe_token,
     update_user_email_preferences,
 )
 
@@ -48,6 +49,37 @@ async def patch_my_email_preferences(
 
 
 @router.get("/unsubscribe", response_model=EmailUnsubscribeResponse)
+async def preview_email_unsubscribe(
+    token: str | None = Query(default=None, min_length=1),
+    db: AsyncSession = Depends(get_db),
+) -> EmailUnsubscribeResponse:
+    """
+    Read-only validation for unsubscribe links (RFC 8058 §1).
+    Does NOT mutate preferences on GET so automated email security scanners
+    fetching `List-Unsubscribe` URLs cannot accidentally unsubscribe recipients.
+    """
+    resolved_token = (token or "").strip()
+    if not resolved_token:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Missing unsubscribe token.",
+        )
+
+    try:
+        category, message = await preview_unsubscribe_token(db, resolved_token)
+    except ValueError as err:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(err),
+        ) from err
+
+    return EmailUnsubscribeResponse(
+        unsubscribed=False,
+        category=category,
+        message=message,
+    )
+
+
 @router.post("/unsubscribe", response_model=EmailUnsubscribeResponse)
 async def unsubscribe_email_notifications(
     request: Request,
@@ -55,12 +87,12 @@ async def unsubscribe_email_notifications(
     db: AsyncSession = Depends(get_db),
 ) -> EmailUnsubscribeResponse:
     """
-    Signed stateless one-click unsubscribe endpoint (supports RFC 8058 POST
-    `List-Unsubscribe=One-Click` and browser/API GET/POST with `?token=...`).
+    Signed stateless one-click unsubscribe endpoint (RFC 8058 POST
+    `List-Unsubscribe=One-Click` with `?token=...` or intentional browser POST).
     Security alerts cannot be unsubscribed.
     """
     resolved_token = (token or "").strip()
-    if not resolved_token and request.method == "POST":
+    if not resolved_token:
         content_type = (request.headers.get("content-type") or "").lower()
         if "application/json" in content_type:
             try:

@@ -329,7 +329,12 @@ async def _send_via_resend(
     if not api_key:
         raise EmailDeliveryError("RESEND_API_KEY is not configured.")
 
-    endpoint = f"{settings.RESEND_API_BASE_URL.rstrip('/')}/emails"
+    base_url = (settings.RESEND_API_BASE_URL or "").strip()
+    parsed_base = urlsplit(base_url)
+    if parsed_base.scheme.lower() != "https" or not parsed_base.netloc:
+        raise EmailDeliveryError("RESEND_API_BASE_URL must use https:// with a valid host.")
+
+    endpoint = f"{base_url.rstrip('/')}/emails"
     req_headers: dict[str, str] = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",

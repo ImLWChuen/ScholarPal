@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from datetime import datetime
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.domain.profile_preparation.schemas import UserRead
@@ -91,3 +94,34 @@ class OAuthProvidersStatusResponse(BaseModel):
 
     google: bool = Field(..., description="Whether Sign in with Google is configured")
     apple: bool = Field(..., description="Whether Sign in with Apple is configured")
+
+
+class LinkedOAuthAccountItem(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    provider: Literal["google", "apple"] = Field(..., description="External OAuth provider")
+    linked: bool = Field(..., description="Whether this provider is linked to the user's account")
+    provider_email: str | None = Field(
+        default=None, description="Verified email reported by the linked provider"
+    )
+    linked_at: datetime | None = Field(
+        default=None, description="Timestamp when the provider was linked"
+    )
+
+
+class LinkedOAuthAccountsResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    has_password: bool = Field(..., description="Whether the account has a local password set")
+    providers_available: OAuthProvidersStatusResponse = Field(
+        ..., description="Which external OAuth providers are configured on this deployment"
+    )
+    accounts: list[LinkedOAuthAccountItem] = Field(
+        ..., description="Link status for Google and Apple for the authenticated user"
+    )
+
+
+class OAuthLinkStartResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    authorize_url: str = Field(..., description="Provider authorization URL to redirect browser to")

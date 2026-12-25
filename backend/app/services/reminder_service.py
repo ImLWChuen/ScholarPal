@@ -262,13 +262,41 @@ async def generate_interview_reminders(
     return created_count
 
 
+def _offer_deadline_stamp(deadline_utc: datetime) -> str:
+    return _as_utc(deadline_utc).strftime("%Y%m%dT%H%M%SZ")
+
+
+def _extract_offer_deadline_stamp(reminder_key: str | None) -> str | None:
+    if not reminder_key or not reminder_key.startswith("offer_deadline:"):
+        return None
+    parts = reminder_key.split(":")
+    return parts[-1] if len(parts) >= 4 else None
+
+
+def _format_remaining_window(deadline_utc: datetime, reference_utc: datetime) -> str:
+    """Format human-accurate remaining time between `reference_utc` and `deadline_utc`."""
+    delta_seconds = max(0.0, (_as_utc(deadline_utc) - _as_utc(reference_utc)).total_seconds())
+    total_hours = int(delta_seconds // 3600)
+    if total_hours < 1:
+        return "in less than 1 hour"
+    if total_hours < 24:
+        return f"in {total_hours} hour(s)"
+    days = max(1, round(delta_seconds / 86400.0))
+    return f"in {days} day(s)"
+
+
 async def generate_offer_deadline_reminders(
     db: AsyncSession,
     *,
     now: datetime,
     intervals_days: Sequence[int] = OFFER_REMINDER_INTERVALS_DAYS,
 ) -> int:
-    """Generate idempotent reminders (3d, 1d) for pending AwardOffer response deadlines."""
+    """Generate idempotent reminders (3d, 1d) for pending AwardOffer response deadlines.
+
+    Binds each reminder key to the full UTC deadline timestamp, cancels obsolete unsent
+    reminders when the deadline changes, and coalesces already-elapsed intervals into a
+    single catch-up reminder with an accurate remaining-time label.
+    """
     now_utc = _as_utc(now)
     created_count = 0
 
@@ -287,6 +315,8 @@ async def generate_offer_deadline_reminders(
         db, [scholarship.id for _, _, scholarship in rows]
     )
 
+    valid_intervals = sorted({int(d) for d in intervals_days if int(d) >= 0}, reverse=True)
+
     for offer, app_obj, scholarship in rows:
         if scholarship.is_demo or scholarship.status == "demo" or offer.response_deadline is None:
             continue
@@ -294,16 +324,49 @@ async def generate_offer_deadline_reminders(
         if deadline_utc < now_utc:
             continue
 
+        stamp = _offer_deadline_stamp(deadline_utc)
+        # Suppress any unsent offer reminders bound to an older response_deadline timestamp
+        existing_unsent = (
+            await db.scalars(
+                select(Reminder).where(
+                    Reminder.application_id == app_obj.id,
+                    Reminder.reminder_type == "offer_deadline",
+                    Reminder.is_sent.is_(False),
+                    Reminder.is_cancelled.is_(False),
+                )
+            )
+        ).all()
+        for stale_rem in existing_unsent:
+            if _extract_offer_deadline_stamp(stale_rem.reminder_key) != stamp:
+                stale_rem.is_cancelled = True
+                stale_rem.suppressed_at = now_utc
+
         approved_ver = approved_by_scholarship.get(scholarship.id)
         title = resolve_effective_title(scholarship, approved_ver) or scholarship.title
-        for days_before in intervals_days:
-            if days_before < 0:
-                continue
-            remind_at = deadline_utc - timedelta(days=days_before)
-            label = "today" if days_before == 0 else f"in {days_before} day(s)"
-            key = f"offer_deadline:{offer.id}:{days_before}d:{deadline_utc.date().isoformat()}"
+
+        elapsed: list[tuple[int, datetime]] = []
+        upcoming: list[tuple[int, datetime]] = []
+        for days_before in valid_intervals:
+            scheduled = deadline_utc - timedelta(days=days_before)
+            if scheduled <= now_utc:
+                elapsed.append((days_before, scheduled))
+            else:
+                upcoming.append((days_before, scheduled))
+
+        # Coalesce multiple already-elapsed intervals into a single catch-up reminder
+        # (using the smallest/tightest elapsed interval) so students aren't double-alerted.
+        selected_slots: list[tuple[int, datetime, datetime]] = []
+        if elapsed:
+            tightest_days, _ = min(elapsed, key=lambda pair: pair[0])
+            selected_slots.append((tightest_days, now_utc, now_utc))
+        for days_before, scheduled in upcoming:
+            selected_slots.append((days_before, scheduled, scheduled))
+
+        for days_before, remind_at, label_ref in selected_slots:
+            remaining_label = _format_remaining_window(deadline_utc, label_ref)
+            key = f"offer_deadline:{offer.id}:{days_before}d:{stamp}"
             msg = (
-                f"Award offer response deadline for {title} is {label} "
+                f"Award offer response deadline for {title} is {remaining_label} "
                 f"({_format_myt(deadline_utc)})."
             )
             if await _create_reminder_idempotent(
@@ -416,6 +479,15 @@ async def dispatch_due_reminders(db: AsyncSession, *, now: datetime) -> int:
                 )
             ).scalar_one_or_none()
             app_row = await db.get(Application, rem.application_id)
+            stored_stamp = _extract_offer_deadline_stamp(rem.reminder_key)
+            current_stamp = (
+                _offer_deadline_stamp(offer_row.response_deadline)
+                if offer_row is not None and offer_row.response_deadline is not None
+                else None
+            )
+            deadline_changed = bool(
+                stored_stamp and current_stamp and stored_stamp != current_stamp
+            )
             if (
                 offer_row is None
                 or app_row is None
@@ -423,6 +495,7 @@ async def dispatch_due_reminders(db: AsyncSession, *, now: datetime) -> int:
                 or (offer_row.decision or "").strip().lower() != "pending"
                 or offer_row.response_deadline is None
                 or _as_utc(offer_row.response_deadline) < now_utc
+                or deadline_changed
             ):
                 rem.is_cancelled = True
                 rem.suppressed_at = now_utc
@@ -436,11 +509,28 @@ async def dispatch_due_reminders(db: AsyncSession, *, now: datetime) -> int:
                         changes={
                             "reminder_id": rem.id,
                             "application_id": rem.application_id,
-                            "reason": "offer_inactive_or_decided",
+                            "reason": (
+                                "offer_deadline_changed"
+                                if deadline_changed
+                                else "offer_inactive_or_decided"
+                            ),
                         },
                     )
                 )
                 continue
+            # Refresh message remaining-time text relative to actual dispatch time
+            sch_for_offer = await db.get(Scholarship, app_row.scholarship_id)
+            if sch_for_offer is not None:
+                approved_map = await load_latest_approved_versions(db, [sch_for_offer.id])
+                eff_title = (
+                    resolve_effective_title(sch_for_offer, approved_map.get(sch_for_offer.id))
+                    or sch_for_offer.title
+                )
+                rem.message = (
+                    f"Award offer response deadline for {eff_title} is "
+                    f"{_format_remaining_window(offer_row.response_deadline, now_utc)} "
+                    f"({_format_myt(offer_row.response_deadline)})."
+                )
 
         claim = await db.execute(
             update(Reminder)

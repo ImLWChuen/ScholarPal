@@ -432,10 +432,24 @@ async def test_email_preferences_and_signed_one_click_unsubscribe(
     assert r_unsub.json()["unsubscribed"] is True
     assert r_unsub.json()["category"] == CAT_NEW_SCHOLARSHIP_DIGEST
 
-    # GET unsubscribe with "all" disables master switch
+    # GET unsubscribe is read-only (RFC 8058 §1 safe against email link scanners)
     all_tok = create_unsubscribe_token("usr-pref-1", "all")
-    r_all = await async_client.get(f"/api/v1/notifications/unsubscribe?token={all_tok}")
+    r_get_preview = await async_client.get(f"/api/v1/notifications/unsubscribe?token={all_tok}")
+    assert r_get_preview.status_code == 200
+    assert r_get_preview.json()["unsubscribed"] is False
+
+    async with async_db() as db:
+        pref_after_get = await db.scalar(
+            select(EmailPreference).where(EmailPreference.user_id == "usr-pref-1")
+        )
+        assert pref_after_get is not None
+        assert pref_after_get.email_enabled is True
+        assert pref_after_get.new_scholarships_digest is False
+
+    # POST unsubscribe with "all" disables master switch
+    r_all = await async_client.post(f"/api/v1/notifications/unsubscribe?token={all_tok}")
     assert r_all.status_code == 200
+    assert r_all.json()["unsubscribed"] is True
 
     async with async_db() as db:
         pref = await db.scalar(
@@ -1568,3 +1582,385 @@ async def test_pass2_timeout_preserves_committed_crawl_digest_for_next_tick(
         )
         assert len(rows_after) == 1
         assert rows_after[0].status == "sent"
+
+
+# ---------------------------------------------------------------------------
+# 12. CodeRabbit Hardening Regression Guards
+# ---------------------------------------------------------------------------
+@pytest.mark.asyncio
+async def test_resend_rejects_non_https_base_url(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(settings, "EMAIL_PROVIDER", "resend")
+    monkeypatch.setattr(settings, "RESEND_API_KEY", "re_live_test_token_123")
+    monkeypatch.setattr(settings, "RESEND_API_BASE_URL", "http://api.resend.com")
+
+    with pytest.raises(EmailDeliveryError, match="https://"):
+        await send_email(
+            EmailMessagePayload(
+                to_email="student@example.test",
+                subject="Test",
+                text_body="Hello",
+                html_body="<p>Hello</p>",
+            )
+        )
+
+
+def test_unsubscribe_token_is_stable_across_retries():
+    created = datetime(2026, 12, 25, 8, 0, 0, tzinfo=UTC)
+    row = EmailDelivery(
+        id="eml-stable-tok",
+        user_id="usr-stable-1",
+        recipient_email="student@example.test",
+        category=CAT_DEADLINE_REMINDER,
+        idempotency_key="rem:stable-1",
+        subject="Deadline Reminder",
+        payload={"scholarship_title": "Stable Award", "message": "Submit soon."},
+        status="pending",
+        attempts=1,
+        created_at=created,
+        updated_at=created,
+        scheduled_for=created,
+    )
+    msg1 = render_delivery_message(row)
+    msg2 = render_delivery_message(row)
+    assert msg1.headers == msg2.headers
+    assert msg1.html_body == msg2.html_body
+    assert msg1.text_body == msg2.text_body
+
+
+@pytest.mark.asyncio
+async def test_inline_flush_enforces_daily_quota_and_isolates_caller_session(
+    async_db: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from app.services.email_notification_service import (
+        enqueue_security_email,
+        flush_email_delivery_now,
+    )
+
+    monkeypatch.setattr(settings, "EMAIL_DAILY_LIMIT", 1)
+
+    sent_ids: list[str] = []
+
+    async def _fake_send(msg, timeout=None):
+        sent_ids.append(msg.idempotency_key or "")
+        return EmailSendResult(provider="resend", status="sent", message_id="re_quota_ok")
+
+    monkeypatch.setattr("app.services.email_notification_service.send_email", _fake_send)
+
+    async with async_db() as db:
+        usr = User(
+            id="usr-quota-inline",
+            email="quota.inline@example.test",
+            full_name="Quota User",
+            role=UserRole.STUDENT.value,
+            is_active=True,
+            is_verified=True,
+        )
+        db.add(usr)
+        await db.commit()
+
+        d1 = await enqueue_email(
+            db,
+            user_id=usr.id,
+            recipient_email=usr.email,
+            category="interview",
+            idempotency_key="inline:q1",
+            subject="Interview 1",
+            payload={"round_name": "R1"},
+            commit=True,
+        )
+        d2 = await enqueue_email(
+            db,
+            user_id=usr.id,
+            recipient_email=usr.email,
+            category="interview",
+            idempotency_key="inline:q2",
+            subject="Interview 2",
+            payload={"round_name": "R2"},
+            commit=True,
+        )
+        assert d1 is not None and d2 is not None
+
+        assert await flush_email_delivery_now(db, d1.id) == "sent"
+        # Second non-security inline flush hits EMAIL_DAILY_LIMIT=1 and stays pending
+        assert await flush_email_delivery_now(db, d2.id) == "quota_limited"
+        # Security email STILL bypasses the daily cap
+        sec = await enqueue_security_email(
+            db,
+            user=usr,
+            event_type="password_changed",
+            idempotency_key="inline:sec1",
+            commit=True,
+            flush_now=True,
+        )
+        assert sec is not None
+
+        # Simulate DB failure inside isolated flush: caller's ORM object `usr` stays usable
+        monkeypatch.setattr(
+            "app.services.email_notification_service._deliver_outbox_row",
+            AsyncMock(side_effect=RuntimeError("simulated db error")),
+        )
+        assert await flush_email_delivery_now(db, d2.id) == "pending"
+        assert usr.id == "usr-quota-inline"
+        assert usr.role == UserRole.STUDENT.value
+
+    assert sent_ids == ["inline:q1", "inline:sec1"]
+
+
+@pytest.mark.asyncio
+async def test_student_digest_revalidates_publication_and_limits_one_per_myt_delivery_day(
+    async_db: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    now = datetime(2026, 12, 25, 4, 0, 0, tzinfo=UTC)  # 12:00 MYT
+
+    async with async_db() as db:
+        db.add_all(
+            [
+                User(
+                    id="stu-dig-guard",
+                    email="digest.guard@example.test",
+                    full_name="Digest Guard",
+                    role=UserRole.STUDENT.value,
+                    is_active=True,
+                    is_verified=True,
+                ),
+                Source(
+                    id="src-dig-guard",
+                    name="Guard Portal",
+                    base_url="https://guard.example.my",
+                    schedule="0 2 * * *",
+                    is_active=True,
+                ),
+            ]
+        )
+        await db.flush()
+        db.add_all(
+            [
+                Scholarship(
+                    id="sch-dig-open",
+                    source_id="src-dig-guard",
+                    title="Open Award",
+                    provider="Guard Portal",
+                    official_portal_url="https://guard.example.my/open",
+                    status="open",
+                    application_status="open",
+                    freshness=FreshnessStatus.VERIFIED.value,
+                    record_origin=RecordOrigin.LIVE_CRAWL.value,
+                    is_demo=False,
+                ),
+                Scholarship(
+                    id="sch-dig-archived",
+                    source_id="src-dig-guard",
+                    title="Archived Award",
+                    provider="Guard Portal",
+                    official_portal_url="https://guard.example.my/arch",
+                    status="closed",
+                    application_status="closed",
+                    freshness=FreshnessStatus.VERIFIED.value,
+                    record_origin=RecordOrigin.LIVE_CRAWL.value,
+                    is_demo=False,
+                ),
+            ]
+        )
+        await db.flush()
+        db.add_all(
+            [
+                ScholarshipVersion(
+                    id="ver-dig-open-1",
+                    scholarship_id="sch-dig-open",
+                    application_cycle="2027",
+                    version_number=1,
+                    title="Open Award",
+                    status=VersionStatus.APPROVED.value,
+                    approved_at=now - timedelta(hours=2),
+                ),
+                ScholarshipVersion(
+                    id="ver-dig-archived-1",
+                    scholarship_id="sch-dig-archived",
+                    application_cycle="2027",
+                    version_number=1,
+                    title="Archived Award",
+                    status=VersionStatus.ARCHIVED.value,
+                    approved_at=now - timedelta(hours=3),
+                ),
+            ]
+        )
+        await db.flush()
+        # 1) Digest whose only scholarship was archived/closed before delivery -> must skip
+        db.add(
+            EmailDelivery(
+                id="eml-dig-stale",
+                user_id="stu-dig-guard",
+                recipient_email="digest.guard@example.test",
+                category=CAT_NEW_SCHOLARSHIP_DIGEST,
+                idempotency_key="new_sch_digest:stu-dig-guard:2026-12-23",
+                subject="ScholarPal Digest: 1 new approved scholarship",
+                payload={
+                    "version_ids": ["ver-dig-archived-1"],
+                    "items": [{"scholarship_id": "sch-dig-archived", "title": "Archived Award"}],
+                },
+                status="pending",
+                attempts=0,
+                scheduled_for=now - timedelta(hours=2),
+                created_at=now - timedelta(days=2),
+                updated_at=now - timedelta(hours=2),
+            )
+        )
+        # 2) Two valid pending digests from Day A and Day B -> max 1 delivers today, other deferred
+        db.add_all(
+            [
+                EmailDelivery(
+                    id="eml-dig-dayA",
+                    user_id="stu-dig-guard",
+                    recipient_email="digest.guard@example.test",
+                    category=CAT_NEW_SCHOLARSHIP_DIGEST,
+                    idempotency_key="new_sch_digest:stu-dig-guard:2026-12-24",
+                    subject="ScholarPal Digest: 1 new approved scholarship",
+                    payload={
+                        "version_ids": ["ver-dig-open-1"],
+                        "items": [{"scholarship_id": "sch-dig-open", "title": "Open Award"}],
+                    },
+                    status="pending",
+                    attempts=0,
+                    scheduled_for=now - timedelta(hours=1),
+                    created_at=now - timedelta(days=1),
+                    updated_at=now - timedelta(hours=1),
+                ),
+                EmailDelivery(
+                    id="eml-dig-dayB",
+                    user_id="stu-dig-guard",
+                    recipient_email="digest.guard@example.test",
+                    category=CAT_NEW_SCHOLARSHIP_DIGEST,
+                    idempotency_key="new_sch_digest:stu-dig-guard:2026-12-25",
+                    subject="ScholarPal Digest: 1 new approved scholarship",
+                    payload={
+                        "version_ids": ["ver-dig-open-1"],
+                        "items": [{"scholarship_id": "sch-dig-open", "title": "Open Award"}],
+                    },
+                    status="pending",
+                    attempts=0,
+                    scheduled_for=now,
+                    created_at=now,
+                    updated_at=now,
+                ),
+            ]
+        )
+        await db.commit()
+
+    delivered_keys: list[str] = []
+
+    async def _fake_send(msg, timeout=None):
+        delivered_keys.append(msg.idempotency_key or "")
+        return EmailSendResult(provider="resend", status="sent", message_id="re_dig_ok")
+
+    monkeypatch.setattr("app.services.email_notification_service.send_email", _fake_send)
+
+    async with async_db() as db:
+        summary = await process_email_outbox(db, now=now)
+
+    assert summary["emails_skipped"] == 1
+    assert summary["emails_sent"] == 1
+    assert summary["outbox_pending"] == 1
+    assert delivered_keys == ["new_sch_digest:stu-dig-guard:2026-12-24"]
+
+    async with async_db() as db:
+        stale = await db.get(EmailDelivery, "eml-dig-stale")
+        day_b = await db.get(EmailDelivery, "eml-dig-dayB")
+        assert stale is not None and stale.status == "skipped"
+        assert day_b is not None and day_b.status == "pending"
+        # Deferred to next MYT day start (2026-12-26 00:00 MYT == 2026-12-25 16:00 UTC)
+        assert day_b.scheduled_for.replace(tzinfo=UTC) > now
+
+
+@pytest.mark.asyncio
+async def test_offer_reminder_coalescing_and_obsolete_deadline_suppression(
+    async_db: async_sessionmaker[AsyncSession],
+):
+    from app.services.reminder_service import (
+        dispatch_due_reminders,
+        generate_offer_deadline_reminders,
+    )
+
+    now = datetime(2026, 12, 25, 2, 0, 0, tzinfo=UTC)  # 10:00 MYT
+    deadline_12h = now + timedelta(hours=12)
+
+    async with async_db() as db:
+        db.add_all(
+            [
+                User(
+                    id="stu-off-coal",
+                    email="offer.coal@example.test",
+                    full_name="Offer Student",
+                    role=UserRole.STUDENT.value,
+                    is_active=True,
+                    is_verified=True,
+                ),
+                Source(
+                    id="src-off-coal",
+                    name="Offer Portal",
+                    base_url="https://offer.example.my",
+                    schedule="0 2 * * *",
+                    is_active=True,
+                ),
+            ]
+        )
+        await db.flush()
+        db.add(
+            Scholarship(
+                id="sch-off-coal",
+                source_id="src-off-coal",
+                title="Coalesced Offer Award",
+                provider="Offer Portal",
+                official_portal_url="https://offer.example.my/apply",
+                status="open",
+                application_status="open",
+                freshness=FreshnessStatus.VERIFIED.value,
+                record_origin=RecordOrigin.LIVE_CRAWL.value,
+                is_demo=False,
+            )
+        )
+        await db.flush()
+        db.add(
+            Application(
+                id="app-off-coal",
+                student_id="stu-off-coal",
+                scholarship_id="sch-off-coal",
+                stage=ApplicationStage.OFFERED.value,
+            )
+        )
+        await db.flush()
+        offer = AwardOffer(
+            id="off-coal-1",
+            application_id="app-off-coal",
+            decision="pending",
+            response_deadline=deadline_12h,
+        )
+        db.add(offer)
+        await db.commit()
+
+        # 1) Deadline is 12h away: both 3d and 1d elapsed -> coalesced into 1 accurate reminder
+        created = await generate_offer_deadline_reminders(db, now=now)
+        await db.commit()
+        assert created == 1
+
+        rems = list((await db.scalars(select(Reminder))).all())
+        assert len(rems) == 1
+        assert "in 12 hour(s)" in rems[0].message
+        assert "in 3 day(s)" not in rems[0].message
+
+        # 2) Student extends deadline by 2 hours on the SAME date -> old reminder is suppressed!
+        offer.response_deadline = deadline_12h + timedelta(hours=2)
+        await db.commit()
+
+        delivered = await dispatch_due_reminders(db, now=now)
+        await db.commit()
+        assert delivered == 0
+
+        old_rem = await db.get(Reminder, rems[0].id)
+        assert old_rem is not None and old_rem.is_cancelled is True
+
+        # Re-generating creates fresh reminder for the new timestamp
+        created_replacement = await generate_offer_deadline_reminders(db, now=now)
+        await db.commit()
+        assert created_replacement == 1

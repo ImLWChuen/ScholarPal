@@ -1,9 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { getOAuthLoginUrl } from "./auth";
 import { resolveApiBaseUrl } from "./client";
 
 describe("resolveApiBaseUrl & getOAuthLoginUrl", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   it("resolves unset or empty VITE_API_URL to same-origin relative empty string", () => {
+    vi.stubEnv("VITE_API_URL", "");
     expect(resolveApiBaseUrl(undefined, true)).toBe("");
     expect(resolveApiBaseUrl(undefined, false)).toBe("");
     expect(resolveApiBaseUrl("", true)).toBe("");

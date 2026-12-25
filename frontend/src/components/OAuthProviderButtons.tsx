@@ -33,6 +33,19 @@ export const OAuthProviderButtons: React.FC<OAuthProviderButtonsProps> = ({
     };
   }, []);
 
+  // Reset redirecting state if the browser restores this page from bfcache (Back button)
+  useEffect(() => {
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        setRedirectingProvider(null);
+      }
+    };
+    window.addEventListener("pageshow", handlePageShow);
+    return () => {
+      window.removeEventListener("pageshow", handlePageShow);
+    };
+  }, []);
+
   const googleConfigured = providers ? providers.google : true;
   const appleConfigured = providers ? providers.apple : true;
   const isBusy = disabled || redirectingProvider !== null;

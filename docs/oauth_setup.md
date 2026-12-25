@@ -6,7 +6,9 @@ ScholarPal routes frontend and backend on the **same Vercel domain** via `vercel
 
 ## 1. Shared Vercel Origin & Security Variables
 
-Set these server-side environment variables in **Vercel Project Settings -> Environment Variables** (Production & Preview):
+Set these server-side environment variables in **Vercel Project Settings -> Environment Variables**.
+
+> **Preview vs Production OAuth host matching:** Scope OAuth variables (`FRONTEND_BASE_URL`, `GOOGLE_REDIRECT_URI`, `APPLE_REDIRECT_URI`) either strictly to **Production**, OR assign a **stable Preview custom domain** (e.g. `preview.scholarpal.my`) whose exact origin and callback URLs are also registered in Google Cloud Console and Apple Developer Portal. Never point a Preview deployment's callback URL to the Production host — the `scholarpal_oauth_state` cookie is bound to the Preview host, so the Production callback cannot read it and state verification will fail.
 
 - `ENVIRONMENT=production`
 - `FRONTEND_BASE_URL=https://<your-domain>` (e.g. `https://scholarpal.vercel.app` or your custom domain)
@@ -61,12 +63,11 @@ Set these server-side environment variables in **Vercel Project Settings -> Envi
   - `EMAIL_REPLY_TO=support@<your-verified-domain>` (optional)
   - `EMAIL_DAILY_LIMIT=80` (conservative default for Resend free tier, leaving headroom for security emails which always bypass daily caps; raise on paid plans)
   - `EMAIL_BATCH_LIMIT=25` (bounded per-tick batch size for fast serverless completion)
-- **Fallback (SMTP):** set `SMTP_HOST`, `SMTP_PORT` (`587` STARTTLS or `465` SMTPS; port `25` is blocked), `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM_EMAIL`, `SMTP_USE_TLS=true`.
+- **Manual SMTP fallback (not automatic failover):** Switching from Resend to SMTP requires explicitly setting `EMAIL_PROVIDER=smtp` (SMTP does not automatically catch failed Resend API requests when `RESEND_API_KEY` is configured). Set `SMTP_HOST`, `SMTP_PORT` (`587` STARTTLS or `465` SMTPS; port `25` is blocked), `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM_EMAIL`, `SMTP_USE_TLS=true`, and **update or unset `EMAIL_FROM`** if your SMTP provider requires a different sender address (`EMAIL_FROM` takes precedence over `SMTP_FROM_EMAIL`).
 - **Vercel Hobby Fluid Compute & Schedules:**
-  - `vercel.json` runs one daily MYT tick (`0 2 * * *` in `Asia/Kuala_Lumpur`, 02:00 MYT) with `run_crawler=true`.
-  - With Fluid Compute (`"fluid": true`), Vercel Hobby's default and maximum function duration is `300s` (5 minutes), so `maxDuration: 300` on `backend` and `crawler` is valid on Hobby (and is Hobby's hard ceiling; crawler execution is capped below this).
-  - `/api/v1/internal/scheduler/tick` flushes time-sensitive student reminders and outbox emails **before** running the crawler, then runs a second bounded outbox pass after crawling so slow/timed-out crawls never starve student emails.
-  - For more frequent reminder/outbox delivery on Hobby without triggering crawls, enable `.github/workflows/scheduler-tick.yml` by setting GitHub repo variable `APP_BASE_URL` (e.g. `https://<your-domain>`) and repo secret `CRON_SECRET`.
+  - `vercel.json` runs one daily MYT tick (`0 10 * * *` in `Asia/Kuala_Lumpur`, 10:00 MYT / 02:00 UTC) with `run_crawler=true`. Running at 10:00 MYT ensures all configured daily portal schedules (02:00–09:00 MYT, including Yayasan Khazanah, JPA, PETRONAS, Yayasan Sarawak, Kuok Foundation, Penang Future Foundation, YTAR, Yayasan Gamuda, and Huazong) are due and crawled on the same day within Vercel Hobby's once-daily cron limit.
+  - With Fluid Compute (`"fluid": true`), Vercel Hobby's default and maximum function duration is `300s` (5 minutes), so `maxDuration: 300` on `backend` and `crawler` is valid on Hobby. `/api/v1/internal/scheduler/tick` enforces a shared `260s` invocation budget: Pass 1 flushes time-sensitive student reminders/emails before crawling, crawling receives only the remaining budget after reserving post-crawl time, and Pass 2 flushes post-crawl digests/alerts.
+  - **Recommended on Hobby for timely same-day reminders & retries:** Enable `.github/workflows/scheduler-tick.yml` (`15 */2 * * *`, lightweight `run_crawler=false`) by setting GitHub repo variable `APP_BASE_URL` (e.g. `https://<your-domain>`) and least-privilege secret `LIGHTWEIGHT_CRON_SECRET` (also set on Vercel; cannot authorize crawls, or falls back to `CRON_SECRET`).
 
 ---
 

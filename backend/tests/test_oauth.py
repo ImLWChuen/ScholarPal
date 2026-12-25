@@ -875,3 +875,217 @@ async def test_oauth_link_enqueues_security_email_and_terms_update_mode(
     assert resp_terms.status_code == 302
     assert "/finish-signup?" in resp_terms.headers["location"]
     assert "mode=terms_update" in resp_terms.headers["location"]
+
+
+@pytest.mark.asyncio
+async def test_apple_exchange_never_trusts_unsigned_form_email_or_missing_email_verified(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from unittest.mock import MagicMock
+
+    from app.core.oauth import OAuthProviderError, exchange_apple_code
+
+    monkeypatch.setattr(settings, "APPLE_CLIENT_ID", "com.scholarpal.web")
+    monkeypatch.setattr(settings, "APPLE_TEAM_ID", "TEAM123456")
+    monkeypatch.setattr(settings, "APPLE_KEY_ID", "KEY1234567")
+    monkeypatch.setattr(
+        settings,
+        "APPLE_PRIVATE_KEY",
+        "-----BEGIN PRIVATE KEY-----\nTEST\n-----END PRIVATE KEY-----",
+    )
+    monkeypatch.setattr(
+        settings,
+        "APPLE_REDIRECT_URI",
+        "https://scholarpal.my/api/v1/auth/oauth/apple/callback",
+    )
+
+    fake_resp = MagicMock()
+    fake_resp.status_code = 200
+    fake_resp.json.return_value = {"id_token": "fake.jwt.token"}
+
+    async def _fake_post(*args, **kwargs):
+        return fake_resp
+
+    monkeypatch.setattr("app.core.oauth.generate_apple_client_secret", lambda: "signed-secret")
+    monkeypatch.setattr("app.core.oauth.httpx.AsyncClient.post", _fake_post)
+
+    # 1. ID token omits `email`; unsigned form `user` email MUST NOT be trusted
+    monkeypatch.setattr(
+        "app.core.oauth._verify_oidc_id_token",
+        AsyncMock(return_value={"sub": "apple-sub-no-email"}),
+    )
+    with pytest.raises(OAuthProviderError, match="did not provide an email"):
+        await exchange_apple_code(
+            code="auth-code",
+            expected_nonce="nonce-1",
+            user_json='{"email": "spoofed@example.com", "name": {"firstName": "Test"}}',
+        )
+
+    # 2. ID token has `email` but omits `email_verified` -> rejected
+    monkeypatch.setattr(
+        "app.core.oauth._verify_oidc_id_token",
+        AsyncMock(return_value={"sub": "apple-sub-unverified", "email": "user@example.com"}),
+    )
+    with pytest.raises(OAuthProviderError, match="must be verified"):
+        await exchange_apple_code(code="auth-code", expected_nonce="nonce-1", user_json=None)
+
+
+@pytest.mark.asyncio
+async def test_profile_linked_oauth_accounts_list_link_and_anti_hijack(
+    async_client: AsyncClient,
+    async_db: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from urllib.parse import parse_qs, urlsplit
+
+    from app.core.security import create_access_token
+    from app.domain.audit_notifications.models import EmailDelivery
+
+    monkeypatch.setattr(
+        settings,
+        "GOOGLE_CLIENT_ID",
+        "test-google-client.apps.googleusercontent.com",
+    )
+    monkeypatch.setattr(settings, "GOOGLE_CLIENT_SECRET", "test-google-secret-value")
+    monkeypatch.setattr(
+        settings,
+        "GOOGLE_REDIRECT_URI",
+        "https://scholarpal.my/api/v1/auth/oauth/google/callback",
+    )
+    monkeypatch.setattr(settings, "APPLE_CLIENT_ID", None)
+    monkeypatch.setattr(settings, "APPLE_TEAM_ID", None)
+    monkeypatch.setattr(settings, "APPLE_KEY_ID", None)
+    monkeypatch.setattr(settings, "APPLE_PRIVATE_KEY", None)
+
+    async with async_db() as db:
+        db.add_all(
+            [
+                User(
+                    id="usr-link-a",
+                    email="student.a@example.com",
+                    hashed_password=get_password_hash("StrongPass123!"),
+                    full_name="Student A",
+                    role=UserRole.STUDENT.value,
+                    is_active=True,
+                    is_verified=True,
+                ),
+                User(
+                    id="usr-link-b",
+                    email="student.b@example.com",
+                    hashed_password=get_password_hash("StrongPass123!"),
+                    full_name="Student B",
+                    role=UserRole.STUDENT.value,
+                    is_active=True,
+                    is_verified=True,
+                ),
+            ]
+        )
+        await db.commit()
+
+    # 1. Unauthenticated requests rejected
+    assert (await async_client.get("/api/v1/auth/oauth/accounts")).status_code == 401
+    assert (await async_client.post("/api/v1/auth/oauth/google/link-start")).status_code == 401
+
+    h_a = {"Authorization": f"Bearer {create_access_token('usr-link-a', UserRole.STUDENT.value)}"}
+    h_b = {"Authorization": f"Bearer {create_access_token('usr-link-b', UserRole.STUDENT.value)}"}
+
+    # 2. Initial status shows neither provider linked and Google available / Apple unavailable
+    r_init = await async_client.get("/api/v1/auth/oauth/accounts", headers=h_a)
+    assert r_init.status_code == 200
+    init_body = r_init.json()
+    assert init_body["has_password"] is True
+    assert init_body["providers_available"] == {"google": True, "apple": False}
+    by_prov = {item["provider"]: item for item in init_body["accounts"]}
+    assert by_prov["google"]["linked"] is False
+    assert by_prov["apple"]["linked"] is False
+
+    # 3. Authenticated link-start sets HttpOnly state cookie and returns Google authorize URL
+    r_start = await async_client.post(
+        "/api/v1/auth/oauth/google/link-start?next=/profile",
+        headers=h_a,
+    )
+    assert r_start.status_code == 200
+    auth_url = r_start.json()["authorize_url"]
+    parsed_auth = urlsplit(auth_url)
+    assert parsed_auth.netloc == "accounts.google.com"
+    state_val = parse_qs(parsed_auth.query)["state"][0]
+    state_cookie = r_start.cookies.get(settings.OAUTH_STATE_COOKIE_NAME)
+    assert state_cookie == state_val
+
+    # 4. Cancellation during link mode redirects back to /profile (not /login)
+    r_cancel = await async_client.get(
+        "/api/v1/auth/oauth/google/callback?error=access_denied",
+        cookies={settings.OAUTH_STATE_COOKIE_NAME: state_cookie},
+        follow_redirects=False,
+    )
+    assert r_cancel.status_code == 302
+    assert "/profile?" in r_cancel.headers["location"]
+    assert "oauth_link_error=" in r_cancel.headers["location"]
+
+    # 5. Successful Google callback links identity to Student A (even with a different Gmail)
+    google_identity = OAuthIdentity(
+        provider="google",
+        subject="google-sub-linked-a",
+        email="student.a.alt@gmail.com",
+        email_verified=True,
+        full_name="Student A Gmail",
+    )
+    with patch(
+        "app.api.v1.endpoints.auth.exchange_google_code",
+        new=AsyncMock(return_value=google_identity),
+    ):
+        r_cb = await async_client.get(
+            f"/api/v1/auth/oauth/google/callback?code=ok-code&state={state_val}",
+            cookies={settings.OAUTH_STATE_COOKIE_NAME: state_cookie},
+            follow_redirects=False,
+        )
+    assert r_cb.status_code == 302
+    assert r_cb.headers["location"].endswith("/profile?oauth_linked=google")
+
+    # 6. Linked accounts endpoint now shows Google linked with provider_email; second link -> 409
+    r_after = await async_client.get("/api/v1/auth/oauth/accounts", headers=h_a)
+    assert r_after.status_code == 200
+    after_by_prov = {item["provider"]: item for item in r_after.json()["accounts"]}
+    assert after_by_prov["google"]["linked"] is True
+    assert after_by_prov["google"]["provider_email"] == "student.a.alt@gmail.com"
+    assert after_by_prov["apple"]["linked"] is False
+
+    r_dup = await async_client.post("/api/v1/auth/oauth/google/link-start", headers=h_a)
+    assert r_dup.status_code == 409
+
+    # Atomic security email was persisted for Student A
+    async with async_db() as db:
+        sec_rows = list(
+            (
+                await db.scalars(
+                    select(EmailDelivery).where(
+                        EmailDelivery.user_id == "usr-link-a",
+                        EmailDelivery.category == "security",
+                    )
+                )
+            ).all()
+        )
+        assert len(sec_rows) == 1
+        assert sec_rows[0].payload.get("event_type") == "oauth_linked"
+
+    # 7. Anti-hijack: Student B cannot link Student A's Google subject
+    r_start_b = await async_client.post("/api/v1/auth/oauth/google/link-start", headers=h_b)
+    assert r_start_b.status_code == 200
+    state_b = parse_qs(urlsplit(r_start_b.json()["authorize_url"]).query)["state"][0]
+    cookie_b = r_start_b.cookies.get(settings.OAUTH_STATE_COOKIE_NAME)
+    with patch(
+        "app.api.v1.endpoints.auth.exchange_google_code",
+        new=AsyncMock(return_value=google_identity),
+    ):
+        r_hijack = await async_client.get(
+            f"/api/v1/auth/oauth/google/callback?code=steal&state={state_b}",
+            cookies={settings.OAUTH_STATE_COOKIE_NAME: cookie_b},
+            follow_redirects=False,
+        )
+    assert r_hijack.status_code == 302
+    assert "/profile?" in r_hijack.headers["location"]
+    assert "oauth_link_error=" in r_hijack.headers["location"]
+
+    r_b_accounts = await async_client.get("/api/v1/auth/oauth/accounts", headers=h_b)
+    b_by_prov = {item["provider"]: item for item in r_b_accounts.json()["accounts"]}
+    assert b_by_prov["google"]["linked"] is False

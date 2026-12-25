@@ -63,6 +63,10 @@ class Settings(BaseSettings):
     BACKEND_INGESTION_URL: str | None = None
     INGESTION_API_KEY: str = "dev-internal-ingestion-key"
     CRON_SECRET: str | None = None
+    # Optional least-privilege secret for lightweight (run_crawler=false) ticks
+    LIGHTWEIGHT_CRON_SECRET: str | None = None
+    # Shared wall-clock budget for /api/v1/internal/scheduler/tick under Vercel Hobby 300s cap
+    SCHEDULER_TICK_BUDGET_SECONDS: float = Field(default=260.0, gt=10.0, le=290.0)
     VERCEL_URL: str | None = None
     VERCEL_PROJECT_PRODUCTION_URL: str | None = None
 
@@ -114,6 +118,7 @@ class Settings(BaseSettings):
 
     # Email Transport, Password Reset & Outbox Quotas
     PASSWORD_RESET_EXPIRE_MINUTES: int = 30
+    PASSWORD_RESET_MIN_RESPONSE_MS: int = Field(default=400, ge=0, le=5000)
     EMAIL_PROVIDER: Literal["auto", "resend", "smtp", "console", "disabled"] = "auto"
     RESEND_API_KEY: str | None = None
     RESEND_API_BASE_URL: str = "https://api.resend.com"
@@ -355,6 +360,23 @@ class Settings(BaseSettings):
                 "CRON_SECRET must be distinct from SECRET_KEY and INGESTION_API_KEY "
                 "in non-development environments."
             )
+        light_cron = (self.LIGHTWEIGHT_CRON_SECRET or "").strip()
+        if light_cron:
+            lowered_light = light_cron.lower()
+            if (
+                len(light_cron) < 32
+                or len(set(light_cron)) < 8
+                or any(marker in lowered_light for marker in weak_markers)
+            ):
+                raise ValueError(
+                    "LIGHTWEIGHT_CRON_SECRET must be a deployment-specific secret of at least "
+                    "32 characters in non-development environments."
+                )
+            if light_cron in {self.SECRET_KEY, self.INGESTION_API_KEY, cron_clean}:
+                raise ValueError(
+                    "LIGHTWEIGHT_CRON_SECRET must be distinct from SECRET_KEY, "
+                    "INGESTION_API_KEY, and CRON_SECRET in non-development environments."
+                )
         return self
 
     @model_validator(mode="before")

@@ -225,7 +225,12 @@ def is_apple_configured() -> bool:
     return not get_apple_config_errors()
 
 
-def create_oauth_state_token(provider: str, next_path: str | None = None) -> tuple[str, str]:
+def create_oauth_state_token(
+    provider: str,
+    next_path: str | None = None,
+    *,
+    link_user_id: str | None = None,
+) -> tuple[str, str]:
     """Create a signed short-lived state JWT containing a cryptographic nonce."""
     now = datetime.now(UTC)
     nonce = secrets.token_urlsafe(24)
@@ -237,6 +242,8 @@ def create_oauth_state_token(provider: str, next_path: str | None = None) -> tup
         "iat": int(now.timestamp()),
         "exp": int((now + timedelta(minutes=10)).timestamp()),
     }
+    if link_user_id:
+        payload["link_user_id"] = str(link_user_id)
     token = jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
     return token, nonce
 
@@ -513,19 +520,6 @@ def _extract_apple_name(user_json: str | None) -> str | None:
     return joined or None
 
 
-def _extract_apple_user_email(user_json: str | None) -> str | None:
-    if not user_json:
-        return None
-    try:
-        parsed = json.loads(user_json)
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(parsed, dict):
-        return None
-    raw = str(parsed.get("email") or "").strip().lower()
-    return raw or None
-
-
 async def exchange_apple_code(
     code: str,
     expected_nonce: str | None,
@@ -588,10 +582,9 @@ async def exchange_apple_code(
         raise OAuthProviderError("Could not verify Apple ID token.") from err
 
     subject = str(claims.get("sub") or "").strip()
-    email = str(claims.get("email") or "").strip().lower() or (
-        _extract_apple_user_email(user_json) or ""
-    )
-    email_verified = _parse_email_verified(claims.get("email_verified"), default_if_missing=True)
+    # Trust email strictly from the verified Apple ID token (never unsigned form JSON).
+    email = str(claims.get("email") or "").strip().lower()
+    email_verified = _parse_email_verified(claims.get("email_verified"), default_if_missing=False)
     if not subject:
         raise OAuthProviderError("Apple account did not provide a subject identifier.")
     if not email:
