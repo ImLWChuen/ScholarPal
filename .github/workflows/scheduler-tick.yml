@@ -1,0 +1,77 @@
+name: ScholarPal Lightweight Scheduler Tick
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_outbox_only:
+        description: "Only flush pending email outbox (skip freshness/reassessment/reminders)"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+  schedule:
+    # Runs every 2 hours at :15 UTC so it never collides with Vercel Hobby's
+    # daily crawl tick (`0 2 * * *` Asia/Kuala_Lumpur == 18:00 UTC in vercel.json).
+    # Note: GitHub scheduled workflows can slip slightly during busy periods and
+    # may auto-pause after 60 days of repo inactivity — use `workflow_dispatch`
+    # as a manual fallback if needed.
+    - cron: "15 */2 * * *"
+
+concurrency:
+  group: scholarpal-scheduler-tick
+  cancel-in-progress: false
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Trigger lightweight scheduler tick (no crawl)
+        shell: bash
+        env:
+          APP_BASE_URL: ${{ vars.APP_BASE_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          RUN_OUTBOX_ONLY: ${{ inputs.run_outbox_only || 'false' }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "$APP_BASE_URL" ] || [ -z "$CRON_SECRET" ]; then
+            echo "::notice::Skipping tick: set repository variable APP_BASE_URL and secret CRON_SECRET to activate."
+            exit 0
+          fi
+
+          if [[ "$APP_BASE_URL" =~ [[:space:]] ]]; then
+            echo "::error::APP_BASE_URL must not contain whitespace."
+            exit 1
+          fi
+
+          if [[ "$APP_BASE_URL" != https://* ]]; then
+            echo "::error::APP_BASE_URL must start with https://."
+            exit 1
+          fi
+
+          BASE_URL="$APP_BASE_URL"
+          while [[ "$BASE_URL" == */ ]]; do
+            BASE_URL="${BASE_URL%/}"
+          done
+
+          if [[ "$BASE_URL" == "https://" || -z "${BASE_URL#https://}" ]]; then
+            echo "::error::APP_BASE_URL must include a valid HTTPS hostname."
+            exit 1
+          fi
+
+          ENDPOINT="${BASE_URL}/api/v1/internal/scheduler/tick?run_crawler=false&run_outbox_only=${RUN_OUTBOX_ONLY}"
+
+          # Bounded retries are safe: outbox processing uses atomic status claims
+          # and unique `idempotency_key`s to prevent duplicate email sends.
+          curl --fail-with-body --silent --show-error \
+            --connect-timeout 10 \
+            --max-time 60 \
+            --retry 2 \
+            --retry-delay 5 \
+            -X POST "$ENDPOINT" \
+            -H "Authorization: Bearer ${CRON_SECRET}" \
+            -H "Accept: application/json"
+          echo ""

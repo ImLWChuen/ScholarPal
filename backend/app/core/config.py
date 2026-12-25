@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import URL, make_url
+
+logger = logging.getLogger("scholarpal.config")
 
 ROOT_DIR = Path(__file__).resolve().parents[3]
 BACKEND_DIR = Path(__file__).resolve().parents[2]
@@ -55,7 +58,8 @@ class Settings(BaseSettings):
     CRAWLER_WORKDIR: str = str(ROOT_DIR / "crawler")
     # Injected at runtime by Vercel service binding (do not set manually in Vercel env)
     CRAWLER_URL: str | None = None
-    CRAWLER_REQUEST_TIMEOUT_SECONDS: float = Field(default=270.0, gt=0)
+    # Keep bounded well under Vercel Hobby's 300s maxDuration so Pass 1/Pass 2 outbox flushes fit
+    CRAWLER_REQUEST_TIMEOUT_SECONDS: float = Field(default=220.0, gt=0)
     BACKEND_INGESTION_URL: str | None = None
     INGESTION_API_KEY: str = "dev-internal-ingestion-key"
     CRON_SECRET: str | None = None
@@ -108,8 +112,19 @@ class Settings(BaseSettings):
     APPLE_PRIVATE_KEY: str | None = None
     APPLE_REDIRECT_URI: str = "http://localhost:9000/api/v1/auth/oauth/apple/callback"
 
-    # Password Reset & SMTP Email
+    # Email Transport, Password Reset & Outbox Quotas
     PASSWORD_RESET_EXPIRE_MINUTES: int = 30
+    EMAIL_PROVIDER: Literal["auto", "resend", "smtp", "console", "disabled"] = "auto"
+    RESEND_API_KEY: str | None = None
+    RESEND_API_BASE_URL: str = "https://api.resend.com"
+    EMAIL_FROM: str | None = None
+    EMAIL_FROM_NAME: str = "ScholarPal"
+    EMAIL_REPLY_TO: str | None = None
+    EMAIL_TIMEOUT_SECONDS: float = Field(default=10.0, gt=0, le=30.0)
+    EMAIL_INLINE_TIMEOUT_SECONDS: float = Field(default=5.0, gt=0, le=15.0)
+    EMAIL_BATCH_LIMIT: int = Field(default=25, ge=1, le=200)
+    EMAIL_DAILY_LIMIT: int = Field(default=80, ge=1, le=10000)
+    EMAIL_MAX_ATTEMPTS: int = Field(default=3, ge=1, le=10)
     SMTP_HOST: str | None = None
     SMTP_PORT: int = 587
     SMTP_USER: str | None = None
@@ -201,6 +216,34 @@ class Settings(BaseSettings):
         """True only when ENVIRONMENT explicitly selects a local dev or test runtime."""
         return self.ENVIRONMENT.strip().lower() in {"development", "dev", "test", "testing"}
 
+    @property
+    def resolved_resend_api_key(self) -> str | None:
+        placeholders = {
+            "your-resend-api-key",
+            "re_your_api_key",
+            "re_placeholder",
+            "changeme",
+        }
+        key = (self.RESEND_API_KEY or "").strip()
+        if not key or key.lower() in placeholders or key.lower().startswith("your-"):
+            return None
+        return key
+
+    @property
+    def resolved_email_from(self) -> str:
+        candidate = (self.EMAIL_FROM or self.SMTP_FROM_EMAIL or "").strip()
+        return candidate or "no-reply@scholarpal.local"
+
+    @property
+    def resolved_email_provider(self) -> Literal["resend", "smtp", "console", "disabled"]:
+        if self.EMAIL_PROVIDER != "auto":
+            return self.EMAIL_PROVIDER
+        if self.resolved_resend_api_key:
+            return "resend"
+        if (self.SMTP_HOST or "").strip():
+            return "smtp"
+        return "console" if self.is_dev_or_test else "disabled"
+
     @field_validator(
         "BACKEND_CORS_ORIGINS",
         "BACKEND_CORS_ALLOW_METHODS",
@@ -230,16 +273,41 @@ class Settings(BaseSettings):
         if vercel_public_host and self.FRONTEND_BASE_URL == "http://localhost:5173":
             self.FRONTEND_BASE_URL = f"https://{vercel_public_host}"
 
+        # Derive production OAuth callbacks cleanly from FRONTEND_BASE_URL when left at default
+        frontend_clean = (self.FRONTEND_BASE_URL or "").strip().rstrip("/")
+        if frontend_clean and not frontend_clean.startswith(
+            ("http://localhost", "http://127.0.0.1")
+        ):
+            if not (self.GOOGLE_REDIRECT_URI or "").strip() or (
+                self.GOOGLE_REDIRECT_URI
+                == "http://localhost:9000/api/v1/auth/oauth/google/callback"
+            ):
+                self.GOOGLE_REDIRECT_URI = f"{frontend_clean}/api/v1/auth/oauth/google/callback"
+            if not (self.APPLE_REDIRECT_URI or "").strip() or (
+                self.APPLE_REDIRECT_URI == "http://localhost:9000/api/v1/auth/oauth/apple/callback"
+            ):
+                self.APPLE_REDIRECT_URI = f"{frontend_clean}/api/v1/auth/oauth/apple/callback"
+
         samesite_clean = self.REFRESH_COOKIE_SAMESITE.strip().lower()
         if samesite_clean not in {"lax", "strict", "none"}:
             raise ValueError("REFRESH_COOKIE_SAMESITE must be one of: lax, strict, none")
         self.REFRESH_COOKIE_SAMESITE = samesite_clean
+        if samesite_clean == "none":
+            self.REFRESH_COOKIE_SECURE = True
 
         if self.is_dev_or_test:
             return self
 
         # Always enforce Secure refresh cookies outside dev/test
         self.REFRESH_COOKIE_SECURE = True
+
+        if self.ACCESS_TOKEN_EXPIRE_MINUTES > 60:
+            logger.warning(
+                "ACCESS_TOKEN_EXPIRE_MINUTES=%s exceeds recommended short-lived limit "
+                "(15-60 mins) in %s; set ACCESS_TOKEN_EXPIRE_MINUTES=15.",
+                self.ACCESS_TOKEN_EXPIRE_MINUTES,
+                self.ENVIRONMENT,
+            )
 
         weak_markers = (
             "change-this",
@@ -275,6 +343,18 @@ class Settings(BaseSettings):
                     f"{name} must be a deployment-specific secret of at least "
                     "32 characters in non-development environments."
                 )
+
+        if self.SECRET_KEY == self.INGESTION_API_KEY:
+            raise ValueError(
+                "SECRET_KEY and INGESTION_API_KEY must be distinct secrets in "
+                "non-development environments."
+            )
+        cron_clean = (self.CRON_SECRET or "").strip()
+        if cron_clean and cron_clean in {self.SECRET_KEY, self.INGESTION_API_KEY}:
+            raise ValueError(
+                "CRON_SECRET must be distinct from SECRET_KEY and INGESTION_API_KEY "
+                "in non-development environments."
+            )
         return self
 
     @model_validator(mode="before")

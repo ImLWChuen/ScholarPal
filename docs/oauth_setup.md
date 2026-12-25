@@ -1,41 +1,76 @@
-# Google & Apple OAuth Setup and Stock Media Attribution
+# Google & Apple OAuth Setup (Vercel Production) and Stock Media Attribution
 
-## 1. Google OAuth 2.0 / OIDC Configuration
+ScholarPal routes frontend and backend on the **same Vercel domain** via `vercel.json` (`/api/(.*)` -> `backend` FastAPI service, `/(.*)` -> `frontend` Vite app). Keeping API requests relative (leave `VITE_API_URL` unset on Vercel) ensures authentication cookies stay first-party across Chromium, Safari/WebKit, and Firefox.
+
+---
+
+## 1. Shared Vercel Origin & Security Variables
+
+Set these server-side environment variables in **Vercel Project Settings -> Environment Variables** (Production & Preview):
+
+- `ENVIRONMENT=production`
+- `FRONTEND_BASE_URL=https://<your-domain>` (e.g. `https://scholarpal.vercel.app` or your custom domain)
+- `BACKEND_CORS_ORIGINS=["https://<your-domain>"]`
+- `REFRESH_COOKIE_SECURE=true` (automatically enforced outside dev/test)
+- `REFRESH_COOKIE_SAMESITE=lax` (Apple's cross-site `form_post` callback automatically uses `SameSite=None; Secure` for its `scholarpal_oauth_state` cookie and the initial post-callback refresh cookie, then rotates back to `SameSite=Lax` on the first same-site `POST /api/v1/auth/refresh`, with strict `Origin` CSRF validation on refresh/logout)
+- `VITE_API_URL=` (leave empty/unset on Vercel so browser calls use same-origin `/api/v1/...`)
+
+---
+
+## 2. Google OAuth 2.0 / OIDC Configuration
 
 1. In [Google Cloud Console](https://console.cloud.google.com/apis/credentials), create an **OAuth 2.0 Client ID** (Web application).
-2. Add the exact Authorized Redirect URI:
+2. Add **Authorized JavaScript origins**:
+   - Local development: `http://localhost:5173`
+   - Vercel production: `https://<your-domain>`
+3. Add the exact **Authorized Redirect URI**:
    - Local development: `http://localhost:9000/api/v1/auth/oauth/google/callback`
-   - Production: `https://<your-domain>/api/v1/auth/oauth/google/callback`
-3. Set these server-side environment variables in `.env` (never expose `GOOGLE_CLIENT_SECRET` to the frontend):
+   - Vercel production: `https://<your-domain>/api/v1/auth/oauth/google/callback`
+4. Set these server-side environment variables (never expose `GOOGLE_CLIENT_SECRET` to the frontend):
    - `GOOGLE_CLIENT_ID`
    - `GOOGLE_CLIENT_SECRET`
-   - `GOOGLE_REDIRECT_URI`
+   - `GOOGLE_REDIRECT_URI=https://<your-domain>/api/v1/auth/oauth/google/callback` (if omitted on Vercel, derived automatically from `FRONTEND_BASE_URL`)
 
 ---
 
-## 2. Sign in with Apple Configuration
+## 3. Sign in with Apple Configuration
 
-1. In [Apple Developer](https://developer.apple.com/account/resources/identifiers/list), create a **Services ID** (e.g. `com.scholarpal.web`) and enable **Sign in with Apple**.
-2. Configure the domain and exact **Return URL**:
-   - Local development (via HTTPS tunnel such as ngrok/Cloudflare Tunnel, since Apple requires HTTPS): `https://<your-tunnel-or-domain>/api/v1/auth/oauth/apple/callback`
-   - Production: `https://<your-domain>/api/v1/auth/oauth/apple/callback`
-3. Generate a **Sign in with Apple Key** (`.p8` private key) and note the `Key ID` and your Apple `Team ID`.
-4. Set these server-side environment variables in `.env`:
-   - `APPLE_CLIENT_ID` (Services ID)
-   - `APPLE_TEAM_ID`
-   - `APPLE_KEY_ID`
-   - `APPLE_PRIVATE_KEY` (PEM contents with `\n` escapes)
-   - `APPLE_REDIRECT_URI`
-
----
-
-## 3. Shared Frontend Origin
-
-- `FRONTEND_BASE_URL` (defaults to `http://localhost:5173`): where the backend redirects after OAuth callback completion (`/finish-signup` for first-time Terms acceptance before `/profile`, `/dashboard` for returning students, `/admin` for existing administrators, or `/login?oauth_error=...` on cancellation/failure).
+1. In [Apple Developer -> Identifiers](https://developer.apple.com/account/resources/identifiers/list), register an **App ID** (primary) and create a **Services ID** (e.g. `com.scholarpal.web`) with **Sign in with Apple** enabled.
+2. Under the Services ID's **Web Authentication Configuration**:
+   - **Domains and Subdomains**: `<your-domain>` (hostname only, no `https://`, e.g. `scholarpal.vercel.app`)
+   - **Return URLs**:
+     - Local development (via HTTPS tunnel such as ngrok/Cloudflare Tunnel, since Apple rejects HTTP localhost): `https://<your-tunnel-domain>/api/v1/auth/oauth/apple/callback`
+     - Vercel production: `https://<your-domain>/api/v1/auth/oauth/apple/callback`
+3. In **Apple Developer -> Keys**, generate a **Sign in with Apple Key** (`.p8` ES256 private key) bound to your primary App ID, and note the `Key ID` and your Apple `Team ID`.
+4. Set these server-side environment variables in Vercel:
+   - `APPLE_CLIENT_ID` (your **Services ID**, e.g. `com.scholarpal.web`)
+   - `APPLE_TEAM_ID` (10-character Apple Developer Team ID)
+   - `APPLE_KEY_ID` (10-character Sign in with Apple Key ID)
+   - `APPLE_PRIVATE_KEY` (full `.p8` PEM contents; literal `\n` escapes are normalized automatically and ES256 `client_secret` JWTs are dynamically signed with a 30-minute lifetime, well below Apple's 6-month limit)
+   - `APPLE_REDIRECT_URI=https://<your-domain>/api/v1/auth/oauth/apple/callback` (must be HTTPS and non-localhost in production)
 
 ---
 
-## 4. Stock Photograph Attribution
+## 4. Transactional & Digest Emails (Resend / SMTP + Vercel Hobby Schedules)
+
+- **Recommended on Vercel (Resend HTTPS API — free tier ~100 emails/day):**
+  - `EMAIL_PROVIDER=auto` (or `resend`)
+  - `RESEND_API_KEY=re_...`
+  - `EMAIL_FROM=no-reply@<your-verified-domain>`
+  - `EMAIL_FROM_NAME="ScholarPal"`
+  - `EMAIL_REPLY_TO=support@<your-verified-domain>` (optional)
+  - `EMAIL_DAILY_LIMIT=80` (conservative default for Resend free tier, leaving headroom for security emails which always bypass daily caps; raise on paid plans)
+  - `EMAIL_BATCH_LIMIT=25` (bounded per-tick batch size for fast serverless completion)
+- **Fallback (SMTP):** set `SMTP_HOST`, `SMTP_PORT` (`587` STARTTLS or `465` SMTPS; port `25` is blocked), `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM_EMAIL`, `SMTP_USE_TLS=true`.
+- **Vercel Hobby Fluid Compute & Schedules:**
+  - `vercel.json` runs one daily MYT tick (`0 2 * * *` in `Asia/Kuala_Lumpur`, 02:00 MYT) with `run_crawler=true`.
+  - With Fluid Compute (`"fluid": true`), Vercel Hobby's default and maximum function duration is `300s` (5 minutes), so `maxDuration: 300` on `backend` and `crawler` is valid on Hobby (and is Hobby's hard ceiling; crawler execution is capped below this).
+  - `/api/v1/internal/scheduler/tick` flushes time-sensitive student reminders and outbox emails **before** running the crawler, then runs a second bounded outbox pass after crawling so slow/timed-out crawls never starve student emails.
+  - For more frequent reminder/outbox delivery on Hobby without triggering crawls, enable `.github/workflows/scheduler-tick.yml` by setting GitHub repo variable `APP_BASE_URL` (e.g. `https://<your-domain>`) and repo secret `CRON_SECRET`.
+
+---
+
+## 5. Stock Photograph Attribution
 
 - **Login slide 1 (`frontend/public/images/campus-library-students.jpg`):** *Three People in the Library* (`8199634`), Yan Krukau — https://www.pexels.com/photo/three-people-in-the-library-8199634/
 - **Login slide 2 (`frontend/public/images/login-students-studying.jpg`):** Pexels `8199562` — https://www.pexels.com/photo/8199562/

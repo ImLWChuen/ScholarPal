@@ -1,7 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   deleteNotification,
+  EmailPreferencesUpdateDto,
+  getEmailPreferences,
   listNotifications,
+  updateEmailPreferences,
   updateNotification,
 } from "../../api/notifications";
 import { cancelReminder, createReminder, listReminders } from "../../api/reminders";
@@ -10,6 +13,7 @@ import type { ReminderCreateRequest } from "../../types/api";
 export const notificationKeys = {
   all: ["notifications"] as const,
   list: () => [...notificationKeys.all, "list"] as const,
+  emailPreferences: () => [...notificationKeys.all, "emailPreferences"] as const,
 };
 
 export const reminderKeys = {
@@ -71,6 +75,24 @@ export function useCancelReminder() {
     mutationFn: (id: string) => cancelReminder(id),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: reminderKeys.all });
+    },
+  });
+}
+
+export function useEmailPreferences(enabled = true) {
+  return useQuery({
+    queryKey: notificationKeys.emailPreferences(),
+    queryFn: () => getEmailPreferences(),
+    enabled,
+  });
+}
+
+export function useUpdateEmailPreferences() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: EmailPreferencesUpdateDto) => updateEmailPreferences(payload),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(notificationKeys.emailPreferences(), updated);
     },
   });
 }

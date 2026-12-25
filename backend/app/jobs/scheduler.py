@@ -536,6 +536,7 @@ async def _run_single_source_crawl(
     spider_launcher: SpiderLauncher,
     *,
     retrieval_origin: str = "automated_crawl",
+    crawl_timeout_seconds: float | None = None,
 ) -> bool:
     """Execute one crawl under both in-process and DB-backed per-source single-run lock."""
     source_id = source_snapshot.id
@@ -543,12 +544,30 @@ async def _run_single_source_crawl(
     final_status = "completed"
     final_outcome: CrawlOutcome | None = None
     final_error: str | None = None
+    effective_timeout = (
+        crawl_timeout_seconds
+        if crawl_timeout_seconds is not None
+        else min(240.0, float(settings.CRAWLER_REQUEST_TIMEOUT_SECONDS))
+    )
 
     try:
         logger.info(
-            "Launching spider '%s' for source '%s' (run %s)...", spider_name, source_id, run_id
+            "Launching spider '%s' for source '%s' (run %s, timeout=%.0fs)...",
+            spider_name,
+            source_id,
+            run_id,
+            effective_timeout,
         )
-        result = await spider_launcher(source_snapshot)
+        try:
+            result = await asyncio.wait_for(
+                spider_launcher(source_snapshot),
+                timeout=effective_timeout,
+            )
+        except TimeoutError:
+            result = CrawlLaunchResult(
+                exit_code=1,
+                error=f"Crawl timed out after {effective_timeout:.0f}s (Rule 4: records preserved)",
+            )
         if result.exit_code != 0:
             final_status = "failed"
             final_error = result.error or f"Crawl exited with code {result.exit_code}"
@@ -766,6 +785,7 @@ async def trigger_crawler_sync_job(
     spider_launcher: SpiderLauncher = launch_scrapy_spider,
     now: datetime | None = None,
     available_spiders: set[str] | None = None,
+    crawl_timeout_seconds: float | None = None,
 ) -> list[str]:
     """
     Select active automated sources whose MYT schedules are due and launch each
@@ -857,6 +877,12 @@ async def trigger_crawler_sync_job(
         logger.info("No active sources due for crawling.")
         return []
 
+    effective_timeout = (
+        crawl_timeout_seconds
+        if crawl_timeout_seconds is not None
+        else min(240.0, float(settings.CRAWLER_REQUEST_TIMEOUT_SECONDS))
+    )
+
     results = await asyncio.gather(
         *(
             _run_single_source_crawl(
@@ -867,6 +893,7 @@ async def trigger_crawler_sync_job(
                 session_factory,
                 spider_launcher,
                 retrieval_origin="automated_crawl",
+                crawl_timeout_seconds=effective_timeout,
             )
             for source_snapshot, target_url, run_id in due_jobs
         ),

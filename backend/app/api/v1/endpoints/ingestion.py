@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -18,6 +19,7 @@ from app.domain.scholarship_discovery.schemas import (
 )
 from app.repositories.audit_repository import audit_log_repository
 from app.repositories.retrieval_repository import AmbiguousScholarshipMatchError
+from app.services.email_notification_service import enqueue_admin_crawl_digest
 from app.services.extraction_review import build_extraction_llm_client
 from app.services.ingestion import (
     RetrievalNotFoundError,
@@ -26,6 +28,7 @@ from app.services.ingestion import (
     ingestion_service,
 )
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 admin_retrievals_router = APIRouter()
 
@@ -147,6 +150,20 @@ async def reextract_retrieval_snapshot(
         },
         ip_address=get_client_ip(request),
     )
+
+    if result.version or result.clarification:
+        try:
+            item_key = result.version.id if result.version else result.clarification.id
+            await enqueue_admin_crawl_digest(
+                db,
+                run_batch_id=f"reextract_{retrieval_id}_{item_key}",
+                crawled_source_ids=[],
+                created_version_ids=[result.version.id] if result.version else [],
+                created_clarification_ids=[result.clarification.id] if result.clarification else [],
+                trigger_label="Admin snapshot re-extraction",
+            )
+        except Exception:
+            logger.exception("Failed enqueuing admin digest after re-extraction")
 
     supported_count = sum(1 for check in result.evidence_checks if check.jev_label == "supported")
     return RetrievalReextractResponse(

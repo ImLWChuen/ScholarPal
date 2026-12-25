@@ -1,4 +1,26 @@
-const API_BASE_URL = import.meta.env.VITE_API_URL || "";
+const LOCALHOST_ORIGIN_RE = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i;
+
+/**
+ * Resolve API base URL safely:
+ * - Unset or empty string resolves to `""` (same-origin `/api/v1/...` on Vercel).
+ * - Strips trailing slashes so callers never produce `//api/v1/...`.
+ * - Guards production builds against accidentally bundled localhost origins.
+ */
+export function resolveApiBaseUrl(
+  rawApiUrl: string | undefined | null = import.meta.env.VITE_API_URL,
+  isProd: boolean = Boolean(import.meta.env.PROD)
+): string {
+  const trimmed = (rawApiUrl ?? "").trim().replace(/\/+$/, "");
+  if (!trimmed) {
+    return "";
+  }
+  if (isProd && LOCALHOST_ORIGIN_RE.test(trimmed)) {
+    return "";
+  }
+  return trimmed;
+}
+
+const API_BASE_URL = resolveApiBaseUrl();
 
 let accessToken: string | null = null;
 let refreshPromise: Promise<string | null> | null = null;

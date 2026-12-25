@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -23,7 +24,12 @@ from app.domain.profile_preparation.models import User
 from app.domain.scholarship_discovery.models import Scholarship, published_scholarship_filter
 from app.domain.shared_enums import UserRole
 from app.repositories.audit_repository import audit_log_repository
+from app.services.email_notification_service import (
+    enqueue_admin_support_report_alert,
+    enqueue_support_report_update_email,
+)
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 TERMINAL_REPORT_STATUSES = {"resolved", "dismissed"}
@@ -144,6 +150,15 @@ async def create_support_report(
     await db.commit()
     await db.refresh(report)
     hydrated = await _hydrate_reports(db, [report], include_reporter=False)
+    try:
+        await enqueue_admin_support_report_alert(
+            db,
+            report=report,
+            scholarship_title=hydrated[0].scholarship_title,
+            flush_now=True,
+        )
+    except Exception:
+        logger.exception("Failed enqueuing admin support report alert for %s", report.id)
     return hydrated[0]
 
 
@@ -271,6 +286,12 @@ async def update_admin_report(
     except Exception:
         await db.rollback()
         raise
+
+    if report.status in TERMINAL_REPORT_STATUSES and report.status != previous_status:
+        try:
+            await enqueue_support_report_update_email(db, report=report, flush_now=True)
+        except Exception:
+            logger.exception("Failed enqueuing support report update email for %s", report.id)
 
     hydrated = await _hydrate_reports(db, [report], include_reporter=True)
     return hydrated[0]

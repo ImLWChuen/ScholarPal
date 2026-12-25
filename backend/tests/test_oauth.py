@@ -490,3 +490,388 @@ async def test_placeholder_credentials_treated_as_unconfigured(
     assert apple_resp.status_code == 302
     assert "oauth_error=" in apple_resp.headers["location"]
     assert "oauth_provider=apple" in apple_resp.headers["location"]
+
+
+def test_apple_dynamic_es256_client_secret_and_newline_normalization(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import jwt
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    from app.core.oauth import (
+        APPLE_MAX_CLIENT_SECRET_TTL_SECONDS,
+        clear_oauth_caches,
+        generate_apple_client_secret,
+    )
+
+    clear_oauth_caches()
+    private_key = ec.generate_private_key(ec.SECP256R1())
+    pem = private_key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    ).decode("utf-8")
+
+    # Simulate Vercel env var with wrapping quotes and literal "\n" escapes
+    escaped_env_pem = '"' + pem.replace("\n", "\\n") + '"'
+    monkeypatch.setattr(settings, "APPLE_PRIVATE_KEY", escaped_env_pem)
+    monkeypatch.setattr(settings, "APPLE_CLIENT_ID", "com.scholarpal.web")
+    monkeypatch.setattr(settings, "APPLE_TEAM_ID", "TEAM123456")
+    monkeypatch.setattr(settings, "APPLE_KEY_ID", "KEY1234567")
+
+    secret_jwt = generate_apple_client_secret()
+    cached_jwt = generate_apple_client_secret()
+    assert secret_jwt == cached_jwt
+
+    header = jwt.get_unverified_header(secret_jwt)
+    assert header["alg"] == "ES256"
+    assert header["kid"] == "KEY1234567"
+
+    decoded = jwt.decode(
+        secret_jwt,
+        private_key.public_key(),
+        algorithms=["ES256"],
+        audience="https://appleid.apple.com",
+    )
+    assert decoded["iss"] == "TEAM123456"
+    assert decoded["sub"] == "com.scholarpal.web"
+    lifetime = decoded["exp"] - decoded["iat"]
+    assert 60 <= lifetime < APPLE_MAX_CLIENT_SECRET_TTL_SECONDS
+    assert lifetime <= 3600
+
+
+async def test_apple_production_callback_sets_samesite_none_refresh_and_rotates_to_lax(
+    async_client: AsyncClient,
+    async_db: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    private_key = ec.generate_private_key(ec.SECP256R1())
+    pem = private_key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    ).decode("utf-8")
+
+    monkeypatch.setattr(settings, "ENVIRONMENT", "production")
+    monkeypatch.setattr(settings, "REFRESH_COOKIE_SECURE", True)
+    monkeypatch.setattr(settings, "REFRESH_COOKIE_SAMESITE", "lax")
+    monkeypatch.setattr(settings, "FRONTEND_BASE_URL", "https://scholarpal.vercel.app")
+    monkeypatch.setattr(
+        settings,
+        "APPLE_REDIRECT_URI",
+        "https://scholarpal.vercel.app/api/v1/auth/oauth/apple/callback",
+    )
+    monkeypatch.setattr(settings, "APPLE_PRIVATE_KEY", pem)
+    monkeypatch.setattr(
+        settings,
+        "BACKEND_CORS_ORIGINS",
+        ["https://scholarpal.vercel.app"],
+    )
+
+    async with async_db() as session:
+        user = User(
+            id="usr-apple-prod",
+            email="relay.prod@privaterelay.appleid.com",
+            hashed_password="",
+            full_name="Prod Apple Student",
+            role=UserRole.STUDENT.value,
+            is_active=True,
+            is_verified=True,
+            terms_accepted_version=settings.CURRENT_TERMS_VERSION,
+        )
+        session.add(user)
+        session.add(
+            OAuthAccount(
+                id="oauth-apple-prod",
+                user_id="usr-apple-prod",
+                provider="apple",
+                provider_subject="apple-prod-sub-1",
+                provider_email="relay.prod@privaterelay.appleid.com",
+            )
+        )
+        await session.commit()
+
+    state, _ = create_oauth_state_token("apple")
+    identity = OAuthIdentity(
+        provider="apple",
+        subject="apple-prod-sub-1",
+        email="relay.prod@privaterelay.appleid.com",
+        email_verified=True,
+        full_name=None,
+    )
+    with patch(
+        "app.api.v1.endpoints.auth.exchange_apple_code",
+        new=AsyncMock(return_value=identity),
+    ):
+        # Cross-site Origin & Sec-Fetch-Site from appleid.apple.com MUST NOT be blocked
+        resp = await async_client.post(
+            "/api/v1/auth/oauth/apple/callback",
+            data={"code": "apple-prod-code", "state": state},
+            cookies={settings.OAUTH_STATE_COOKIE_NAME: state},
+            headers={
+                "Origin": "https://appleid.apple.com",
+                "Sec-Fetch-Site": "cross-site",
+            },
+            follow_redirects=False,
+        )
+
+    assert resp.status_code == 302
+    assert resp.headers["location"] == "https://scholarpal.vercel.app/dashboard"
+    # No tokens leaked in URL query params
+    assert "token" not in resp.headers["location"].lower()
+
+    set_cookies = [v.lower() for v in resp.headers.get_list("set-cookie")]
+    refresh_headers = [h for h in set_cookies if h.startswith(f"{settings.REFRESH_COOKIE_NAME}=")]
+    assert refresh_headers, "Refresh cookie must be set on Apple callback"
+    assert "httponly" in refresh_headers[0]
+    assert "secure" in refresh_headers[0]
+    assert "samesite=none" in refresh_headers[0]
+
+    raw_refresh = resp.cookies.get(settings.REFRESH_COOKIE_NAME)
+    assert raw_refresh
+
+    # Untrusted cross-site Origin must be rejected on POST /refresh (CSRF defense)
+    csrf_resp = await async_client.post(
+        "/api/v1/auth/refresh",
+        cookies={settings.REFRESH_COOKIE_NAME: raw_refresh},
+        headers={"Origin": "https://evil-attacker.example"},
+    )
+    assert csrf_resp.status_code == 403
+
+    # Legitimate same-origin POST /refresh (including trailing slash) rotates cookie to SameSite=Lax
+    ok_refresh = await async_client.post(
+        "/api/v1/auth/refresh",
+        cookies={settings.REFRESH_COOKIE_NAME: raw_refresh},
+        headers={"Origin": "https://scholarpal.vercel.app/"},
+    )
+    assert ok_refresh.status_code == 200
+    rotated_headers = [
+        v.lower()
+        for v in ok_refresh.headers.get_list("set-cookie")
+        if v.lower().startswith(f"{settings.REFRESH_COOKIE_NAME}=")
+    ]
+    assert rotated_headers
+    assert "samesite=lax" in rotated_headers[0]
+    assert "secure" in rotated_headers[0]
+
+    rotated_refresh = ok_refresh.cookies.get(settings.REFRESH_COOKIE_NAME)
+    assert rotated_refresh
+
+    # Logout clears cookie with matching path and security attributes
+    logout_resp = await async_client.post(
+        "/api/v1/auth/logout",
+        cookies={settings.REFRESH_COOKIE_NAME: rotated_refresh},
+        headers={"Origin": "https://scholarpal.vercel.app"},
+    )
+    assert logout_resp.status_code == 200
+    delete_headers = [
+        v.lower()
+        for v in logout_resp.headers.get_list("set-cookie")
+        if v.lower().startswith(f"{settings.REFRESH_COOKIE_NAME}=")
+    ]
+    assert delete_headers
+    assert f"path={settings.REFRESH_COOKIE_PATH}" in delete_headers[0]
+    assert "max-age=0" in delete_headers[0]
+    assert "secure" in delete_headers[0]
+    assert "samesite=lax" in delete_headers[0]
+
+
+async def test_refresh_and_logout_csrf_origin_referer_and_sec_fetch_site(
+    async_client: AsyncClient,
+    async_db: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.core.security import issue_refresh_session
+
+    monkeypatch.setattr(settings, "FRONTEND_BASE_URL", "https://scholarpal.vercel.app/")
+    monkeypatch.setattr(
+        settings,
+        "BACKEND_CORS_ORIGINS",
+        ["https://scholarpal.vercel.app/", "https://*.vercel.app"],
+    )
+
+    async with async_db() as session:
+        user = User(
+            id="usr-csrf-matrix",
+            email="csrf@example.com",
+            hashed_password=get_password_hash("StrongPass123!"),
+            full_name="CSRF Student",
+            role=UserRole.STUDENT.value,
+            is_active=True,
+        )
+        session.add(user)
+        await session.commit()
+        tok1, _ = await issue_refresh_session(session, user_id=user.id)
+        tok2, _ = await issue_refresh_session(session, user_id=user.id)
+        tok3, _ = await issue_refresh_session(session, user_id=user.id)
+
+    # 1. Wildcard *.vercel.app must NOT permit unrelated vercel.app origins
+    r_wild = await async_client.post(
+        "/api/v1/auth/refresh",
+        cookies={settings.REFRESH_COOKIE_NAME: tok1},
+        headers={"Origin": "https://attacker-preview.vercel.app"},
+    )
+    assert r_wild.status_code == 403
+
+    # 2. Malformed / Origin: null must be rejected
+    r_null = await async_client.post(
+        "/api/v1/auth/refresh",
+        cookies={settings.REFRESH_COOKIE_NAME: tok1},
+        headers={"Origin": "null"},
+    )
+    assert r_null.status_code == 403
+
+    # 3. Missing Origin + mismatched Referer -> 403
+    r_bad_ref = await async_client.post(
+        "/api/v1/auth/refresh",
+        cookies={settings.REFRESH_COOKIE_NAME: tok1},
+        headers={"Referer": "https://evil.example/dashboard"},
+    )
+    assert r_bad_ref.status_code == 403
+
+    # 4. Missing Origin + matching Referer (with path/query) -> 200
+    r_ok_ref = await async_client.post(
+        "/api/v1/auth/refresh",
+        cookies={settings.REFRESH_COOKIE_NAME: tok1},
+        headers={"Referer": "https://scholarpal.vercel.app/dashboard?tab=1"},
+    )
+    assert r_ok_ref.status_code == 200
+
+    # 5. Missing Origin & Referer + Sec-Fetch-Site: cross-site -> 403
+    r_sfs_cross = await async_client.post(
+        "/api/v1/auth/refresh",
+        cookies={settings.REFRESH_COOKIE_NAME: tok2},
+        headers={"Sec-Fetch-Site": "cross-site"},
+    )
+    assert r_sfs_cross.status_code == 403
+
+    # 6. Missing Origin & Referer + Sec-Fetch-Site: same-origin -> 200
+    r_sfs_same = await async_client.post(
+        "/api/v1/auth/refresh",
+        cookies={settings.REFRESH_COOKIE_NAME: tok2},
+        headers={"Sec-Fetch-Site": "same-origin"},
+    )
+    assert r_sfs_same.status_code == 200
+
+    # 7. Trailing-slash Origin on logout -> 200, cross-site Sec-Fetch-Site on logout -> 403
+    r_logout_bad = await async_client.post(
+        "/api/v1/auth/logout",
+        cookies={settings.REFRESH_COOKIE_NAME: tok3},
+        headers={"Sec-Fetch-Site": "cross-site"},
+    )
+    assert r_logout_bad.status_code == 403
+    r_logout_ok = await async_client.post(
+        "/api/v1/auth/logout",
+        cookies={settings.REFRESH_COOKIE_NAME: tok3},
+        headers={"Origin": "https://scholarpal.vercel.app/"},
+    )
+    assert r_logout_ok.status_code == 200
+
+
+async def test_oauth_providers_status_and_production_localhost_rejection(
+    async_client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    resp_dev = await async_client.get("/api/v1/auth/oauth/providers")
+    assert resp_dev.status_code == 200
+    assert resp_dev.json() == {"google": True, "apple": True}
+
+    # In production, HTTP localhost redirects must be rejected as misconfigured
+    monkeypatch.setattr(settings, "ENVIRONMENT", "production")
+    monkeypatch.setattr(settings, "FRONTEND_BASE_URL", "http://localhost:5173")
+    monkeypatch.setattr(
+        settings,
+        "GOOGLE_REDIRECT_URI",
+        "http://localhost:9000/api/v1/auth/oauth/google/callback",
+    )
+    monkeypatch.setattr(
+        settings,
+        "APPLE_REDIRECT_URI",
+        "http://localhost:9000/api/v1/auth/oauth/apple/callback",
+    )
+
+    resp_prod = await async_client.get("/api/v1/auth/oauth/providers")
+    assert resp_prod.status_code == 200
+    assert resp_prod.json() == {"google": False, "apple": False}
+
+    login_resp = await async_client.get("/api/v1/auth/oauth/google/login", follow_redirects=False)
+    assert login_resp.status_code == 302
+    assert "oauth_error=" in login_resp.headers["location"]
+
+
+async def test_oauth_link_enqueues_security_email_and_terms_update_mode(
+    async_client: AsyncClient,
+    async_db: async_sessionmaker[AsyncSession],
+) -> None:
+    from app.domain.audit_notifications.models import EmailDelivery
+
+    async with async_db() as session:
+        user = User(
+            id="usr-sec-link",
+            email="seclink@example.com",
+            hashed_password=get_password_hash("CorrectPass123!"),
+            full_name="Security Link User",
+            role=UserRole.STUDENT.value,
+            is_active=True,
+            terms_accepted_version="2020-01-01",
+        )
+        session.add(user)
+        await session.commit()
+
+    from app.core.oauth import create_pending_link_token
+
+    link_token = create_pending_link_token(
+        user_id="usr-sec-link",
+        provider="apple",
+        provider_subject="apple-sec-sub-1",
+        email="seclink@example.com",
+    )
+
+    resp = await async_client.post(
+        "/api/v1/auth/oauth/link",
+        json={"link_token": link_token, "password": "CorrectPass123!"},
+    )
+    assert resp.status_code == 200
+
+    async with async_db() as session:
+        deliveries = list(
+            (
+                await session.scalars(
+                    select(EmailDelivery).where(
+                        EmailDelivery.user_id == "usr-sec-link",
+                        EmailDelivery.category == "security",
+                    )
+                )
+            ).all()
+        )
+        assert len(deliveries) == 1
+        assert deliveries[0].payload.get("event_type") == "oauth_linked"
+        assert deliveries[0].status == "sent"
+
+    # Returning linked user with outdated Terms version gets mode=terms_update on /finish-signup
+    state, _ = create_oauth_state_token("apple")
+    with patch(
+        "app.api.v1.endpoints.auth.exchange_apple_code",
+        new=AsyncMock(
+            return_value=OAuthIdentity(
+                provider="apple",
+                subject="apple-sec-sub-1",
+                email="seclink@example.com",
+                email_verified=True,
+                full_name=None,
+            )
+        ),
+    ):
+        resp_terms = await async_client.post(
+            "/api/v1/auth/oauth/apple/callback",
+            data={"code": "c-terms", "state": state},
+            cookies={settings.OAUTH_STATE_COOKIE_NAME: state},
+            follow_redirects=False,
+        )
+    assert resp_terms.status_code == 302
+    assert "/finish-signup?" in resp_terms.headers["location"]
+    assert "mode=terms_update" in resp_terms.headers["location"]

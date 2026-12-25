@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -16,8 +17,11 @@ from app.domain.applications_interviews.schemas import (
     AwardOfferUpdate,
 )
 from app.domain.profile_preparation.models import User
+from app.domain.scholarship_discovery.models import Scholarship
 from app.repositories import application_repository, offer_repository
+from app.services.email_notification_service import enqueue_offer_email
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
@@ -65,13 +69,32 @@ async def create_offer(
         response_deadline=offer_in.decision_deadline,
     )
     try:
-        return await offer_repository.create(db, offer_obj)
+        created = await offer_repository.create(db, offer_obj)
     except IntegrityError as exc:
         await db.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="An award offer already exists for this application.",
         ) from exc
+
+    try:
+        sch = await db.get(Scholarship, app_obj.scholarship_id)
+        await enqueue_offer_email(
+            db,
+            user=current_user,
+            offer_id=created.id,
+            scholarship_title=sch.title if sch else None,
+            provider=sch.provider if sch else None,
+            offer_amount=created.offer_amount,
+            currency=created.currency,
+            bond_duration_years=created.bond_duration_years,
+            decision=created.decision,
+            response_deadline=created.response_deadline,
+            flush_now=True,
+        )
+    except Exception:
+        logger.exception("Failed enqueuing offer alert email for %s", created.id)
+    return created
 
 
 @router.get("/{id}", response_model=AwardOfferRead)

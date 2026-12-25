@@ -36,6 +36,8 @@ backend/evaluation/runs/
 .env
 .env.*
 !.env.example
+*.p8
+*.pem
 
 # IDE & OS
 .vscode/

@@ -61,6 +61,7 @@ import {
   VersionLifecyclePanel,
 } from "../components/AdminReviewControls";
 import { AdminSupportReportsSection } from "../components/AdminSupportReportsSection";
+import { EmailNotificationPreferencesCard } from "../components/EmailNotificationPreferencesCard";
 import { CoverageTierBadge, JevVerdictBadge, VersionStatusBadge } from "../components/StatusBadges";
 import { Badge, Button, Card } from "../components/ui";
 import { eligibilityKeys } from "../features/profile/hooks";
@@ -2627,6 +2628,8 @@ export const AdminPage: React.FC = () => {
               )}
             </section>
           </div>
+
+          <EmailNotificationPreferencesCard role="administrator" compact />
         </>
       )}
 

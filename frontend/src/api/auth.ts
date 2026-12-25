@@ -1,4 +1,4 @@
-import { apiClient, setAccessToken } from "./client";
+import { apiClient, resolveApiBaseUrl, setAccessToken } from "./client";
 
 export interface UserDto {
   id: string;
@@ -96,11 +96,27 @@ export async function linkOAuthAccount(
   return res;
 }
 
+export interface OAuthProvidersStatusDto {
+  google: boolean;
+  apple: boolean;
+}
+
+export async function fetchOAuthProvidersStatus(): Promise<OAuthProvidersStatusDto> {
+  return apiClient<OAuthProvidersStatusDto>("/api/v1/auth/oauth/providers", {
+    skipAuthRefresh: true,
+  });
+}
+
 export function getOAuthLoginUrl(
   provider: "google" | "apple",
-  nextPath?: string
+  nextPath?: string,
+  rawApiUrl?: string | null,
+  isProd?: boolean
 ): string {
-  const apiBase = import.meta.env.VITE_API_URL || "";
+  const apiBase =
+    rawApiUrl !== undefined || isProd !== undefined
+      ? resolveApiBaseUrl(rawApiUrl, isProd)
+      : resolveApiBaseUrl();
   const query = nextPath ? `?next=${encodeURIComponent(nextPath)}` : "";
   return `${apiBase}/api/v1/auth/oauth/${provider}/login${query}`;
 }

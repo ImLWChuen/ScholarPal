@@ -66,7 +66,7 @@
   ],
   "schedules": {
     "freshness-and-reminders": {
-      "schedule": "0 * * * *",
+      "schedule": "0 2 * * *",
       "timezone": "Asia/Kuala_Lumpur",
       "path": "/api/v1/internal/scheduler/tick?run_crawler=true",
       "requestMethod": "POST"

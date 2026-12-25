@@ -9,6 +9,8 @@ from app.domain.applications_interviews.models import (
 )
 from app.domain.audit_notifications.models import (
     AuditLog,
+    EmailDelivery,
+    EmailPreference,
     Notification,
     Reminder,
     SupportReport,
@@ -79,6 +81,8 @@ __all__ = [
     "Reminder",
     "Notification",
     "AuditLog",
+    "EmailDelivery",
+    "EmailPreference",
     "SupportReport",
     "ComparisonSet",
     # Shared Enums
