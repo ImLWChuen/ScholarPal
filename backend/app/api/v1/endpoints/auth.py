@@ -19,6 +19,7 @@ from fastapi import (
 )
 from fastapi.responses import RedirectResponse
 from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, get_db, require_admin, require_student
@@ -66,10 +67,13 @@ from app.core.security import (
 from app.domain.auth_schemas import (
     ChangePasswordRequest,
     ForgotPasswordRequest,
+    LinkedOAuthAccountItem,
+    LinkedOAuthAccountsResponse,
     LoginRequest,
     MessageResponse,
     OAuthCompleteRegistrationRequest,
     OAuthLinkRequest,
+    OAuthLinkStartResponse,
     OAuthProvidersStatusResponse,
     RefreshTokenResponse,
     RegisterRequest,
@@ -512,6 +516,21 @@ def _delete_oauth_state_cookie(response: Response, *, provider: str | None = Non
     )
 
 
+def _set_oauth_state_cookie(response: Response, state: str, *, provider: str) -> None:
+    is_apple = provider == "apple"
+    response.set_cookie(
+        key=settings.OAUTH_STATE_COOKIE_NAME,
+        value=state,
+        httponly=True,
+        secure=True
+        if is_apple
+        else (settings.REFRESH_COOKIE_SECURE or (not settings.is_dev_or_test)),
+        samesite="none" if is_apple else "lax",
+        max_age=600,
+        path="/api/v1/auth",
+    )
+
+
 def _frontend_error_redirect(message: str, provider: str | None = None) -> RedirectResponse:
     params: dict[str, str] = {"oauth_error": message}
     if provider:
@@ -519,6 +538,177 @@ def _frontend_error_redirect(message: str, provider: str | None = None) -> Redir
     url = f"{settings.FRONTEND_BASE_URL.rstrip('/')}/login?{urlencode(params)}"
     resp = RedirectResponse(url=url, status_code=status.HTTP_302_FOUND)
     _delete_oauth_state_cookie(resp, provider=provider)
+    return resp
+
+
+def _frontend_link_redirect(
+    *,
+    provider: str | None = None,
+    linked: bool = False,
+    error: str | None = None,
+    next_path: str | None = None,
+) -> RedirectResponse:
+    dest = (
+        next_path
+        if (
+            next_path
+            and next_path.startswith("/")
+            and not next_path.startswith("//")
+            and next_path not in {"/login", "/register"}
+        )
+        else "/profile"
+    )
+    params: dict[str, str] = {}
+    if linked and provider:
+        params["oauth_linked"] = provider
+    if error:
+        params["oauth_link_error"] = error
+        if provider:
+            params["oauth_provider"] = provider
+    query = f"?{urlencode(params)}" if params else ""
+    resp = RedirectResponse(
+        url=f"{settings.FRONTEND_BASE_URL.rstrip('/')}{dest}{query}",
+        status_code=status.HTTP_302_FOUND,
+    )
+    _delete_oauth_state_cookie(resp, provider=provider)
+    return resp
+
+
+def _extract_link_mode_from_cookie(
+    request: Request,
+    expected_provider: str,
+) -> tuple[bool, str | None]:
+    """Check whether the current state cookie belongs to an authenticated profile link flow."""
+    cookie_token = request.cookies.get(settings.OAUTH_STATE_COOKIE_NAME)
+    if not cookie_token:
+        return False, None
+    try:
+        payload = verify_oauth_state_token(
+            cookie_token,
+            cookie_token,
+            expected_provider=expected_provider,
+        )
+    except OAuthProviderError:
+        return False, None
+    if payload.get("link_user_id"):
+        return True, str(payload.get("next_path") or "/profile")
+    return False, None
+
+
+async def _complete_authenticated_oauth_link(
+    db: AsyncSession,
+    identity: OAuthIdentity,
+    *,
+    target_user_id: str,
+    next_path: str | None,
+    ip_address: str | None,
+) -> RedirectResponse:
+    provider_label = "Apple" if identity.provider == "apple" else "Google"
+    target_user = await db.scalar(select(User).where(User.id == target_user_id))
+    if not target_user or not target_user.is_active:
+        return _frontend_error_redirect(
+            "This ScholarPal account is inactive.",
+            provider=identity.provider,
+        )
+
+    existing_by_sub = await db.scalar(
+        select(OAuthAccount).where(
+            OAuthAccount.provider == identity.provider,
+            OAuthAccount.provider_subject == identity.subject,
+        )
+    )
+    if existing_by_sub is not None:
+        if existing_by_sub.user_id != target_user.id:
+            return _frontend_link_redirect(
+                provider=identity.provider,
+                error=(
+                    f"This {provider_label} account is already linked to another "
+                    "ScholarPal account."
+                ),
+                next_path=next_path,
+            )
+        resp = _frontend_link_redirect(
+            provider=identity.provider,
+            linked=True,
+            next_path=next_path,
+        )
+        refresh_token, _session = await issue_refresh_session(db, user_id=target_user.id)
+        _set_refresh_cookie(
+            resp,
+            refresh_token,
+            cross_site_callback=(identity.provider == "apple"),
+        )
+        return resp
+
+    existing_same_provider = await db.scalar(
+        select(OAuthAccount).where(
+            OAuthAccount.user_id == target_user.id,
+            OAuthAccount.provider == identity.provider,
+        )
+    )
+    if existing_same_provider is not None:
+        return _frontend_link_redirect(
+            provider=identity.provider,
+            error=f"Your account is already linked to a {provider_label} account.",
+            next_path=next_path,
+        )
+
+    db.add(
+        OAuthAccount(
+            id=f"oauth-{uuid4()}",
+            user_id=target_user.id,
+            provider=identity.provider,
+            provider_subject=identity.subject,
+            provider_email=identity.email,
+        )
+    )
+    await audit_log_repository.record_event(
+        db,
+        actor_id=target_user.id,
+        action="oauth_linked",
+        entity_type="user",
+        entity_id=target_user.id,
+        changes={"provider": identity.provider, "method": "authenticated_profile_link"},
+        ip_address=ip_address,
+        commit=False,
+    )
+    security_delivery = await enqueue_security_email(
+        db,
+        user=target_user,
+        event_type="oauth_linked",
+        provider=identity.provider,
+        idempotency_key=(
+            f"security:oauth_linked:{target_user.id}:{identity.provider}:{identity.subject}"
+        ),
+        commit=False,
+        flush_now=False,
+    )
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        return _frontend_link_redirect(
+            provider=identity.provider,
+            error=(
+                f"This {provider_label} account could not be linked because it is already in use."
+            ),
+            next_path=next_path,
+        )
+
+    if security_delivery is not None:
+        await flush_email_delivery_now(db, security_delivery.id)
+
+    resp = _frontend_link_redirect(
+        provider=identity.provider,
+        linked=True,
+        next_path=next_path,
+    )
+    refresh_token, _session = await issue_refresh_session(db, user_id=target_user.id)
+    _set_refresh_cookie(
+        resp,
+        refresh_token,
+        cross_site_callback=(identity.provider == "apple"),
+    )
     return resp
 
 
@@ -659,6 +849,101 @@ async def get_oauth_providers_status() -> OAuthProvidersStatusResponse:
 
 
 @router.get(
+    "/oauth/accounts",
+    response_model=LinkedOAuthAccountsResponse,
+    summary="List Google and Apple link status for the authenticated user",
+)
+async def list_my_linked_oauth_accounts(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> LinkedOAuthAccountsResponse:
+    rows = (
+        await db.scalars(
+            select(OAuthAccount)
+            .where(OAuthAccount.user_id == current_user.id)
+            .order_by(OAuthAccount.created_at.asc())
+        )
+    ).all()
+    by_provider = {row.provider.lower(): row for row in rows}
+    accounts: list[LinkedOAuthAccountItem] = []
+    for prov in ("google", "apple"):
+        row = by_provider.get(prov)
+        accounts.append(
+            LinkedOAuthAccountItem(
+                provider=prov,
+                linked=row is not None,
+                provider_email=row.provider_email if row is not None else None,
+                linked_at=row.created_at if row is not None else None,
+            )
+        )
+    return LinkedOAuthAccountsResponse(
+        has_password=bool((current_user.hashed_password or "").strip()),
+        providers_available=OAuthProvidersStatusResponse(
+            google=is_google_configured(),
+            apple=is_apple_configured(),
+        ),
+        accounts=accounts,
+    )
+
+
+@router.post(
+    "/oauth/{provider}/link-start",
+    response_model=OAuthLinkStartResponse,
+    summary="Start an authenticated Google or Apple link flow for the current user",
+)
+async def start_authenticated_oauth_link(
+    provider: str,
+    response: Response,
+    next: str | None = Query(default="/profile"),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> OAuthLinkStartResponse:
+    provider_clean = provider.lower().strip()
+    if provider_clean not in {"google", "apple"}:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Unsupported sign-in provider.",
+        )
+
+    existing = await db.scalar(
+        select(OAuthAccount).where(
+            OAuthAccount.user_id == current_user.id,
+            OAuthAccount.provider == provider_clean,
+        )
+    )
+    if existing is not None:
+        provider_label = "Apple" if provider_clean == "apple" else "Google"
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Your ScholarPal account is already linked to {provider_label}.",
+        )
+
+    safe_next = (
+        next
+        if (next and next.startswith("/") and not next.startswith("//"))
+        else ("/admin" if current_user.role == UserRole.ADMINISTRATOR.value else "/profile")
+    )
+    state, nonce = create_oauth_state_token(
+        provider_clean,
+        next_path=safe_next,
+        link_user_id=current_user.id,
+    )
+    try:
+        if provider_clean == "google":
+            authorize_url = build_google_authorize_url(state, nonce)
+        else:
+            authorize_url = build_apple_authorize_url(state, nonce)
+    except OAuthProviderError as err:
+        raise HTTPException(
+            status_code=err.status_code,
+            detail=err.message,
+        ) from err
+
+    _set_oauth_state_cookie(response, state, provider=provider_clean)
+    return OAuthLinkStartResponse(authorize_url=authorize_url)
+
+
+@router.get(
     "/oauth/{provider}/login",
     summary="Initiate Google or Apple OAuth/OIDC authorization redirect",
 )
@@ -680,18 +965,7 @@ async def oauth_login(
         return _frontend_error_redirect(err.message, provider=provider_clean)
 
     resp = RedirectResponse(url=authorize_url, status_code=status.HTTP_302_FOUND)
-    is_apple = provider_clean == "apple"
-    resp.set_cookie(
-        key=settings.OAUTH_STATE_COOKIE_NAME,
-        value=state,
-        httponly=True,
-        secure=True
-        if is_apple
-        else (settings.REFRESH_COOKIE_SECURE or (not settings.is_dev_or_test)),
-        samesite="none" if is_apple else "lax",
-        max_age=600,
-        path="/api/v1/auth",
-    )
+    _set_oauth_state_cookie(resp, state, provider=provider_clean)
     return resp
 
 
@@ -706,7 +980,15 @@ async def google_oauth_callback(
     error: str | None = Query(default=None),
     db: AsyncSession = Depends(get_db),
 ) -> RedirectResponse:
+    in_link_mode, link_next_path = _extract_link_mode_from_cookie(request, "google")
     if error:
+        if in_link_mode:
+            msg = (
+                "Google account linking was cancelled."
+                if error == "access_denied"
+                else f"Google account linking failed ({error}). Please try again."
+            )
+            return _frontend_link_redirect(provider="google", error=msg, next_path=link_next_path)
         msg = (
             "Google sign-in was cancelled. You can try again or sign in with email."
             if error == "access_denied"
@@ -715,6 +997,12 @@ async def google_oauth_callback(
         return _frontend_error_redirect(msg, provider="google")
 
     if not code:
+        if in_link_mode:
+            return _frontend_link_redirect(
+                provider="google",
+                error="Missing Google authorization code.",
+                next_path=link_next_path,
+            )
         return _frontend_error_redirect("Missing Google authorization code.", provider="google")
 
     try:
@@ -724,13 +1012,32 @@ async def google_oauth_callback(
             expected_provider="google",
         )
         identity = await exchange_google_code(code, expected_nonce=state_payload.get("nonce"))
+        link_user_id = state_payload.get("link_user_id")
+        if link_user_id:
+            return await _complete_authenticated_oauth_link(
+                db,
+                identity,
+                target_user_id=str(link_user_id),
+                next_path=state_payload.get("next_path"),
+                ip_address=get_client_ip(request),
+            )
         return await _complete_oauth_callback(
             db, identity, next_path=state_payload.get("next_path")
         )
     except OAuthProviderError as err:
+        if in_link_mode:
+            return _frontend_link_redirect(
+                provider="google", error=err.message, next_path=link_next_path
+            )
         return _frontend_error_redirect(err.message, provider="google")
     except Exception:
         logger.exception("Unexpected error during Google OAuth callback")
+        if in_link_mode:
+            return _frontend_link_redirect(
+                provider="google",
+                error="Google account linking could not be completed right now. Please try again.",
+                next_path=link_next_path,
+            )
         return _frontend_error_redirect(
             "Google sign-in could not be completed right now. Please try again.",
             provider="google",
@@ -745,12 +1052,13 @@ async def apple_oauth_callback_post(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> RedirectResponse:
+    in_link_mode, link_next_path = _extract_link_mode_from_cookie(request, "apple")
     raw_bytes = await request.body()
     if len(raw_bytes) > 65_536:
-        return _frontend_error_redirect(
-            "Apple sign-in response was too large. Please try again.",
-            provider="apple",
-        )
+        msg = "Apple sign-in response was too large. Please try again."
+        if in_link_mode:
+            return _frontend_link_redirect(provider="apple", error=msg, next_path=link_next_path)
+        return _frontend_error_redirect(msg, provider="apple")
     raw_body = raw_bytes.decode("utf-8", errors="ignore")
     form = {k: v[0] for k, v in parse_qs(raw_body, keep_blank_values=True).items() if v}
     code = form.get("code")
@@ -759,6 +1067,13 @@ async def apple_oauth_callback_post(
     user = form.get("user")
 
     if error:
+        if in_link_mode:
+            msg = (
+                "Apple account linking was cancelled."
+                if error in {"user_cancelled_authorize", "access_denied"}
+                else f"Apple account linking failed ({error}). Please try again."
+            )
+            return _frontend_link_redirect(provider="apple", error=msg, next_path=link_next_path)
         msg = (
             "Apple sign-in was cancelled. You can try again or sign in with email."
             if error in {"user_cancelled_authorize", "access_denied"}
@@ -767,6 +1082,12 @@ async def apple_oauth_callback_post(
         return _frontend_error_redirect(msg, provider="apple")
 
     if not code:
+        if in_link_mode:
+            return _frontend_link_redirect(
+                provider="apple",
+                error="Missing Apple authorization code.",
+                next_path=link_next_path,
+            )
         return _frontend_error_redirect("Missing Apple authorization code.", provider="apple")
 
     try:
@@ -780,13 +1101,32 @@ async def apple_oauth_callback_post(
             expected_nonce=state_payload.get("nonce"),
             user_json=user,
         )
+        link_user_id = state_payload.get("link_user_id")
+        if link_user_id:
+            return await _complete_authenticated_oauth_link(
+                db,
+                identity,
+                target_user_id=str(link_user_id),
+                next_path=state_payload.get("next_path"),
+                ip_address=get_client_ip(request),
+            )
         return await _complete_oauth_callback(
             db, identity, next_path=state_payload.get("next_path")
         )
     except OAuthProviderError as err:
+        if in_link_mode:
+            return _frontend_link_redirect(
+                provider="apple", error=err.message, next_path=link_next_path
+            )
         return _frontend_error_redirect(err.message, provider="apple")
     except Exception:
         logger.exception("Unexpected error during Apple OAuth callback")
+        if in_link_mode:
+            return _frontend_link_redirect(
+                provider="apple",
+                error="Apple account linking could not be completed right now. Please try again.",
+                next_path=link_next_path,
+            )
         return _frontend_error_redirect(
             "Apple sign-in could not be completed right now. Please try again.",
             provider="apple",
@@ -798,8 +1138,17 @@ async def apple_oauth_callback_post(
     summary="Handle Apple Sign In GET error/cancellation fallback",
 )
 async def apple_oauth_callback_get(
+    request: Request,
     error: str | None = Query(default=None),
 ) -> RedirectResponse:
+    in_link_mode, link_next_path = _extract_link_mode_from_cookie(request, "apple")
+    if in_link_mode:
+        msg = (
+            "Apple account linking was cancelled."
+            if error in {"user_cancelled_authorize", "access_denied"}
+            else "Apple account linking could not be completed. Please try again."
+        )
+        return _frontend_link_redirect(provider="apple", error=msg, next_path=link_next_path)
     msg = (
         "Apple sign-in was cancelled. You can try again or sign in with email."
         if error in {"user_cancelled_authorize", "access_denied"}

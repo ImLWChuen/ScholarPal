@@ -50,8 +50,11 @@ from app.domain.audit_notifications.schemas import (
     ReminderUpdate,
 )
 from app.domain.auth_schemas import (
+    LinkedOAuthAccountItem,
+    LinkedOAuthAccountsResponse,
     LoginRequest,
     MessageResponse,
+    OAuthLinkStartResponse,
     OAuthProvidersStatusResponse,
     RefreshTokenResponse,
     RegisterRequest,
@@ -172,6 +175,9 @@ ALL_DOMAIN_SCHEMAS: list[type[BaseModel]] = [
     RefreshTokenResponse,
     MessageResponse,
     OAuthProvidersStatusResponse,
+    LinkedOAuthAccountItem,
+    LinkedOAuthAccountsResponse,
+    OAuthLinkStartResponse,
     StudentProfileBase,
     StudentProfileCreate,
     StudentProfileUpdate,

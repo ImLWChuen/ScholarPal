@@ -20,6 +20,7 @@ import { Link } from "react-router-dom";
 import { parseProfileApiError, ParsedApiError } from "../api/profiles";
 import { ChangePasswordModal } from "../components/ChangePasswordModal";
 import { EmailNotificationPreferencesCard } from "../components/EmailNotificationPreferencesCard";
+import { LinkedAccountsCard } from "../components/LinkedAccountsCard";
 import { PhotoCropModal } from "../components/PhotoCropModal";
 import { getUserInitials } from "../components/Navbar";
 import { ProposalCard } from "../components/ProposalCard";
@@ -3159,6 +3160,9 @@ export const ProfilePage: React.FC = () => {
 
       {/* Student Email Notification Preferences */}
       <EmailNotificationPreferencesCard role="student" />
+
+      {/* Connected Sign-In Accounts (Google & Apple link status) */}
+      <LinkedAccountsCard nextPath="/profile" />
 
       {/* Profile Management & Deletion Footer (per Privacy Notice) */}
       {!isFirstTimeSetup && profile && (

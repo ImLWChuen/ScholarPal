@@ -101,10 +101,44 @@ export interface OAuthProvidersStatusDto {
   apple: boolean;
 }
 
+export interface LinkedOAuthAccountItemDto {
+  provider: "google" | "apple";
+  linked: boolean;
+  provider_email: string | null;
+  linked_at: string | null;
+}
+
+export interface LinkedOAuthAccountsResponseDto {
+  has_password: boolean;
+  providers_available: OAuthProvidersStatusDto;
+  accounts: LinkedOAuthAccountItemDto[];
+}
+
+export interface OAuthLinkStartResponseDto {
+  authorize_url: string;
+}
+
 export async function fetchOAuthProvidersStatus(): Promise<OAuthProvidersStatusDto> {
   return apiClient<OAuthProvidersStatusDto>("/api/v1/auth/oauth/providers", {
     skipAuthRefresh: true,
   });
+}
+
+export async function fetchLinkedOAuthAccounts(): Promise<LinkedOAuthAccountsResponseDto> {
+  return apiClient<LinkedOAuthAccountsResponseDto>("/api/v1/auth/oauth/accounts");
+}
+
+export async function startOAuthAccountLink(
+  provider: "google" | "apple",
+  nextPath = "/profile"
+): Promise<OAuthLinkStartResponseDto> {
+  const query = nextPath ? `?next=${encodeURIComponent(nextPath)}` : "";
+  return apiClient<OAuthLinkStartResponseDto>(
+    `/api/v1/auth/oauth/${provider}/link-start${query}`,
+    {
+      method: "POST",
+    }
+  );
 }
 
 export function getOAuthLoginUrl(

@@ -225,7 +225,12 @@ def is_apple_configured() -> bool:
     return not get_apple_config_errors()
 
 
-def create_oauth_state_token(provider: str, next_path: str | None = None) -> tuple[str, str]:
+def create_oauth_state_token(
+    provider: str,
+    next_path: str | None = None,
+    *,
+    link_user_id: str | None = None,
+) -> tuple[str, str]:
     """Create a signed short-lived state JWT containing a cryptographic nonce."""
     now = datetime.now(UTC)
     nonce = secrets.token_urlsafe(24)
@@ -237,6 +242,8 @@ def create_oauth_state_token(provider: str, next_path: str | None = None) -> tup
         "iat": int(now.timestamp()),
         "exp": int((now + timedelta(minutes=10)).timestamp()),
     }
+    if link_user_id:
+        payload["link_user_id"] = str(link_user_id)
     token = jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
     return token, nonce
 
