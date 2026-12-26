@@ -42,7 +42,6 @@ from app.domain.shared_enums import RequirementOutcome
 from app.repositories.comparison_repository import (
     board_id_for_student,
     comparison_repository,
-    decode_item_token,
     encode_item_ref,
 )
 from app.repositories.offer_repository import offer_repository
@@ -360,17 +359,21 @@ class ComparisonService:
     ) -> tuple[list[ComparisonItemRef], bool]:
         if lock:
             await comparison_repository.lock_current_board(db, student_id=student_id)
-        board = await comparison_repository.get_current_board(db, student_id=student_id)
+        rows = await comparison_repository.get_current_board_items(db, student_id=student_id)
         refs: list[ComparisonItemRef] = []
-        if board is None:
-            return refs, False
-        for token in board.scholarship_ids:
-            if isinstance(token, str):
-                try:
-                    refs.append(decode_item_token(token))
-                except ValidationError:
-                    continue
-        return refs, len(refs) != len(board.scholarship_ids)
+        dirty = False
+        for row in rows:
+            try:
+                ref = ComparisonItemRef(item_type=row.item_type, item_id=row.item_ref_id)
+            except ValidationError:
+                dirty = True
+                continue
+            if (row.item_type == "scholarship" and row.scholarship_id is None) or (
+                row.item_type == "award_offer" and row.award_offer_id is None
+            ):
+                dirty = True
+            refs.append(ref)
+        return refs, dirty
 
     @staticmethod
     def _prune(

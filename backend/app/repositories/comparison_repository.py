@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.domain.comparison.models import ComparisonSet
+from app.domain.comparison.models import ComparisonSet, ComparisonSetItem
 from app.domain.comparison.schemas import ComparisonItemRef
 from app.domain.profile_preparation.models import User
 from app.repositories.base import ScopedRepository, with_row_lock
@@ -42,10 +43,23 @@ class ComparisonRepository(ScopedRepository[ComparisonSet]):
             db, id=board_id_for_student(student_id), user_id=student_id
         )
 
+    async def get_current_board_items(
+        self, db: AsyncSession, *, student_id: str
+    ) -> list[ComparisonSetItem]:
+        board = await self.get_current_board(db, student_id=student_id)
+        if board is None:
+            return []
+        stmt = (
+            select(ComparisonSetItem)
+            .where(ComparisonSetItem.comparison_set_id == board.id)
+            .order_by(ComparisonSetItem.position.asc())
+        )
+        return list((await db.scalars(stmt)).all())
+
     async def save_current_board_items(
         self, db: AsyncSession, *, student_id: str, items: Sequence[ComparisonItemRef]
     ) -> ComparisonSet:
-        """Persist the slots while holding the student's board lock."""
+        """Persist the ordered bridge items while holding the student's board lock."""
         board = await self.get_current_board(db, student_id=student_id)
         if board is None:
             board = ComparisonSet(
@@ -54,7 +68,25 @@ class ComparisonRepository(ScopedRepository[ComparisonSet]):
                 name="Current Comparison",
             )
             db.add(board)
-        board.scholarship_ids = [encode_item_ref(item) for item in items]
+            await db.flush()
+
+        await db.execute(
+            delete(ComparisonSetItem).where(ComparisonSetItem.comparison_set_id == board.id)
+        )
+        await db.flush()
+
+        for position, item in enumerate(items):
+            db.add(
+                ComparisonSetItem(
+                    id=f"cmpi_{uuid4().hex}",
+                    comparison_set_id=board.id,
+                    scholarship_id=item.item_id if item.item_type == "scholarship" else None,
+                    award_offer_id=item.item_id if item.item_type == "award_offer" else None,
+                    item_type=item.item_type,
+                    item_ref_id=item.item_id,
+                    position=position,
+                )
+            )
         await db.commit()
         return board
 

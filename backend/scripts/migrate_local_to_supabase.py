@@ -69,7 +69,10 @@ TABLES_IN_FK_ORDER: tuple[str, ...] = (
     "audit_log",
     "profile_change_proposals",
     "support_reports",
+    "email_preferences",
+    "email_deliveries",
     "comparison_sets",
+    "comparison_set_items",
 )
 
 # Unique natural keys whose collision with a different primary key would cause downstream
