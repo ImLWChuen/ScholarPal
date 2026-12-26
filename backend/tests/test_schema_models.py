@@ -23,6 +23,7 @@ from app.domain import (
     AuditLog,
     AwardOffer,
     ComparisonSet,
+    ComparisonSetItem,
     DocumentChecklistItem,
     EvidenceCheck,
     Interview,
@@ -270,12 +271,32 @@ def test_create_all_entities(db_session: Session):
         id="cmp-1",
         student_id="usr-1",
         name="Top Choices",
-        scholarship_ids=["sch-1"],
     )
     db_session.add_all([audit, cmp_set])
+    db_session.flush()
+    cmp_item_sch = ComparisonSetItem(
+        id="cmpi-1",
+        comparison_set_id="cmp-1",
+        scholarship_id="sch-1",
+        item_type="scholarship",
+        item_ref_id="sch-1",
+        position=0,
+    )
+    cmp_item_offer = ComparisonSetItem(
+        id="cmpi-2",
+        comparison_set_id="cmp-1",
+        award_offer_id="off-1",
+        item_type="award_offer",
+        item_ref_id="off-1",
+        position=1,
+    )
+    db_session.add_all([cmp_item_sch, cmp_item_offer])
     db_session.commit()
 
     # Verify relationships & queryability
+    queried_cmp = db_session.get(ComparisonSet, "cmp-1")
+    assert queried_cmp is not None
+    assert [it.item_ref_id for it in queried_cmp.items] == ["sch-1", "off-1"]
     queried_app = db_session.get(Application, "app-1")
     assert queried_app is not None
     assert len(queried_app.tasks) == 1
@@ -765,3 +786,250 @@ def test_alembic_upgrade_empty_and_populated_database(tmp_path: Path):
         assert migrated_apps[0][3] == "Preparing"
         assert migrated_apps[0][4] == "REF-OLD-123"
         assert migrated_apps[0][5] == "Old note"
+
+
+def test_comparison_set_items_bridge_constraints_and_set_null(db_session: Session):
+    user = User(id="u-cmp", email="u-cmp@test.my", full_name="Cmp User")
+    sch = Scholarship(
+        id="sch-cmp-1",
+        title="Cmp Sch 1",
+        provider="Provider",
+        official_portal_url="https://cmp.my",
+    )
+    app = Application(id="app-cmp-1", student_id="u-cmp", scholarship_id="sch-cmp-1")
+    db_session.add_all([user, sch, app])
+    db_session.flush()
+    offer = AwardOffer(
+        id="off-cmp-1",
+        application_id="app-cmp-1",
+        offer_amount=25000.0,
+        currency="MYR",
+    )
+    board = ComparisonSet(id="cmp-b1", student_id="u-cmp", name="My Board")
+    db_session.add_all([offer, board])
+    db_session.flush()
+
+    # Valid bridge rows: scholarship at pos 0, award_offer at pos 1
+    item_sch = ComparisonSetItem(
+        id="cmpi-b1-0",
+        comparison_set_id="cmp-b1",
+        scholarship_id="sch-cmp-1",
+        item_type="scholarship",
+        item_ref_id="sch-cmp-1",
+        position=0,
+    )
+    item_off = ComparisonSetItem(
+        id="cmpi-b1-1",
+        comparison_set_id="cmp-b1",
+        award_offer_id="off-cmp-1",
+        item_type="award_offer",
+        item_ref_id="off-cmp-1",
+        position=1,
+    )
+    db_session.add_all([item_sch, item_off])
+    db_session.commit()
+
+    # Duplicate position in same board must fail unique constraint
+    dup_pos = ComparisonSetItem(
+        id="cmpi-b1-dup-pos",
+        comparison_set_id="cmp-b1",
+        scholarship_id="sch-cmp-1",
+        item_type="scholarship",
+        item_ref_id="sch-other",
+        position=0,
+    )
+    db_session.add(dup_pos)
+    with pytest.raises(IntegrityError):
+        db_session.commit()
+    db_session.rollback()
+
+    # Setting BOTH scholarship_id and award_offer_id must fail CHECK constraint
+    both_targets = ComparisonSetItem(
+        id="cmpi-b1-both",
+        comparison_set_id="cmp-b1",
+        scholarship_id="sch-cmp-1",
+        award_offer_id="off-cmp-1",
+        item_type="scholarship",
+        item_ref_id="sch-both",
+        position=2,
+    )
+    db_session.add(both_targets)
+    with pytest.raises(IntegrityError):
+        db_session.commit()
+    db_session.rollback()
+
+    # Deleting AwardOffer sets award_offer_id=NULL while preserving item_ref_id for pruning
+    db_session.delete(db_session.get(AwardOffer, "off-cmp-1"))
+    db_session.commit()
+    refreshed = db_session.get(ComparisonSetItem, "cmpi-b1-1")
+    assert refreshed is not None
+    assert refreshed.award_offer_id is None
+    assert refreshed.item_ref_id == "off-cmp-1"
+
+    # Deleting ComparisonSet cascades to bridge items
+    db_session.delete(db_session.get(ComparisonSet, "cmp-b1"))
+    db_session.commit()
+    assert db_session.get(ComparisonSetItem, "cmpi-b1-0") is None
+    assert db_session.get(ComparisonSetItem, "cmpi-b1-1") is None
+
+
+def test_alembic_0021_comparison_set_items_backfill_and_downgrade(tmp_path: Path):
+    """Verify 0020 -> 0021 backfills JSON tokens into comparison_set_items and downgrades."""
+    repo_root = Path(__file__).resolve().parent.parent
+    cfg = Config(str(repo_root / "alembic.ini"))
+    db_path = tmp_path / "mig_0021.db"
+    cfg.set_main_option("sqlalchemy.url", f"sqlite:///{db_path.as_posix()}")
+    cfg.set_main_option("script_location", str(repo_root / "alembic"))
+
+    command.upgrade(cfg, "0020_email_notifications")
+
+    eng = create_engine(f"sqlite:///{db_path.as_posix()}")
+    with eng.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO users (id, email, full_name, role, is_active, is_verified) "
+                "VALUES ('u-mig', 'mig@test.my', 'Mig User', 'student', 1, 1)"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO scholarships (id, title, provider, official_portal_url, status, "
+                "application_status, record_origin, is_demo, freshness) "
+                "VALUES ('sch-m1', 'Sch M1', 'Prov', 'https://m1.my', 'open', 'open', "
+                "'historical', 0, 'fresh')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO applications (id, student_id, scholarship_id, stage) "
+                "VALUES ('app-m1', 'u-mig', 'sch-m1', 'Offered')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO award_offers (id, application_id, offer_amount, currency, decision) "
+                "VALUES ('off-m1', 'app-m1', 12000.0, 'MYR', 'pending')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO comparison_sets (id, student_id, name, scholarship_ids) VALUES "
+                "('cmp-m1', 'u-mig', 'Current Comparison', "
+                '\'["sch-m1", "offer:off-m1", "sch-m1"]\'), '
+                "('cmp-orphan', 'no-such-user', 'Orphan', '[\"sch-m1\"]')"
+            )
+        )
+
+    command.upgrade(cfg, "head")
+
+    with eng.begin() as conn:
+        boards = conn.execute(text("SELECT id, student_id FROM comparison_sets")).fetchall()
+        assert boards == [("cmp-m1", "u-mig")]
+        items = conn.execute(
+            text(
+                "SELECT comparison_set_id, scholarship_id, award_offer_id, "
+                "item_type, item_ref_id, position FROM comparison_set_items ORDER BY position ASC"
+            )
+        ).fetchall()
+        assert items == [
+            ("cmp-m1", "sch-m1", None, "scholarship", "sch-m1", 0),
+            ("cmp-m1", None, "off-m1", "award_offer", "off-m1", 1),
+        ]
+
+    # Downgrade back to 0020 restores JSON tokens cleanly
+    command.downgrade(cfg, "0020_email_notifications")
+    with eng.begin() as conn:
+        restored = conn.execute(text("SELECT id, scholarship_ids FROM comparison_sets")).fetchall()
+        assert len(restored) == 1
+        assert restored[0][0] == "cmp-m1"
+        assert restored[0][1] in ('["sch-m1", "offer:off-m1"]', ["sch-m1", "offer:off-m1"])
+
+
+def test_alembic_0021_postgres_offline_sql_preserves_data_and_locks(monkeypatch, capsys):
+    """Verify PostgreSQL offline --sql emits locks and full data conversion on up & down."""
+    repo_root = Path(__file__).resolve().parent.parent
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://user:pass@localhost:5432/db")
+
+    cfg_up = Config(str(repo_root / "alembic.ini"))
+    cfg_up.set_main_option("script_location", str(repo_root / "alembic"))
+    command.upgrade(cfg_up, "0020_email_notifications:0021_comparison_set_items", sql=True)
+    up_sql = capsys.readouterr().out
+
+    assert "LOCK TABLE public.comparison_sets IN ACCESS EXCLUSIVE MODE" in up_sql
+    assert "CREATE TABLE comparison_set_items" in up_sql
+    assert "INSERT INTO public.comparison_set_items" in up_sql
+    assert "DROP COLUMN scholarship_ids" in up_sql
+    assert "ENABLE ROW LEVEL SECURITY" in up_sql
+    assert up_sql.index("LOCK TABLE public.comparison_sets") < up_sql.index(
+        "INSERT INTO public.comparison_set_items"
+    )
+    assert up_sql.index("INSERT INTO public.comparison_set_items") < up_sql.index(
+        "DROP COLUMN scholarship_ids"
+    )
+
+    cfg_down = Config(str(repo_root / "alembic.ini"))
+    cfg_down.set_main_option("script_location", str(repo_root / "alembic"))
+    command.downgrade(cfg_down, "0021_comparison_set_items:0020_email_notifications", sql=True)
+    down_sql = capsys.readouterr().out
+
+    assert (
+        "LOCK TABLE public.comparison_sets, public.comparison_set_items IN ACCESS EXCLUSIVE MODE"
+        in down_sql
+    )
+    assert "UPDATE public.comparison_sets cs" in down_sql
+    assert "DROP TABLE comparison_set_items" in down_sql
+    assert down_sql.index("UPDATE public.comparison_sets cs") < down_sql.index(
+        "DROP TABLE comparison_set_items"
+    )
+
+
+@pytest.mark.asyncio
+async def test_seeders_tolerate_migrated_demo_comparison_items(tmp_path: Path):
+    """Verify both sync and async seeders succeed after 0021 migrates demo items to cmpi_* IDs."""
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from app.core.seed import (
+        DEMO_COMPARISON_SET,
+        DEMO_COMPARISON_SET_ITEMS,
+        seed_data,
+        seed_data_sync,
+    )
+
+    db_path = tmp_path / "seed_migrated.db"
+    sync_engine = create_engine(f"sqlite:///{db_path.as_posix()}")
+    Base.metadata.create_all(sync_engine)
+
+    # First seed normally, then rewrite demo item IDs to simulate migration 0021 cmpi_* IDs
+    with sessionmaker(bind=sync_engine)() as session:
+        seed_data_sync(session)
+        existing = session.query(ComparisonSetItem).filter_by(
+            comparison_set_id=DEMO_COMPARISON_SET["id"]
+        )
+        rows = existing.order_by(ComparisonSetItem.position.asc()).all()
+        assert len(rows) == len(DEMO_COMPARISON_SET_ITEMS)
+        for idx, row in enumerate(rows):
+            row.id = f"cmpi_migrated_{idx}"
+        session.commit()
+
+        # Re-running sync seeder must not collide on (comparison_set_id, position/ref)
+        seed_data_sync(session)
+        after_sync = (
+            session.query(ComparisonSetItem)
+            .filter_by(comparison_set_id=DEMO_COMPARISON_SET["id"])
+            .order_by(ComparisonSetItem.position.asc())
+            .all()
+        )
+        assert [r.id for r in after_sync] == [
+            f"cmpi_migrated_{idx}" for idx in range(len(DEMO_COMPARISON_SET_ITEMS))
+        ]
+
+    # Re-running async seeder must also succeed without IntegrityError
+    async_engine = create_async_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}")
+    try:
+        async_maker = async_sessionmaker(async_engine, class_=AsyncSession, expire_on_commit=False)
+        async with async_maker() as async_session:
+            await seed_data(async_session)
+    finally:
+        await async_engine.dispose()
+    sync_engine.dispose()

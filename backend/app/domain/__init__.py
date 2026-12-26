@@ -15,7 +15,7 @@ from app.domain.audit_notifications.models import (
     Reminder,
     SupportReport,
 )
-from app.domain.comparison.models import ComparisonSet
+from app.domain.comparison.models import ComparisonSet, ComparisonSetItem
 from app.domain.eligibility_impact.models import (
     ProfileChangeProposal,
     Requirement,
@@ -85,6 +85,7 @@ __all__ = [
     "EmailPreference",
     "SupportReport",
     "ComparisonSet",
+    "ComparisonSetItem",
     # Shared Enums
     "UserRole",
     "VersionStatus",

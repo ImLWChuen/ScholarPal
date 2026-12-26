@@ -39,10 +39,11 @@ from app.domain.scholarship_discovery.models import (
     published_scholarship_filter,
 )
 from app.domain.shared_enums import RequirementOutcome
+from app.repositories.base import with_row_lock
 from app.repositories.comparison_repository import (
+    ComparisonReferenceMissingError,
     board_id_for_student,
     comparison_repository,
-    decode_item_token,
     encode_item_ref,
 )
 from app.repositories.offer_repository import offer_repository
@@ -217,17 +218,25 @@ def _matrix_option(item: ResolvedItem, cost: ComparisonCostInput) -> ComparisonM
 
 class ComparisonService:
     async def _resolve_items(
-        self, db: AsyncSession, student_id: str, refs: list[ComparisonItemRef]
+        self,
+        db: AsyncSession,
+        student_id: str,
+        refs: list[ComparisonItemRef],
+        *,
+        lock_offers: bool = False,
     ) -> dict[str, ResolvedItem]:
         scholarship_ids = {ref.item_id for ref in refs if ref.item_type == "scholarship"}
+        offer_ids = sorted({ref.item_id for ref in refs if ref.item_type == "award_offer"})
         offers: dict[str, AwardOffer] = {}
-        for ref in refs:
-            if ref.item_type == "award_offer" and ref.item_id not in offers:
-                offer = await offer_repository.get_by_id_scoped(
-                    db, id=ref.item_id, user_id=student_id
-                )
-                if offer is not None:
-                    offers[offer.id] = offer
+        if offer_ids:
+            offer_stmt = offer_repository.apply_ownership_scope(
+                select(AwardOffer).where(AwardOffer.id.in_(offer_ids)).order_by(AwardOffer.id),
+                student_id,
+            )
+            if lock_offers:
+                offer_stmt = with_row_lock(offer_stmt, db)
+            for offer in await db.scalars(offer_stmt):
+                offers[offer.id] = offer
         if not scholarship_ids and not offers:
             return {}
 
@@ -360,17 +369,21 @@ class ComparisonService:
     ) -> tuple[list[ComparisonItemRef], bool]:
         if lock:
             await comparison_repository.lock_current_board(db, student_id=student_id)
-        board = await comparison_repository.get_current_board(db, student_id=student_id)
+        rows = await comparison_repository.get_current_board_items(db, student_id=student_id)
         refs: list[ComparisonItemRef] = []
-        if board is None:
-            return refs, False
-        for token in board.scholarship_ids:
-            if isinstance(token, str):
-                try:
-                    refs.append(decode_item_token(token))
-                except ValidationError:
-                    continue
-        return refs, len(refs) != len(board.scholarship_ids)
+        dirty = False
+        for row in rows:
+            try:
+                ref = ComparisonItemRef(item_type=row.item_type, item_id=row.item_ref_id)
+            except ValidationError:
+                dirty = True
+                continue
+            if (row.item_type == "scholarship" and row.scholarship_id is None) or (
+                row.item_type == "award_offer" and row.award_offer_id is None
+            ):
+                dirty = True
+            refs.append(ref)
+        return refs, dirty
 
     @staticmethod
     def _prune(
@@ -410,9 +423,12 @@ class ComparisonService:
             matrix=matrix,
         )
         if save:
-            await comparison_repository.save_current_board_items(
-                db, student_id=student_id, items=refs
-            )
+            try:
+                await comparison_repository.save_current_board_items(
+                    db, student_id=student_id, items=refs
+                )
+            except ComparisonReferenceMissingError as exc:
+                raise ComparisonItemNotFoundError(str(exc)) from exc
         return response
 
     async def get_current(
@@ -423,7 +439,7 @@ class ComparisonService:
         kept, pruned = self._prune(refs, resolved)
         if dirty or pruned:
             refs, dirty = await self._load_board(db, student_id)
-            resolved = await self._resolve_items(db, student_id, refs)
+            resolved = await self._resolve_items(db, student_id, refs, lock_offers=True)
             kept, pruned = self._prune(refs, resolved)
         return await self._board_response(
             db, student_id, kept, resolved, cost, pruned=pruned, save=dirty or bool(pruned)
@@ -433,7 +449,7 @@ class ComparisonService:
         self, db: AsyncSession, student_id: str, request: ComparisonBoardReplaceRequest
     ) -> ComparisonBoardResponse:
         await comparison_repository.lock_current_board(db, student_id=student_id)
-        resolved = await self._resolve_items(db, student_id, request.items)
+        resolved = await self._resolve_items(db, student_id, request.items, lock_offers=True)
         return await self._board_response(
             db, student_id, request.items, resolved, request, save=True
         )
@@ -443,15 +459,18 @@ class ComparisonService:
     ) -> ComparisonBoardResponse:
         incoming = ComparisonItemRef(item_type=request.item_type, item_id=request.item_id)
         refs, dirty = await self._load_board(db, student_id)
-        resolved = await self._resolve_items(db, student_id, [incoming, *refs])
+        resolved = await self._resolve_items(db, student_id, [incoming, *refs], lock_offers=True)
         kept, pruned = self._prune(refs, resolved)
         try:
             updated = self._updated_items(request, incoming, kept, resolved)
         except (ComparisonItemNotFoundError, ComparisonConflictError):
             if dirty or pruned:
-                await comparison_repository.save_current_board_items(
-                    db, student_id=student_id, items=kept
-                )
+                try:
+                    await comparison_repository.save_current_board_items(
+                        db, student_id=student_id, items=kept
+                    )
+                except ComparisonReferenceMissingError as exc:
+                    raise ComparisonItemNotFoundError(str(exc)) from exc
             raise
         return await self._board_response(
             db,
@@ -512,13 +531,16 @@ class ComparisonService:
         cost: ComparisonCostInput,
     ) -> ComparisonBoardResponse:
         refs, dirty = await self._load_board(db, student_id)
-        resolved = await self._resolve_items(db, student_id, refs)
+        resolved = await self._resolve_items(db, student_id, refs, lock_offers=True)
         kept, pruned = self._prune(refs, resolved)
         if target not in kept:
             if dirty or pruned:
-                await comparison_repository.save_current_board_items(
-                    db, student_id=student_id, items=kept
-                )
+                try:
+                    await comparison_repository.save_current_board_items(
+                        db, student_id=student_id, items=kept
+                    )
+                except ComparisonReferenceMissingError as exc:
+                    raise ComparisonItemNotFoundError(str(exc)) from exc
             raise ComparisonItemNotFoundError("Item to remove is not in your comparison board.")
         kept.remove(target)
         return await self._board_response(

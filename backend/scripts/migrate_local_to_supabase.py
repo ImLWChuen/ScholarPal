@@ -69,7 +69,12 @@ TABLES_IN_FK_ORDER: tuple[str, ...] = (
     "audit_log",
     "profile_change_proposals",
     "support_reports",
+    "email_preferences",
+    # `email_deliveries` is intentionally excluded from full DB copy: transferring
+    # actionable `pending`/`processing` outbox rows without retiring the source scheduler
+    # would grant the destination authority to double-send or fire local-queued mail.
     "comparison_sets",
+    "comparison_set_items",
 )
 
 # Unique natural keys whose collision with a different primary key would cause downstream
@@ -110,6 +115,94 @@ async def _connect_asyncpg(dsn: str, ssl_arg: Any) -> asyncpg.Connection:
     if ssl_arg is not None:
         connect_kwargs["ssl"] = ssl_arg
     return await asyncpg.connect(dsn, **connect_kwargs)
+
+
+async def _preflight_schema_compatibility(
+    src_conn: asyncpg.Connection,
+    tgt_conn: asyncpg.Connection,
+    src_tables: set[str],
+    tgt_tables: set[str],
+) -> list[str]:
+    """Reject schema-revision mismatches that would silently drop comparison selections."""
+    issues: list[str] = []
+    if "comparison_sets" in src_tables and "comparison_sets" in tgt_tables:
+        src_cmp_cols = set(await fetch_table_columns(src_conn, "comparison_sets"))
+        tgt_cmp_cols = set(await fetch_table_columns(tgt_conn, "comparison_sets"))
+        src_is_legacy = (
+            "scholarship_ids" in src_cmp_cols and "comparison_set_items" not in src_tables
+        )
+        tgt_is_normalized = (
+            "comparison_set_items" in tgt_tables and "scholarship_ids" not in tgt_cmp_cols
+        )
+        src_is_normalized = (
+            "comparison_set_items" in src_tables and "scholarship_ids" not in src_cmp_cols
+        )
+        tgt_is_legacy = (
+            "scholarship_ids" in tgt_cmp_cols and "comparison_set_items" not in tgt_tables
+        )
+        if src_is_legacy and tgt_is_normalized:
+            issues.append(
+                "Schema mismatch on comparison_sets: source is on a pre-0021 revision "
+                "(has scholarship_ids, missing comparison_set_items) while target is on "
+                "revision 0021+. Run `alembic upgrade head` on the source database before "
+                "running the transfer so comparison selections are preserved."
+            )
+        elif src_is_normalized and tgt_is_legacy:
+            issues.append(
+                "Schema mismatch on comparison_sets: source is on revision 0021+ "
+                "(has comparison_set_items) while target is on a pre-0021 revision. "
+                "Run `alembic upgrade head` on the target database first."
+            )
+    return issues
+
+
+async def _reconcile_comparison_set_items(
+    tgt_conn: asyncpg.Connection,
+    rows: list[Any],
+    preexisting_board_ids: set[str],
+) -> tuple[list[Any], list[str]]:
+    """
+    Apply conflict policy at the whole-board level for `comparison_set_items`.
+
+    Boards that already existed on the target before this run are preserved as a unit
+    (none of their source items are inserted, preventing hybrid boards like [C, B]).
+    Boards whose target item list differs from source are returned for reporting.
+    """
+    if not preexisting_board_ids:
+        return list(rows), []
+
+    src_by_board: dict[str, list[tuple[int, str, str]]] = {}
+    filtered_rows: list[Any] = []
+    for row in rows:
+        board_id = str(row["comparison_set_id"])
+        if board_id in preexisting_board_ids:
+            src_by_board.setdefault(board_id, []).append(
+                (int(row["position"]), str(row["item_type"]), str(row["item_ref_id"]))
+            )
+        else:
+            filtered_rows.append(row)
+
+    differing_boards: list[str] = []
+    if src_by_board:
+        tgt_item_rows = await tgt_conn.fetch(
+            'SELECT "comparison_set_id", "position", "item_type", "item_ref_id" '
+            'FROM public."comparison_set_items" '
+            'WHERE "comparison_set_id" = ANY($1::text[]) '
+            'ORDER BY "comparison_set_id", "position" ASC',
+            list(src_by_board.keys()),
+        )
+        tgt_by_board: dict[str, list[tuple[int, str, str]]] = {}
+        for row in tgt_item_rows:
+            tgt_by_board.setdefault(str(row["comparison_set_id"]), []).append(
+                (int(row["position"]), str(row["item_type"]), str(row["item_ref_id"]))
+            )
+        for board_id, src_items in sorted(src_by_board.items()):
+            src_sig = [(t, ref) for _, t, ref in sorted(src_items)]
+            tgt_sig = [(t, ref) for _, t, ref in sorted(tgt_by_board.get(board_id, []))]
+            if src_sig != tgt_sig:
+                differing_boards.append(board_id)
+
+    return filtered_rows, differing_boards
 
 
 async def _preflight_identity_conflicts(
@@ -206,6 +299,15 @@ async def migrate_data(
             )
         }
 
+        schema_issues = await _preflight_schema_compatibility(
+            src_conn, tgt_conn, src_tables, tgt_tables
+        )
+        if schema_issues:
+            details = "\n  - ".join(schema_issues)
+            raise MigrationConflictError(
+                f"Preflight detected incompatible schemas before writing any data:\n  - {details}"
+            )
+
         conflicts = await _preflight_identity_conflicts(src_conn, tgt_conn, src_tables, tgt_tables)
         if conflicts:
             details = "\n  - ".join(conflicts)
@@ -216,6 +318,13 @@ async def migrate_data(
             )
 
         async def _copy_all_tables() -> None:
+            preexisting_comparison_set_ids: set[str] = set()
+            if "comparison_sets" in tgt_tables:
+                preexisting_comparison_set_ids = {
+                    str(r["id"])
+                    for r in await tgt_conn.fetch('SELECT "id" FROM public."comparison_sets"')
+                }
+
             for table in TABLES_IN_FK_ORDER:
                 if table not in src_tables or table not in tgt_tables:
                     summary[table] = {"status": "skipped", "source": 0, "target_after": 0}
@@ -234,7 +343,14 @@ async def migrate_data(
                 rows = await src_conn.fetch(f'SELECT {quoted_cols} FROM public."{table}"')
                 before_cnt = await tgt_conn.fetchval(f'SELECT COUNT(*) FROM public."{table}"')
 
-                if not dry_run and rows:
+                rows_to_insert = list(rows)
+                differing_boards: list[str] = []
+                if table == "comparison_set_items":
+                    rows_to_insert, differing_boards = await _reconcile_comparison_set_items(
+                        tgt_conn, rows_to_insert, preexisting_comparison_set_ids
+                    )
+
+                if not dry_run and rows_to_insert:
                     self_fk_col = _SELF_REFERENTIAL_FK_COLS.get(table)
                     has_self_fk = self_fk_col is not None and self_fk_col in col_names
 
@@ -256,7 +372,7 @@ async def migrate_data(
                             else coerce_pg_value(row[col_name], udt_name)
                             for col_name, udt_name in shared_cols
                         ]
-                        for row in rows
+                        for row in rows_to_insert
                     ]
                     await tgt_conn.executemany(insert_sql, batch_vals)
 
@@ -264,7 +380,7 @@ async def migrate_data(
                         # Restrict deferred self-reference repairs strictly to newly inserted rows
                         fk_updates = [
                             (row[self_fk_col], row["id"])
-                            for row in rows
+                            for row in rows_to_insert
                             if row[self_fk_col] is not None and str(row["id"]) not in existing_ids
                         ]
                         if fk_updates:
@@ -275,12 +391,19 @@ async def migrate_data(
                             )
 
                 after_cnt = await tgt_conn.fetchval(f'SELECT COUNT(*) FROM public."{table}"')
-                summary[table] = {
+                table_summary: dict[str, Any] = {
                     "source": len(rows),
                     "target_before": before_cnt,
                     "target_after": after_cnt,
                     "inserted": after_cnt - before_cnt,
                 }
+                if table == "comparison_set_items" and differing_boards:
+                    table_summary["preserved_differing_boards"] = differing_boards
+                    print(
+                        "  [warn] Preserved existing target comparison_set(s) whose items differ "
+                        f"from source (skipped as a unit): {', '.join(differing_boards)}"
+                    )
+                summary[table] = table_summary
                 print(
                     f"  {table:30s} source={len(rows):4d}  "
                     f"target_before={before_cnt:4d}  target_after={after_cnt:4d}  "

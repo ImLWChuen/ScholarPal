@@ -42,6 +42,7 @@ from app.domain import (
     ApplicationStatus,
     ApplicationTask,
     ComparisonSet,
+    ComparisonSetItem,
     DeadlineType,
     Notification,
     RecordOrigin,
@@ -459,12 +460,37 @@ DEMO_COMPARISON_SET = {
     "id": "cmp-student-demo-1",
     "student_id": "student-demo-123",
     "name": "My Top Malaysian Engineering Sponsorships",
-    "scholarship_ids": [
-        "sch-khazanah-global-2026",
-        "sch-jpa-ppn-2026",
-        "sch-petronas-pesp-2026",
-    ],
 }
+
+DEMO_COMPARISON_SET_ITEMS = [
+    {
+        "id": "cmpi-student-demo-1-0",
+        "comparison_set_id": "cmp-student-demo-1",
+        "scholarship_id": "sch-khazanah-global-2026",
+        "award_offer_id": None,
+        "item_type": "scholarship",
+        "item_ref_id": "sch-khazanah-global-2026",
+        "position": 0,
+    },
+    {
+        "id": "cmpi-student-demo-1-1",
+        "comparison_set_id": "cmp-student-demo-1",
+        "scholarship_id": "sch-jpa-ppn-2026",
+        "award_offer_id": None,
+        "item_type": "scholarship",
+        "item_ref_id": "sch-jpa-ppn-2026",
+        "position": 1,
+    },
+    {
+        "id": "cmpi-student-demo-1-2",
+        "comparison_set_id": "cmp-student-demo-1",
+        "scholarship_id": "sch-petronas-pesp-2026",
+        "award_offer_id": None,
+        "item_type": "scholarship",
+        "item_ref_id": "sch-petronas-pesp-2026",
+        "position": 2,
+    },
+]
 
 DEMO_NOTIFICATION = {
     "id": "notif-student-demo-1",
@@ -805,13 +831,37 @@ async def _seed_with_async_session(
             logger.info(f"Seeded application task: {task_payload['title']}")
     await session.flush()
 
-    # 11. Seed Demo Comparison Set
-    existing_cmp = await session.execute(
-        select(ComparisonSet).where(ComparisonSet.id == DEMO_COMPARISON_SET["id"])
+    # 11. Seed Demo Comparison Set & Bridge Items
+    existing_cmp = (
+        (
+            await session.execute(
+                select(ComparisonSet).where(ComparisonSet.id == DEMO_COMPARISON_SET["id"])
+            )
+        )
+        .scalars()
+        .first()
     )
-    if not existing_cmp.scalars().first():
+    if not existing_cmp:
         session.add(ComparisonSet(**DEMO_COMPARISON_SET))
+        await session.flush()
+        for cmp_item in DEMO_COMPARISON_SET_ITEMS:
+            session.add(ComparisonSetItem(**cmp_item))
         logger.info("Seeded demo student comparison set")
+    else:
+        existing_board_items = (
+            (
+                await session.execute(
+                    select(ComparisonSetItem).where(
+                        ComparisonSetItem.comparison_set_id == DEMO_COMPARISON_SET["id"]
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if not existing_board_items:
+            for cmp_item in DEMO_COMPARISON_SET_ITEMS:
+                session.add(ComparisonSetItem(**cmp_item))
 
     # 12. Seed Demo Notification
     existing_notif = await session.execute(
@@ -980,15 +1030,30 @@ def seed_data_sync(session: Session) -> None:
             session.add(ApplicationTask(**task_payload))
     session.flush()
 
-    # 11. Comparison Set
-    if (
-        not session.execute(
-            select(ComparisonSet).where(ComparisonSet.id == DEMO_COMPARISON_SET["id"])
-        )
+    # 11. Comparison Set & Bridge Items
+    existing_cmp_sync = (
+        session.execute(select(ComparisonSet).where(ComparisonSet.id == DEMO_COMPARISON_SET["id"]))
         .scalars()
         .first()
-    ):
+    )
+    if not existing_cmp_sync:
         session.add(ComparisonSet(**DEMO_COMPARISON_SET))
+        session.flush()
+        for cmp_item in DEMO_COMPARISON_SET_ITEMS:
+            session.add(ComparisonSetItem(**cmp_item))
+    else:
+        existing_board_items_sync = (
+            session.execute(
+                select(ComparisonSetItem).where(
+                    ComparisonSetItem.comparison_set_id == DEMO_COMPARISON_SET["id"]
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if not existing_board_items_sync:
+            for cmp_item in DEMO_COMPARISON_SET_ITEMS:
+                session.add(ComparisonSetItem(**cmp_item))
 
     # 12. Notification
     if (

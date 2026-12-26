@@ -1,4 +1,4 @@
-from app.domain.comparison.models import ComparisonSet
+from app.domain.comparison.models import ComparisonSet, ComparisonSetItem
 from app.domain.comparison.schemas import (
     MAX_COMPARISON_ITEMS,
     ComparisonAddItemRequest,
@@ -33,6 +33,7 @@ __all__ = [
     "ComparisonSlotSummary",
     "ComparisonSupportBasis",
     "ComparisonSet",
+    "ComparisonSetItem",
     "ScholarshipComparisonItem",
     "ComparisonSetBase",
     "ComparisonSetCreate",
