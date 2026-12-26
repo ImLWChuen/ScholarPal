@@ -832,19 +832,36 @@ async def _seed_with_async_session(
     await session.flush()
 
     # 11. Seed Demo Comparison Set & Bridge Items
-    existing_cmp = await session.execute(
-        select(ComparisonSet).where(ComparisonSet.id == DEMO_COMPARISON_SET["id"])
+    existing_cmp = (
+        (
+            await session.execute(
+                select(ComparisonSet).where(ComparisonSet.id == DEMO_COMPARISON_SET["id"])
+            )
+        )
+        .scalars()
+        .first()
     )
-    if not existing_cmp.scalars().first():
+    if not existing_cmp:
         session.add(ComparisonSet(**DEMO_COMPARISON_SET))
         await session.flush()
-        logger.info("Seeded demo student comparison set")
-    for cmp_item in DEMO_COMPARISON_SET_ITEMS:
-        existing_item = await session.execute(
-            select(ComparisonSetItem).where(ComparisonSetItem.id == cmp_item["id"])
-        )
-        if not existing_item.scalars().first():
+        for cmp_item in DEMO_COMPARISON_SET_ITEMS:
             session.add(ComparisonSetItem(**cmp_item))
+        logger.info("Seeded demo student comparison set")
+    else:
+        existing_board_items = (
+            (
+                await session.execute(
+                    select(ComparisonSetItem).where(
+                        ComparisonSetItem.comparison_set_id == DEMO_COMPARISON_SET["id"]
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if not existing_board_items:
+            for cmp_item in DEMO_COMPARISON_SET_ITEMS:
+                session.add(ComparisonSetItem(**cmp_item))
 
     # 12. Seed Demo Notification
     existing_notif = await session.execute(
@@ -1014,24 +1031,29 @@ def seed_data_sync(session: Session) -> None:
     session.flush()
 
     # 11. Comparison Set & Bridge Items
-    if (
-        not session.execute(
-            select(ComparisonSet).where(ComparisonSet.id == DEMO_COMPARISON_SET["id"])
-        )
+    existing_cmp_sync = (
+        session.execute(select(ComparisonSet).where(ComparisonSet.id == DEMO_COMPARISON_SET["id"]))
         .scalars()
         .first()
-    ):
+    )
+    if not existing_cmp_sync:
         session.add(ComparisonSet(**DEMO_COMPARISON_SET))
         session.flush()
-    for cmp_item in DEMO_COMPARISON_SET_ITEMS:
-        if (
-            not session.execute(
-                select(ComparisonSetItem).where(ComparisonSetItem.id == cmp_item["id"])
+        for cmp_item in DEMO_COMPARISON_SET_ITEMS:
+            session.add(ComparisonSetItem(**cmp_item))
+    else:
+        existing_board_items_sync = (
+            session.execute(
+                select(ComparisonSetItem).where(
+                    ComparisonSetItem.comparison_set_id == DEMO_COMPARISON_SET["id"]
+                )
             )
             .scalars()
-            .first()
-        ):
-            session.add(ComparisonSetItem(**cmp_item))
+            .all()
+        )
+        if not existing_board_items_sync:
+            for cmp_item in DEMO_COMPARISON_SET_ITEMS:
+                session.add(ComparisonSetItem(**cmp_item))
 
     # 12. Notification
     if (

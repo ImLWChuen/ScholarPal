@@ -380,3 +380,30 @@ async def test_clean_read_and_failed_add_cleanup(
     assert failed.status_code == 404
     assert failed.headers["cache-control"] == "no-store"
     assert (await async_client.get(CURRENT, headers=headers)).json()["pruned_items"] == []
+
+
+async def test_concurrent_offer_delete_fk_error_returns_404_not_500(
+    async_client, comparison_data, monkeypatch
+):
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    headers = auth()
+    orig_commit = AsyncSession.commit
+    triggered = {"done": False}
+
+    async def fake_commit(self):
+        if not triggered["done"]:
+            triggered["done"] = True
+            raise IntegrityError(
+                "INSERT INTO comparison_set_items ...",
+                {},
+                Exception("FOREIGN KEY constraint failed"),
+            )
+        return await orig_commit(self)
+
+    monkeypatch.setattr(AsyncSession, "commit", fake_commit)
+    resp = await async_client.post(ITEMS, headers=headers, json=OFFER)
+    assert resp.status_code == 404
+    assert resp.headers["cache-control"] == "no-store"
+    assert "no longer available" in resp.json()["detail"].lower()

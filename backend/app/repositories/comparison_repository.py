@@ -4,6 +4,7 @@ from collections.abc import Sequence
 from uuid import uuid4
 
 from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.comparison.models import ComparisonSet, ComparisonSetItem
@@ -12,6 +13,19 @@ from app.domain.profile_preparation.models import User
 from app.repositories.base import ScopedRepository, with_row_lock
 
 _OFFER_PREFIX = "offer:"
+
+
+class ComparisonReferenceMissingError(LookupError):
+    """Raised when a referenced scholarship or offer is deleted concurrently before save."""
+
+
+def _is_foreign_key_violation(exc: IntegrityError) -> bool:
+    orig = getattr(exc, "orig", None)
+    sqlstate = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+    if sqlstate == "23503":
+        return True
+    msg = str(orig or exc).lower()
+    return "foreign key constraint" in msg or "is not present in table" in msg
 
 
 def encode_item_ref(ref: ComparisonItemRef) -> str:
@@ -87,7 +101,15 @@ class ComparisonRepository(ScopedRepository[ComparisonSet]):
                     position=position,
                 )
             )
-        await db.commit()
+        try:
+            await db.commit()
+        except IntegrityError as exc:
+            await db.rollback()
+            if _is_foreign_key_violation(exc):
+                raise ComparisonReferenceMissingError(
+                    "One or more comparison items are no longer available. Please retry."
+                ) from exc
+            raise
         return board
 
 

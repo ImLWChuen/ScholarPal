@@ -507,3 +507,83 @@ async def test_shared_database_sync_scenarios_a_through_e(tmp_path: Path):
     finally:
         app.dependency_overrides.clear()
         await engine_after_restart.dispose()
+
+
+@pytest.mark.asyncio
+async def test_migrate_local_to_supabase_comparison_preflight_reconciliation_and_outbox_exclusion(
+    monkeypatch,
+):
+    import importlib.util
+
+    script_path = Path(__file__).resolve().parents[1] / "scripts" / "migrate_local_to_supabase.py"
+    spec = importlib.util.spec_from_file_location("migrate_local_to_supabase_test", script_path)
+    assert spec is not None and spec.loader is not None
+    mig_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mig_mod)
+
+    # 1. Actionable email_deliveries outbox is excluded from full DB transfer; preferences included
+    assert "email_deliveries" not in mig_mod.TABLES_IN_FK_ORDER
+    assert "email_preferences" in mig_mod.TABLES_IN_FK_ORDER
+    assert "comparison_set_items" in mig_mod.TABLES_IN_FK_ORDER
+
+    # 2. Legacy 0020 source -> 0021 target schema mismatch is rejected before writing
+    src_conn = AsyncMock()
+    tgt_conn = AsyncMock()
+
+    async def fake_fetch_cols(conn, table):
+        if conn is src_conn:
+            return {"id": "varchar", "student_id": "varchar", "scholarship_ids": "json"}
+        return {"id": "varchar", "student_id": "varchar", "name": "varchar"}
+
+    monkeypatch.setattr(mig_mod, "fetch_table_columns", fake_fetch_cols)
+    issues = await mig_mod._preflight_schema_compatibility(
+        src_conn,
+        tgt_conn,
+        src_tables={"comparison_sets"},
+        tgt_tables={"comparison_sets", "comparison_set_items"},
+    )
+    assert len(issues) == 1
+    assert "alembic upgrade head" in issues[0]
+
+    # 3. Board-level reconciliation skips preexisting boards as a whole (no hybrid [C, B])
+    #    and reports differing boards while keeping items for newly transferred boards.
+    tgt_conn.fetch = AsyncMock(
+        return_value=[
+            {
+                "comparison_set_id": "cmp-existing",
+                "position": 0,
+                "item_type": "scholarship",
+                "item_ref_id": "sch-C",
+            }
+        ]
+    )
+    src_rows = [
+        {
+            "id": "cmpi-1",
+            "comparison_set_id": "cmp-existing",
+            "position": 0,
+            "item_type": "scholarship",
+            "item_ref_id": "sch-A",
+        },
+        {
+            "id": "cmpi-2",
+            "comparison_set_id": "cmp-existing",
+            "position": 1,
+            "item_type": "scholarship",
+            "item_ref_id": "sch-B",
+        },
+        {
+            "id": "cmpi-3",
+            "comparison_set_id": "cmp-new",
+            "position": 0,
+            "item_type": "scholarship",
+            "item_ref_id": "sch-D",
+        },
+    ]
+    filtered, differing = await mig_mod._reconcile_comparison_set_items(
+        tgt_conn,
+        src_rows,
+        preexisting_board_ids={"cmp-existing"},
+    )
+    assert [r["id"] for r in filtered] == ["cmpi-3"]
+    assert differing == ["cmp-existing"]

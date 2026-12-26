@@ -943,3 +943,93 @@ def test_alembic_0021_comparison_set_items_backfill_and_downgrade(tmp_path: Path
         assert len(restored) == 1
         assert restored[0][0] == "cmp-m1"
         assert restored[0][1] in ('["sch-m1", "offer:off-m1"]', ["sch-m1", "offer:off-m1"])
+
+
+def test_alembic_0021_postgres_offline_sql_preserves_data_and_locks(monkeypatch, capsys):
+    """Verify PostgreSQL offline --sql emits locks and full data conversion on up & down."""
+    repo_root = Path(__file__).resolve().parent.parent
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://user:pass@localhost:5432/db")
+
+    cfg_up = Config(str(repo_root / "alembic.ini"))
+    cfg_up.set_main_option("script_location", str(repo_root / "alembic"))
+    command.upgrade(cfg_up, "0020_email_notifications:0021_comparison_set_items", sql=True)
+    up_sql = capsys.readouterr().out
+
+    assert "LOCK TABLE public.comparison_sets IN ACCESS EXCLUSIVE MODE" in up_sql
+    assert "CREATE TABLE comparison_set_items" in up_sql
+    assert "INSERT INTO public.comparison_set_items" in up_sql
+    assert "DROP COLUMN scholarship_ids" in up_sql
+    assert "ENABLE ROW LEVEL SECURITY" in up_sql
+    assert up_sql.index("LOCK TABLE public.comparison_sets") < up_sql.index(
+        "INSERT INTO public.comparison_set_items"
+    )
+    assert up_sql.index("INSERT INTO public.comparison_set_items") < up_sql.index(
+        "DROP COLUMN scholarship_ids"
+    )
+
+    cfg_down = Config(str(repo_root / "alembic.ini"))
+    cfg_down.set_main_option("script_location", str(repo_root / "alembic"))
+    command.downgrade(cfg_down, "0021_comparison_set_items:0020_email_notifications", sql=True)
+    down_sql = capsys.readouterr().out
+
+    assert (
+        "LOCK TABLE public.comparison_sets, public.comparison_set_items IN ACCESS EXCLUSIVE MODE"
+        in down_sql
+    )
+    assert "UPDATE public.comparison_sets cs" in down_sql
+    assert "DROP TABLE comparison_set_items" in down_sql
+    assert down_sql.index("UPDATE public.comparison_sets cs") < down_sql.index(
+        "DROP TABLE comparison_set_items"
+    )
+
+
+@pytest.mark.asyncio
+async def test_seeders_tolerate_migrated_demo_comparison_items(tmp_path: Path):
+    """Verify both sync and async seeders succeed after 0021 migrates demo items to cmpi_* IDs."""
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from app.core.seed import (
+        DEMO_COMPARISON_SET,
+        DEMO_COMPARISON_SET_ITEMS,
+        seed_data,
+        seed_data_sync,
+    )
+
+    db_path = tmp_path / "seed_migrated.db"
+    sync_engine = create_engine(f"sqlite:///{db_path.as_posix()}")
+    Base.metadata.create_all(sync_engine)
+
+    # First seed normally, then rewrite demo item IDs to simulate migration 0021 cmpi_* IDs
+    with sessionmaker(bind=sync_engine)() as session:
+        seed_data_sync(session)
+        existing = session.query(ComparisonSetItem).filter_by(
+            comparison_set_id=DEMO_COMPARISON_SET["id"]
+        )
+        rows = existing.order_by(ComparisonSetItem.position.asc()).all()
+        assert len(rows) == len(DEMO_COMPARISON_SET_ITEMS)
+        for idx, row in enumerate(rows):
+            row.id = f"cmpi_migrated_{idx}"
+        session.commit()
+
+        # Re-running sync seeder must not collide on (comparison_set_id, position/ref)
+        seed_data_sync(session)
+        after_sync = (
+            session.query(ComparisonSetItem)
+            .filter_by(comparison_set_id=DEMO_COMPARISON_SET["id"])
+            .order_by(ComparisonSetItem.position.asc())
+            .all()
+        )
+        assert [r.id for r in after_sync] == [
+            f"cmpi_migrated_{idx}" for idx in range(len(DEMO_COMPARISON_SET_ITEMS))
+        ]
+
+    # Re-running async seeder must also succeed without IntegrityError
+    async_engine = create_async_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}")
+    try:
+        async_maker = async_sessionmaker(async_engine, class_=AsyncSession, expire_on_commit=False)
+        async with async_maker() as async_session:
+            await seed_data(async_session)
+    finally:
+        await async_engine.dispose()
+    sync_engine.dispose()
