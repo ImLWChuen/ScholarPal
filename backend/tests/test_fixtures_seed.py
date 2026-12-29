@@ -38,6 +38,9 @@ from app.domain import (
     User,
     UserRole,
 )
+from app.domain.eligibility_impact.engine import evaluate_requirements
+from app.domain.eligibility_impact.registry import ProfileView, RequirementView
+from app.domain.shared_enums import OverallEligibility, RequirementOutcome
 
 
 @pytest.fixture
@@ -129,13 +132,31 @@ def test_fixture_student_profiles_boundary_cases():
 
     # Boundary 4: Subject results boundary (Exactly 7 A/A+ when 8 required)
     p4 = next(p for p in FIXTURE_STUDENT_PROFILES if p["id"] == "prof-demo-grades-boundary")
-    qualifying_grades = [g for g in p4["academic_results"].values() if g in ("A+", "A")]
-    assert len(qualifying_grades) == 7
+    results = p4["academic_results"]
+    assert results["exam"] == "SPM"
+    assert sum(subject["grade"] in ("A+", "A") for subject in results["subjects"]) == 7
 
     # Boundary 5: Study level and citizenship mismatch
     p5 = next(p for p in FIXTURE_STUDENT_PROFILES if p["id"] == "prof-demo-mismatch")
     assert p5["study_level"] == "Postgraduate"
     assert p5["nationality"] == "Singaporean"
+
+
+def test_seeded_spm_boundary_fails_eight_grade_requirement(sync_session: Session):
+    seed_data_sync(sync_session)
+    student = sync_session.get(StudentProfile, "prof-demo-grades-boundary")
+    assert student is not None
+    profile = ProfileView.from_profile(student)
+    assert profile.spm_a_count == 7
+    requirements = sync_session.scalars(
+        select(Requirement).where(Requirement.scholarship_version_id == "ver-demo-preu-04-v1")
+    )
+    verdict, evaluations, *_ = evaluate_requirements(
+        profile, [RequirementView.model_validate(row) for row in requirements]
+    )
+    spm = next(item for item in evaluations if item.requirement_id == "req-demo-preu-04-spm")
+    assert spm.state == RequirementOutcome.UNMET
+    assert verdict == OverallEligibility.DOES_NOT_MEET
 
 
 def test_seed_data_sync_database_execution(sync_session: Session):
