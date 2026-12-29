@@ -242,14 +242,17 @@ FIXTURE_STUDENT_PROFILES: list[dict[str, Any]] = [
         "cgpa": 3.72,
         "household_income": 6500.0,
         "academic_results": {
-            "Bahasa Melayu": "A",
-            "English": "A+",
-            "Mathematics": "A+",
-            "Additional Mathematics": "A",
-            "Physics": "A",
-            "Chemistry": "A",
-            "Biology": "A",
-            "Sejarah": "B+",  # Exactly 7 A/A+ grades (1 grade short of 8)
+            "exam": "SPM",
+            "subjects": [
+                {"name": "Bahasa Melayu", "grade": "A"},
+                {"name": "English", "grade": "A+"},
+                {"name": "Mathematics", "grade": "A+"},
+                {"name": "Additional Mathematics", "grade": "A"},
+                {"name": "Physics", "grade": "A"},
+                {"name": "Chemistry", "grade": "A"},
+                {"name": "Biology", "grade": "A"},
+                {"name": "Sejarah", "grade": "B+"},
+            ],
         },
     },
     # Boundary 5: Study level & citizenship mismatch
