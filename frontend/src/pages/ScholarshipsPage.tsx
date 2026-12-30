@@ -444,7 +444,7 @@ export const ScholarshipsPage: React.FC = () => {
     <div className="page-scholarships">
       <div className="page-header-row sp-dir-header">
         <div className="sp-dir-title-group">
-          <h2>Scholarship Directory</h2>
+          <h1>Scholarship Directory</h1>
         </div>
 
         {/* Floating / Header Compare Tray (students only) */}

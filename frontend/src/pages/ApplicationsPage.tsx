@@ -246,6 +246,27 @@ export const ApplicationsPage: React.FC = () => {
     }
   }, [hash, isLoading, applications.length, activeTab]);
 
+  useEffect(() => {
+    if (!pendingDeleteApp && !pendingSubmitApp) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (pendingSubmitApp) {
+        if (!updateApplicationMutation.isPending) {
+          setPendingSubmitApp(null);
+        }
+      } else if (pendingDeleteApp && !deleteApplicationMutation.isPending) {
+        setPendingDeleteApp(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    pendingDeleteApp,
+    pendingSubmitApp,
+    deleteApplicationMutation.isPending,
+    updateApplicationMutation.isPending,
+  ]);
+
   const filteredAndSorted = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const list = applications.filter((app) => {

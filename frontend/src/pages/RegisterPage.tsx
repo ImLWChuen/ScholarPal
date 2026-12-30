@@ -198,12 +198,13 @@ export const RegisterPage: React.FC = () => {
                     className={`signin-input signin-input-with-icon ${fieldErrors.fullName ? "has-error" : ""
                       }`}
                     aria-invalid={Boolean(fieldErrors.fullName)}
+                    aria-describedby={fieldErrors.fullName ? "register-full-name-error" : undefined}
                     disabled={isSubmitting}
                     required
                   />
                 </div>
                 {fieldErrors.fullName && (
-                  <span className="signin-field-error" role="alert">
+                  <span id="register-full-name-error" className="signin-field-error" role="alert">
                     {fieldErrors.fullName}
                   </span>
                 )}
@@ -231,12 +232,13 @@ export const RegisterPage: React.FC = () => {
                     className={`signin-input signin-input-with-icon ${fieldErrors.email ? "has-error" : ""
                       }`}
                     aria-invalid={Boolean(fieldErrors.email)}
+                    aria-describedby={fieldErrors.email ? "register-email-error" : undefined}
                     disabled={isSubmitting}
                     required
                   />
                 </div>
                 {fieldErrors.email && (
-                  <span className="signin-field-error" role="alert">
+                  <span id="register-email-error" className="signin-field-error" role="alert">
                     {fieldErrors.email}
                   </span>
                 )}
@@ -267,6 +269,7 @@ export const RegisterPage: React.FC = () => {
                     className={`signin-input signin-input-with-icon signin-password-input ${fieldErrors.password ? "has-error" : ""
                       }`}
                     aria-invalid={Boolean(fieldErrors.password)}
+                    aria-describedby={fieldErrors.password ? "register-password-error" : undefined}
                     disabled={isSubmitting}
                     required
                   />
@@ -286,7 +289,7 @@ export const RegisterPage: React.FC = () => {
                   </button>
                 </div>
                 {fieldErrors.password && (
-                  <span className="signin-field-error" role="alert">
+                  <span id="register-password-error" className="signin-field-error" role="alert">
                     {fieldErrors.password}
                   </span>
                 )}
@@ -314,12 +317,19 @@ export const RegisterPage: React.FC = () => {
                     className={`signin-input signin-input-with-icon ${fieldErrors.confirmPassword ? "has-error" : ""
                       }`}
                     aria-invalid={Boolean(fieldErrors.confirmPassword)}
+                    aria-describedby={
+                      fieldErrors.confirmPassword ? "register-confirm-password-error" : undefined
+                    }
                     disabled={isSubmitting}
                     required
                   />
                 </div>
                 {fieldErrors.confirmPassword && (
-                  <span className="signin-field-error" role="alert">
+                  <span
+                    id="register-confirm-password-error"
+                    className="signin-field-error"
+                    role="alert"
+                  >
                     {fieldErrors.confirmPassword}
                   </span>
                 )}

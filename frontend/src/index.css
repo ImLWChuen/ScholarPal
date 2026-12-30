@@ -3057,7 +3057,6 @@ a {
 }
 
 .signin-input:focus,
-.signin-input:focus-visible,
 .signin-input-wrap:focus-within .signin-input,
 .signin-password-wrap:focus-within .signin-input {
   outline: none;
@@ -3065,13 +3064,28 @@ a {
   box-shadow: none;
 }
 
+.signin-input:focus-visible,
+.signin-input-wrap:focus-within .signin-input:focus-visible,
+.signin-password-wrap:focus-within .signin-input:focus-visible {
+  outline: 1.5px solid var(--sp-ink);
+  outline-offset: 2px;
+  border-color: var(--sp-gold-hover);
+}
+
 .signin-input.has-error,
 .signin-input.has-error:focus,
-.signin-input.has-error:focus-visible,
 .signin-input-wrap:focus-within .signin-input.has-error,
 .signin-password-wrap:focus-within .signin-input.has-error {
   border-color: #A63A24;
   box-shadow: none;
+}
+
+.signin-input.has-error:focus-visible,
+.signin-input-wrap:focus-within .signin-input.has-error:focus-visible,
+.signin-password-wrap:focus-within .signin-input.has-error:focus-visible {
+  outline: 1.5px solid #A63A24;
+  outline-offset: 2px;
+  border-color: #A63A24;
 }
 
 .signin-input:disabled {

@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   AlertCircle,
@@ -217,6 +217,31 @@ export const ComparisonPage: React.FC = () => {
   const createOfferMutation = useCreateOffer();
   const updateOfferMutation = useUpdateOffer();
   const deleteOfferMutation = useDeleteOffer();
+
+  useEffect(() => {
+    const isReplaceOpen = Boolean(limitConflict && pendingItemToAdd);
+    if (!isReplaceOpen && !offerModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (offerModalOpen) {
+        if (!createOfferMutation.isPending && !updateOfferMutation.isPending) {
+          setOfferModalOpen(false);
+        }
+      } else if (isReplaceOpen && !addItemMutation.isPending) {
+        setLimitConflict(null);
+        setPendingItemToAdd(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    limitConflict,
+    pendingItemToAdd,
+    offerModalOpen,
+    addItemMutation.isPending,
+    createOfferMutation.isPending,
+    updateOfferMutation.isPending,
+  ]);
 
   const boardItems = board?.items ?? [];
   const options = board?.matrix.options ?? [];
