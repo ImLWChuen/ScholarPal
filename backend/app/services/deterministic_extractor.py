@@ -45,6 +45,15 @@ _TAGLINE_PREFIXES = (
     "scholarship coverage",
     "general information",
     "eligibility",
+    "syarat",
+    "funding",
+    "pembiayaan",
+    "required documents",
+    "supporting documents",
+    "documents required",
+    "dokumen wajib",
+    "dokumen diperlukan",
+    "dokumen sokongan",
     "subject areas",
     "approved universities",
     "other scholarship programmes",
@@ -64,12 +73,40 @@ _NUMBER_WORDS: dict[str, int] = {
     "eight": 8,
     "nine": 9,
     "ten": 10,
+    "eleven": 11,
+    "twelve": 12,
+    "satu": 1,
+    "dua": 2,
+    "tiga": 3,
+    "empat": 4,
+    "lima": 5,
+    "enam": 6,
+    "tujuh": 7,
+    "lapan": 8,
+    "sembilan": 9,
+    "sepuluh": 10,
 }
 
-_MONTH_NAMES = (
-    "January|February|March|April|May|June|July|August|September|October|November|December"
+_MONTH_GROUPS = (
+    "January/Januari",
+    "February/Februari",
+    "March/Mac",
+    "April",
+    "May/Mei",
+    "June/Jun",
+    "July/Julai",
+    "August/Ogos",
+    "September",
+    "October/Oktober",
+    "November",
+    "December/Disember",
 )
-_MONTH_MAP = {name.lower(): idx for idx, name in enumerate(_MONTH_NAMES.split("|"), start=1)}
+_MONTH_MAP = {
+    name.lower(): idx
+    for idx, group in enumerate(_MONTH_GROUPS, start=1)
+    for name in group.split("/")
+}
+_MONTH_NAMES = "|".join(name for group in _MONTH_GROUPS for name in group.split("/"))
 
 _CLOSING_DATE_RE = re.compile(
     rf"(?:closing\s+date|deadline|closes\s+on|apply\s+by|tarikh\s+tutup|截止日期)"
@@ -230,8 +267,12 @@ def filter_faq_for_target_programme(
     return "\n\n".join(kept_blocks)
 
 
+_SOURCE_DOC_MARKER_LINE_RE = re.compile(r"^<<<SOURCE_DOC\s+[^>]+>>>[ \t]*\r?\n?", re.MULTILINE)
+
+
 def _strip_boilerplate(text: str) -> str:
-    """Return the main programme body before the trailing legal disclaimer block."""
+    """Return the main programme body without source-doc headers or trailing legal disclaimers."""
+    text = _SOURCE_DOC_MARKER_LINE_RE.sub("", text)
     for marker in ("\nDisclaimer\n", "\nOther Scholarship Programmes\n"):
         idx = text.find(marker)
         if idx > 100:
@@ -316,15 +357,37 @@ def _extract_provider(text: str, default_provider: str | None) -> str:
     return "Unknown Provider"
 
 
-def _extract_description(body: str, title: str) -> str | None:
+_METADATA_LINE_RE = re.compile(
+    r"^(?:intake|ambilan|closing\s+date|deadline|tarikh\s+tutup|currency|mata\s+wang|"
+    r"application\s+cycle|provider|sponsor)\s*:",
+    re.IGNORECASE,
+)
+
+
+def _extract_description(body: str, title: str, provider: str | None = None) -> str | None:
+    title_norm = title.strip().casefold()
+    provider_norm = provider.strip().casefold() if provider else None
     for raw_line in body.splitlines():
         line = raw_line.strip()
-        if not line or line == title or line.startswith(("-", "*", "#")):
+        if not line or line.startswith(("-", "*", "•", "#")):
             continue
-        lowered = line.lower()
-        if lowered.startswith(_TAGLINE_PREFIXES):
+        lowered = line.casefold()
+        if lowered == title_norm or (provider_norm and lowered == provider_norm):
             continue
-        if len(line) >= 70 and not re.match(r"^\d+\\?\.", line):
+        if lowered.startswith(_TAGLINE_PREFIXES) or _METADATA_LINE_RE.match(line):
+            continue
+        if re.match(r"^\d+\\?\.", line):
+            continue
+        if len(line) >= 70:
+            return line[:600]
+        # Accept concise single-sentence scholarship descriptions (25-69 chars) while
+        # avoiding standalone provider names or short labels.
+        if (
+            len(line) >= 25
+            and len(line.split()) >= 4
+            and line.endswith((".", "!", "?"))
+            and ":" not in line[:25]
+        ):
             return line[:600]
     return None
 
@@ -409,6 +472,17 @@ def _extract_destinations(body: str) -> tuple[list[str], list[str]]:
     return destinations, universities
 
 
+_EXPLICIT_CURRENCY_RE = re.compile(
+    r"\b(?:currency|mata\s+wang)\s*[:\-]\s*(?P<iso>[A-Z]{3})\b",
+    re.IGNORECASE,
+)
+_FUNDING_SECTION_RE = re.compile(
+    r"(?:^|\n)(?:#{1,4}\s*)?(?:Funding|Pembiayaan|Financial\s+Support|Scholarship\s+Benefits)\s*\n+"
+    r"(?P<line>[^\n]{4,280})",
+    re.IGNORECASE,
+)
+
+
 def _extract_coverage(body: str) -> ExtractedCoverageDetails | None:
     lowered = body.lower()
     has_full = bool(
@@ -416,10 +490,19 @@ def _extract_coverage(body: str) -> ExtractedCoverageDetails | None:
         or re.search(r"\bfull\s+(?:scholarship|coverage|tuition|duration)\b", lowered)
     )
     tuition: str | None = None
-    if re.search(r"tuition\s+fees?|university\s+and\s+college\s+fees?", lowered):
+    if re.search(
+        r"tuition\s+(?:fees?|assistance)|university\s+and\s+college\s+fees?|"
+        r"bantuan\s+yuran(?:\s+pengajian)?",
+        lowered,
+    ):
         tuition = "Full tuition fees" if has_full else "Tuition fees covered"
     elif has_full:
         tuition = "Full scholarship coverage"
+
+    currency: str | None = None
+    curr_match = _EXPLICIT_CURRENCY_RE.search(body)
+    if curr_match:
+        currency = curr_match.group("iso").upper()
 
     benefits: list[str] = []
     benefit_checks: tuple[tuple[str, str], ...] = (
@@ -489,16 +572,24 @@ def _extract_coverage(body: str) -> ExtractedCoverageDetails | None:
     notes = f"Study location: {where_match.group(1).strip()}" if where_match else None
 
     summary: str | None = None
-    if has_full:
-        summary = "Full scholarship coverage"
-    elif tuition or benefits:
-        summary = "Scholarship funding"
+    funding_match = _FUNDING_SECTION_RE.search(body)
+    if funding_match:
+        raw_funding = _EXPLICIT_CURRENCY_RE.sub("", funding_match.group("line")).strip()
+        raw_funding = re.sub(r"\s{2,}", " ", raw_funding).rstrip(" ;")
+        if raw_funding:
+            summary = raw_funding[:240]
+    if summary is None:
+        if has_full:
+            summary = "Full scholarship coverage"
+        elif tuition or benefits:
+            summary = "Scholarship funding"
 
-    if not any((summary, tuition, benefits, notes, bond_summary)):
+    if not any((summary, tuition, benefits, notes, bond_summary, currency)):
         return None
 
     return ExtractedCoverageDetails(
         summary=summary,
+        currency=currency,
         tuition=tuition,
         other_benefits=benefits,
         bond_required=bond_required,
@@ -651,20 +742,21 @@ def _extract_study_levels(body: str) -> ExtractedRequirement | None:
     level_patterns: tuple[tuple[str, str], ...] = (
         (
             "Pre-University",
-            r"(?:Foundation\s+Studies|Foundation\s*\(University\)|Pre-University|"
+            r"(?:Foundation\s+Studies|Foundation\s*\(University\)|Pre-University(?:\s+studies)?|"
             r"A-Level\s+Programme|A-Level\s+studies|post-SPM\s+students|\bDiploma\s+Programme\b|"
-            r"先修课程|先修班|预科课程|預科課程)",
+            r"program\s+asasi|pra-?universiti|先修课程|先修班|预科课程|預科課程)",
         ),
         (
             "Undergraduate",
             r"(?:Undergraduate\s*\(Bachelor['’]s\s+Degree\)|direct\s+undergraduate\s+studies|"
-            r"Bachelor['’]s\s+Degree(?:\s+programme)?|pursue\s+Undergraduate|\bUndergraduate\b|"
+            r"Bachelor['’]s\s+Degree(?:\s+programme)?|pursue\s+Undergraduate|"
+            r"\bUndergraduate(?:\s+degrees?)?\b|ijazah\s+sarjana\s+muda|"
             r"本科|学士|學士|大学学位|大學學位)",
         ),
         (
             "Postgraduate",
-            r"(?:Master['’]s\s+Degree|Postgraduate\s+study|postgraduate\s+degree|"
-            r"postgraduate\s+awards|Masters\s+Programme|Doctoral\s+Degree|\bPhD\b|"
+            r"(?:Master['’]s\s+Degree|Postgraduate\s+(?:study|studies|degree|programmes?|awards?)|"
+            r"Masters\s+Programme|Doctoral\s+Degree|\bPhD\b|pascasiswazah|"
             r"硕士|碩士|博士|研究生)",
         ),
     )
@@ -678,7 +770,13 @@ def _extract_study_levels(body: str) -> ExtractedRequirement | None:
     if not levels:
         return None
 
+    exclusive_cue_re = re.compile(
+        r"\b(?:only\s+(?:for|students|applicants|candidates)|restricted\s+to|"
+        r"limited\s+to|hanya\s+untuk|terhad\s+kepada)\b",
+        re.IGNORECASE,
+    )
     best_excerpt: str | None = None
+    fallback_excerpt: str | None = None
     for raw_line in body.splitlines():
         line = raw_line.strip()
         if not line or len(line) > 360:
@@ -690,24 +788,150 @@ def _extract_study_levels(body: str) -> ExtractedRequirement | None:
                 if canonical in levels
             ):
                 if body.count(sent) == 1:
-                    best_excerpt = sent
-                    break
+                    if len(levels) == 1 and exclusive_cue_re.search(sent):
+                        best_excerpt = sent
+                        break
+                    if fallback_excerpt is None:
+                        fallback_excerpt = sent
         if best_excerpt:
             break
 
     if best_excerpt is None:
-        best_excerpt = _expand_to_unique_sentence(body, *first_spans[0])
+        best_excerpt = fallback_excerpt or _expand_to_unique_sentence(body, *first_spans[0])
 
+    is_exclusive_single = len(levels) == 1 and bool(exclusive_cue_re.search(best_excerpt))
     return ExtractedRequirement(
         type=RequirementType.STUDY_LEVEL,
-        operator=RequirementOperator.IN,
-        value=levels,
+        operator=RequirementOperator.EQ if is_exclusive_single else RequirementOperator.IN,
+        value=levels[0] if is_exclusive_single else levels,
         is_mandatory=True,
         is_subjective=False,
         source_excerpt=best_excerpt,
         study_level_scope=None,
         confidence=ConfidenceLevel.HIGH,
     )
+
+
+_NATIONALITY_NEGATION_RE = re.compile(
+    r"\bnon[\s-]*malaysian\b|"
+    r"\b(?:need\s+not|do(?:es)?\s+not\s+(?:need|have)\s+to|not\s+required\s+to|"
+    r"no\s+longer\s+required\s+to)\s+(?:be|hold|possess|have)\s+(?:a\s+)?malaysian\b|"
+    r"\bmalaysian\s+citizenship\s+is\s+(?:not\s+required|optional|waived|not\s+mandatory)\b|"
+    r"\b(?:no|without)\s+malaysian\s+citizenship\s+requirement\b|"
+    r"\bnot\s+(?:restricted|limited)\s+to\s+malaysian\b|"
+    r"\bopen\s+to\s+(?:all\s+nationalities|international\s+(?:students|applicants)|"
+    r"both\s+malaysian\s+and\s+non[\s-]*malaysian)\b|"
+    r"\bbukan\s+warganegara\s+malaysia\b|"
+    r"\btidak\s+(?:perlu|mesti|wajib|diperlukan|disyaratkan)\s+(?:menjadi\s+)?warganegara\s+malaysia\b|"
+    r"\bwarganegara\s+malaysia\s+tidak\s+(?:diperlukan|wajib|disyaratkan)\b|"
+    r"\btidak\s+terhad\s+kepada\s+warganegara\s+malaysia\b|"
+    r"\bterbuka\s+kepada\s+(?:semua\s+warganegara|pelajar\s+antarabangsa|warganegara\s+asing)\b|"
+    r"非马来西亚公民|非大马公民|非馬來西亞公民|非大馬公民|无需马来西亚公民|無需馬來西亞公民",
+    re.IGNORECASE,
+)
+
+_CGPA_NEGATION_RE = re.compile(
+    r"\b(?:cgpa|pngk)\b[^\n;]{0,70}?\b(?:is\s+not\s+required|are\s+not\s+required|"
+    r"not\s+required|not\s+mandatory|not\s+needed|waived|optional|not\s+applicable)\b|"
+    r"\b(?:no\s+minimum\s+(?:cgpa|pngk)|no\s+(?:cgpa|pngk)\s+requirement|"
+    r"without\s+(?:a\s+)?(?:minimum\s+)?(?:cgpa|pngk)|"
+    r"(?:need\s+not|do(?:es)?\s+not\s+(?:need|have)\s+to)\s+(?:have|meet|achieve|obtain|possess)\s+"
+    r"(?:a\s+)?(?:minimum\s+)?(?:cgpa|pngk)|"
+    r"do(?:es)?\s+not\s+require\s+(?:a\s+)?(?:minimum\s+)?(?:cgpa|pngk))\b|"
+    r"\b(?:cgpa|pngk)\b[^\n;]{0,70}?\b(?:tidak\s+(?:diperlukan|wajib|disyaratkan|dikehendaki)|"
+    r"dikecualikan)\b|"
+    r"\b(?:tiada\s+(?:syarat\s+)?(?:minimum\s+)?(?:cgpa|pngk)|"
+    r"tidak\s+memerlukan\s+(?:minimum\s+)?(?:cgpa|pngk))\b|"
+    r"(?:无需|無需|不需要|不要求|免除)\s*(?:最低\s*)?(?:CGPA|PNGK|平均绩点)",
+    re.IGNORECASE,
+)
+
+_CGPA_POST_OR_RE = re.compile(
+    r"(?:\b(?:cgpa|pngk)\b[^.\n;]{0,30}?[0-4]\.\d{1,2}|[0-4]\.\d{1,2}\s*/\s*4\.00)"
+    r"(?P<between>[^.\n;]{0,25}?)\b(?:or|atau)\b\s+(?P<rhs>[^.\n;]+)",
+    re.IGNORECASE,
+)
+_CGPA_PRE_OR_ALT_RE = re.compile(
+    r"\b(?:diploma|stpm|a-?level|ib\s+diploma|foundation|matriculation|uec|"
+    r"work\s+experience|experience|ijazah|asasi|matrikulasi)\b"
+    r"[^.\n;]{0,30}?\b(?:or|atau)\b[^.\n;]{0,25}?\b(?:cgpa|pngk)\b",
+    re.IGNORECASE,
+)
+_CGPA_PREP_BEFORE_OR_RE = re.compile(
+    r"\b(?:for|in|at|from|dalam|bagi|untuk|daripada)\b", re.IGNORECASE
+)
+_CGPA_COMPARATOR_RHS_RE = re.compile(
+    r"^(?:higher|above|better|more|greater|upwards|lebih|ke\s+atas)\b", re.IGNORECASE
+)
+
+
+def extract_full_sentence_for_span(text: str, start: int, end: int) -> str:
+    """Return the complete enclosing sentence within the same line for span `[start, end)`."""
+    if not text:
+        return ""
+    start = max(0, min(start, len(text)))
+    end = max(start, min(end, len(text)))
+    line_start = text.rfind("\n", 0, start) + 1
+    line_end = text.find("\n", end)
+    if line_end == -1:
+        line_end = len(text)
+    line = text[line_start:line_end]
+    rel_start = start - line_start
+    rel_end = end - line_start
+
+    sent_start = 0
+    for m in re.finditer(r"(?:[.!?]\s+|[;；。！？]\s*)", line[:rel_start]):
+        sent_start = m.end()
+
+    tail_match = re.search(r"(?:[.!?](?=\s|$)|[;；。！？])", line[rel_end:])
+    sent_end = rel_end + tail_match.end() if tail_match else len(line)
+    return line[sent_start:sent_end].strip()
+
+
+def is_nationality_negated_or_waived(sentence: str) -> bool:
+    """Return True when complete sentence context negates or waives Malaysian citizenship."""
+    return bool(sentence and _NATIONALITY_NEGATION_RE.search(sentence))
+
+
+def is_cgpa_negated_or_waived(sentence: str) -> bool:
+    """Return True when complete sentence context negates or waives a CGPA requirement."""
+    return bool(sentence and _CGPA_NEGATION_RE.search(sentence))
+
+
+_PREFERENCE_ONLY_RE = re.compile(
+    r"\b(?:preference\s+(?:is\s+)?given|gives?\s+preference|priority\s+(?:is\s+)?given|"
+    r"gives?\s+priority|(?:is|are)\s+preferred|preferred\s+for|strongly\s+preferred|"
+    r"added\s+advantage|an\s+advantage)\b|"
+    r"\b(?:keutamaan\s+(?:diberi|diberikan)|diberi(?:kan)?\s+keutamaan|diutamakan)\b|"
+    r"优先考虑|優先考慮|优先录取|優先錄取",
+    re.IGNORECASE,
+)
+
+
+def is_preference_only(sentence: str) -> bool:
+    """Return True when a sentence expresses a non-mandatory preference or priority cue."""
+    return bool(sentence and _PREFERENCE_ONLY_RE.search(sentence))
+
+
+def is_unrepresentable_cgpa_alternative(sentence: str) -> bool:
+    """
+    Return True when a sentence states CGPA as one branch of an unrepresentable
+    disjunctive alternative (e.g. 'minimum CGPA of 3.50 or a diploma' / 'PNGK minimum 3.50
+    atau diploma'), excluding supported `academic_cgpa_or_spm` rules and comparator phrases.
+    """
+    if not sentence or _SCOPED_CGPA_OR_SPM_RE.search(sentence):
+        return False
+    for m in _CGPA_POST_OR_RE.finditer(sentence):
+        between = m.group("between")
+        rhs = m.group("rhs").strip()
+        if not rhs:
+            continue
+        if _CGPA_PREP_BEFORE_OR_RE.search(between):
+            continue
+        if _CGPA_COMPARATOR_RHS_RE.match(rhs):
+            continue
+        return True
+    return bool(_CGPA_PRE_OR_ALT_RE.search(sentence))
 
 
 def _extract_nationality(body: str) -> ExtractedRequirement | None:
@@ -721,15 +945,16 @@ def _extract_nationality(body: str) -> ExtractedRequirement | None:
         r"outstanding Malaysian students[^\n.]{0,60}",
         r"sponsorship to Malaysians[^\n.]{0,60}",
         r"Malaysian SPM leavers[^\n.]{0,40}",
+        r"Malaysian\s+citizenship",
+        r"citizens?\s+of\s+Malaysia",
         r"Malaysian citizen",
         r"Warganegara\s+Malaysia[^\n.]{0,60}",
         r"(?:马来西亚公民|大马公民|马来西亚籍|馬來西亞公民|大馬公民|馬來西亞籍)[^\n。]{0,40}",
     )
     for pattern in patterns:
-        match = re.search(pattern, body, re.IGNORECASE)
-        if match:
-            snippet = match.group(0)
-            if re.search(r"非马来西亚公民|非大马公民|non-?malaysian", snippet, re.IGNORECASE):
+        for match in re.finditer(pattern, body, re.IGNORECASE):
+            full_sentence = extract_full_sentence_for_span(body, *match.span())
+            if is_nationality_negated_or_waived(full_sentence):
                 continue
             return ExtractedRequirement(
                 type=RequirementType.NATIONALITY,
@@ -744,33 +969,43 @@ def _extract_nationality(body: str) -> ExtractedRequirement | None:
     return None
 
 
+_SCOPED_NUM_WORD_ALT = "|".join(_NUMBER_WORDS.keys())
+_SCOPED_CGPA_OR_SPM_RE = re.compile(
+    rf"(?:CGPA|PNGK)\s*(?:of\s+|at\s+least\s+|minimum\s+)?(?P<cgpa>[0-4]\.\d{{1,2}})"
+    rf"[^\n.;]{{0,35}}?\b(?:or|atau)\b[^\n.;]{{0,35}}?"
+    rf"(?P<spm>\d{{1,2}}|{_SCOPED_NUM_WORD_ALT})\s*(?:(?:gred|grade|grades)\s+)?A(?:\+|-(?![a-zA-Z])|s)?"
+    rf"(?:\s+(?:grades?|gred))?[^\n.;]{{0,30}}?\bSPM\b",
+    re.IGNORECASE,
+)
 _SCOPED_SPM_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(
-        r"(?:(?:Obtained\s+)?(?:a\s+)?minimum(?:\s+of)?|at\s+least|sekurang-kurangnya)\s+"
-        r"(?P<count>\d{1,2})\s*A(?:\+|-(?![a-zA-Z])|s)?(?![a-zA-Z]|-[a-zA-Z])"
+        rf"(?:(?:Obtained\s+)?(?:a\s+)?minimum(?:\s+of)?|at\s+least|sekurang-kurangnya)\s+"
+        rf"(?P<count>\d{{1,2}}|{_SCOPED_NUM_WORD_ALT})\s*(?:(?:gred|grade|grades)\s+)?A"
+        rf"(?:\+|-(?![a-zA-Z])|s)?(?![a-zA-Z]|-[a-zA-Z])"
         r"[^\n.;]{0,70}?\bSPM\b[^\n.;]{0,30}",
         re.IGNORECASE,
     ),
     re.compile(
-        r"\bSPM\b[^\n.;]{0,50}?(?:minimum(?:\s+of)?|at\s+least|sekurang-kurangnya)\s+"
-        r"(?P<count>\d{1,2})\s*A(?:\+|-(?![a-zA-Z])|s)?(?![a-zA-Z]|-[a-zA-Z])",
+        rf"\bSPM\b[^\n.;]{{0,50}}?(?:minimum(?:\s+of)?|at\s+least|sekurang-kurangnya)\s+"
+        rf"(?P<count>\d{{1,2}}|{_SCOPED_NUM_WORD_ALT})\s*(?:(?:gred|grade|grades)\s+)?A"
+        r"(?:\+|-(?![a-zA-Z])|s)?(?![a-zA-Z]|-[a-zA-Z])",
         re.IGNORECASE,
     ),
 )
 _SCOPED_CGPA_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(
-        r"(?:obtained\s+a\s+)?minimum\s+\*{0,2}(?:CGPA|PNGK)\s+of\s+(?P<val>[0-4]\.\d{1,2})\*{0,2}"
+        r"(?:obtained\s+a\s+)?minimum\s+\*{0,2}(?:CGPA|PNGK)\s+(?:of|is)\s+(?P<val>[0-4]\.\d{1,2})\*{0,2}"
         r"(?:\s*(?:/|out\s+of)\s*4(?:\.0{1,2})?)?(?:\s+for\s+[^\n.;,0-9]{2,45})?",
         re.IGNORECASE,
     ),
     re.compile(
         r"(?:at\s+least|min(?:imum)?(?:\s+of)?|sekurang-kurangnya)\s+\*{0,2}(?:CGPA|PNGK)\*{0,2}"
-        r"\s*(?:of\s*)?\*{0,2}(?P<val>[0-4]\.\d{1,2})\*{0,2}"
+        r"\s*(?:of\s+|is\s+)?\*{0,2}(?P<val>[0-4]\.\d{1,2})\*{0,2}"
         r"(?:\s*(?:/|out\s+of)\s*4(?:\.0{1,2})?)?",
         re.IGNORECASE,
     ),
     re.compile(
-        r"\*{0,2}(?:CGPA|PNGK)\*{0,2}\s+(?:minimum|min\.?|sekurang-kurangnya)\s+"
+        r"\*{0,2}(?:CGPA|PNGK)\*{0,2}\s+(?:of\s+)?(?:minimum|min\.?|at\s+least|sekurang-kurangnya)\s+"
         r"\*{0,2}(?P<val>[0-4]\.\d{1,2})\*{0,2}(?:\s*(?:/|out\s+of)\s*4(?:\.0{1,2})?)?",
         re.IGNORECASE,
     ),
@@ -781,20 +1016,44 @@ _SCOPED_CGPA_PATTERNS: tuple[re.Pattern[str], ...] = (
     ),
 )
 _SCOPED_AGE_RE = re.compile(
-    r"(?P<op>Not\s+exceeding|Not\s+more\s+than|At\s+most|Maximum(?:\s+age)?(?:\s+of)?|"
-    r"Below|Under|Younger\s+than)\s+(?P<age>\d{2})\s+years?\s+of\s+age"
+    r"(?P<op>Not\s+exceeding|Not\s+more\s+than|No\s+more\s+than|At\s+most|Maximum(?:\s+age)?(?:\s+of)?|"
+    r"Below|Under|Younger\s+than)\s+(?P<age>\d{2})\s+years?(?:\s+of\s+age|\s+old)"
     r"(?:[^\n.;0-9]{0,75})?",
+    re.IGNORECASE,
+)
+_SCOPED_BM_AGE_RE = re.compile(
+    r"(?:umur|berumur|usia)[^\n.;0-9]{0,25}?"
+    r"(?P<op>tidak\s+melebihi|tidak\s+lebih\s+daripada|maksimum|di\s+bawah|kurang\s+daripada)\s+"
+    r"(?P<age>\d{2})\s+tahun(?:[^\n.;0-9]{0,50})?",
     re.IGNORECASE,
 )
 _SCOPED_ZH_AGE_RE = re.compile(
     r"(?:(?:年龄|年齡)\s*(?P<zh_op_pre>不超过|不超過|未满|未滿)\s*(?P<zh_age_pre>\d{2})\s*(?:岁|歲|周岁)|"
     r"(?:年龄|年齡)?\s*(?P<zh_age_post>\d{2})\s*(?:岁|歲|周岁)\s*(?P<zh_op_post>或以下|以下))",
 )
-_SCOPED_WORK_WORD_ALT = "|".join(_NUMBER_WORDS.keys())
+_ANNUAL_INCOME_GUARD_RE = re.compile(
+    r"\b(?:per\s+annum|per\s+year|annually|yearly|a\s+year|setahun|tahunan)\b"
+    r"|\bp\.a\.(?!\w)|/\s*(?:year|yr|annum)\b",
+    re.IGNORECASE,
+)
+_SCOPED_INCOME_RE = re.compile(
+    r"(?:(?P<op_pre>maximum|not\s+exceeding|not\s+more\s+than|no\s+more\s+than|at\s+most|"
+    r"below|under|less\s+than|tidak\s+melebihi|maksimum|di\s+bawah|kurang\s+daripada)\s+"
+    r"(?:monthly\s+)?(?:household|family)\s+income(?:\s+of)?|"
+    r"(?:monthly\s+)?(?:household|family)\s+income(?:\s+must\s+be)?\s+"
+    r"(?P<op_post>not\s+exceeding|not\s+more\s+than|no\s+more\s+than|at\s+most|maximum(?:\s+of)?|"
+    r"below|under|less\s+than|of\s+at\s+most)|"
+    r"pendapatan\s+(?:isi\s+rumah|keluarga)(?:\s+bulanan)?\s+"
+    r"(?P<op_bm>tidak\s+melebihi|tidak\s+lebih\s+daripada|maksimum|di\s+bawah|kurang\s+daripada))"
+    r"[^\n.;0-9]{0,20}?(?:RM|MYR)\s*(?P<amount>\d{1,3}(?:,\d{3})+|\d{3,6})(?:\.\d{1,2})?"
+    r"(?:\s*(?:per\s+month|monthly|/\s*month|sebulan))?",
+    re.IGNORECASE,
+)
+_SCOPED_WORK_WORD_ALT = _SCOPED_NUM_WORD_ALT
 _SCOPED_WORK_RE = re.compile(
-    rf"(?:at\s+least|minimum(?:\s+of)?)\s+(?P<yrs>\d+|{_SCOPED_WORK_WORD_ALT})\s+years?['’]?\s+"
-    r"(?:of\s+)?(?:relevant\s+)?(?:professional\s+|work(?:ing)?\s+)"
-    r"(?:or\s+equivalent\s+)?experience",
+    rf"(?:at\s+least|minimum(?:\s+of)?|sekurang-kurangnya)\s+(?P<yrs>\d+|{_SCOPED_WORK_WORD_ALT})\s+"
+    r"(?:years?['’]?\s+(?:of\s+)?(?:relevant\s+)?(?:professional\s+|work(?:ing)?\s+)"
+    r"(?:or\s+equivalent\s+)?experience|tahun\s+pengalaman\s+kerja)",
     re.IGNORECASE,
 )
 
@@ -802,6 +1061,8 @@ _SCOPED_WORK_RE = re.compile(
 def _extract_scoped_requirements(
     body: str,
     sections: list[tuple[list[str] | None, str, int]],
+    *,
+    ambiguous_out: list[ExtractedAmbiguousCondition] | None = None,
 ) -> list[ExtractedRequirement]:
     reqs: list[ExtractedRequirement] = []
     seen_keys: set[tuple[str, tuple[str, ...], str, str]] = set()
@@ -824,11 +1085,45 @@ def _extract_scoped_requirements(
     work_re = _SCOPED_WORK_RE
 
     for sec_scope, sec_text, sec_offset in sections:
+        combined_spans: list[tuple[int, int]] = []
+        # 0. Combined CGPA-or-SPM alternative thresholds
+        for match in _SCOPED_CGPA_OR_SPM_RE.finditer(sec_text):
+            cgpa_val = float(match.group("cgpa"))
+            raw_spm = match.group("spm").lower()
+            spm_val = _NUMBER_WORDS.get(raw_spm) if raw_spm in _NUMBER_WORDS else int(raw_spm)
+            if spm_val is None or not (0.0 <= cgpa_val <= 4.0) or not (1 <= spm_val <= 20):
+                continue
+            combined_spans.append(match.span())
+            abs_start, abs_end = sec_offset + match.start(), sec_offset + match.end()
+            excerpt = _expand_to_unique_sentence(body, abs_start, abs_end)
+            add_req(
+                ExtractedRequirement(
+                    type=RequirementType.ACADEMIC_CGPA_OR_SPM,
+                    operator=RequirementOperator.GTE,
+                    value={"cgpa": cgpa_val, "spm_a_count": spm_val},
+                    is_mandatory=True,
+                    is_subjective=False,
+                    source_excerpt=excerpt,
+                    study_level_scope=sec_scope,
+                    confidence=ConfidenceLevel.HIGH,
+                )
+            )
+
+        def _overlaps_combined(
+            span: tuple[int, int], spans: list[tuple[int, int]] = combined_spans
+        ) -> bool:
+            return any(span[0] < c_end and c_start < span[1] for c_start, c_end in spans)
+
         # 1. SPM thresholds (always Pre-University scoped if inside Pre-U or mentions SPM)
         for spm_re in spm_patterns:
             for match in spm_re.finditer(sec_text):
-                count = int(match.group("count"))
-                if not (1 <= count <= 20):
+                if _overlaps_combined(match.span()):
+                    continue
+                raw_count = match.group("count").lower()
+                count = (
+                    _NUMBER_WORDS.get(raw_count) if raw_count in _NUMBER_WORDS else int(raw_count)
+                )
+                if count is None or not (1 <= count <= 20):
                     continue
                 raw_excerpt = match.group(0).strip()
                 abs_start, abs_end = sec_offset + match.start(), sec_offset + match.end()
@@ -854,14 +1149,46 @@ def _extract_scoped_requirements(
         # 2. CGPA thresholds
         for pattern in cgpa_patterns:
             for match in pattern.finditer(sec_text):
+                if _overlaps_combined(match.span()):
+                    continue
                 val = float(match.group("val"))
                 if not (0.0 <= val <= 4.0):
                     continue
                 raw_excerpt = match.group(0).strip()
-                # Avoid grabbing plain "CGPA 3.50 / 4.00" without operator if we already have
-                # an operator-bearing CGPA in the same scope
                 scope = sec_scope or _infer_inline_scope(raw_excerpt, sec_scope)
                 abs_start, abs_end = sec_offset + match.start(), sec_offset + match.end()
+                full_sentence = extract_full_sentence_for_span(body, abs_start, abs_end)
+                if is_cgpa_negated_or_waived(full_sentence):
+                    continue
+                if is_preference_only(full_sentence):
+                    if ambiguous_out is not None:
+                        ambiguous_out.append(
+                            ExtractedAmbiguousCondition(
+                                source_excerpt=full_sentence,
+                                reason=(
+                                    "CGPA threshold is stated as a preference rather than a "
+                                    "mandatory eligibility requirement."
+                                ),
+                                suggested_type=RequirementType.ACADEMIC_CGPA,
+                                study_level_scope=scope,
+                            )
+                        )
+                    continue
+                if is_unrepresentable_cgpa_alternative(full_sentence):
+                    if ambiguous_out is not None:
+                        ambiguous_out.append(
+                            ExtractedAmbiguousCondition(
+                                source_excerpt=full_sentence,
+                                reason=(
+                                    "CGPA requirement is stated as part of an alternative "
+                                    "qualification pathway that cannot be safely reduced to a "
+                                    "standalone mandatory CGPA rule."
+                                ),
+                                suggested_type=RequirementType.ACADEMIC_CGPA,
+                                study_level_scope=scope,
+                            )
+                        )
+                    continue
                 excerpt = (
                     raw_excerpt
                     if body.count(raw_excerpt) == 1
@@ -912,6 +1239,31 @@ def _extract_scoped_requirements(
                 )
             )
 
+        for match in _SCOPED_BM_AGE_RE.finditer(sec_text):
+            age = int(match.group("age"))
+            if not (14 <= age <= 65):
+                continue
+            op_phrase = match.group("op").lower()
+            operator = (
+                RequirementOperator.LT
+                if op_phrase.startswith(("di bawah", "kurang"))
+                else RequirementOperator.LTE
+            )
+            abs_start, abs_end = sec_offset + match.start(), sec_offset + match.end()
+            excerpt = _expand_to_unique_sentence(body, abs_start, abs_end)
+            add_req(
+                ExtractedRequirement(
+                    type=RequirementType.AGE_MAX,
+                    operator=operator,
+                    value=age,
+                    is_mandatory=True,
+                    is_subjective=False,
+                    source_excerpt=excerpt,
+                    study_level_scope=sec_scope,
+                    confidence=ConfidenceLevel.HIGH,
+                )
+            )
+
         for match in zh_age_re.finditer(sec_text):
             raw_age = match.group("zh_age_pre") or match.group("zh_age_post")
             if not raw_age:
@@ -945,7 +1297,37 @@ def _extract_scoped_requirements(
                 )
             )
 
-        # 4. Work experience
+        # 4. Monthly household income cap (skip annual income statements to avoid unit errors)
+        for match in _SCOPED_INCOME_RE.finditer(sec_text):
+            abs_start, abs_end = sec_offset + match.start(), sec_offset + match.end()
+            excerpt = _expand_to_unique_sentence(body, abs_start, abs_end)
+            if _ANNUAL_INCOME_GUARD_RE.search(excerpt):
+                continue
+            amount = float(match.group("amount").replace(",", ""))
+            if amount <= 0:
+                continue
+            op_phrase = (
+                match.group("op_pre") or match.group("op_post") or match.group("op_bm") or ""
+            ).lower()
+            operator = (
+                RequirementOperator.LT
+                if op_phrase.startswith(("below", "under", "less", "di bawah", "kurang"))
+                else RequirementOperator.LTE
+            )
+            add_req(
+                ExtractedRequirement(
+                    type=RequirementType.HOUSEHOLD_INCOME_MAX,
+                    operator=operator,
+                    value=int(amount) if amount.is_integer() else amount,
+                    is_mandatory=True,
+                    is_subjective=False,
+                    source_excerpt=excerpt,
+                    study_level_scope=sec_scope,
+                    confidence=ConfidenceLevel.HIGH,
+                )
+            )
+
+        # 5. Work experience
         for match in work_re.finditer(sec_text):
             raw = match.group("yrs").lower()
             years = _NUMBER_WORDS.get(raw) if raw in _NUMBER_WORDS else int(raw)
@@ -975,24 +1357,172 @@ def _extract_scoped_requirements(
     return reqs
 
 
-def _extract_leadership(body: str) -> ExtractedRequirement | None:
-    patterns = (
-        r"Possess strong leadership skills[^\n.]{0,90}",
-        r"possess strong leadership skills[^\n.]{0,90}",
-        r"demonstrate strong leadership qualities[^\n.]{0,90}",
-        r"outstanding scholars with leadership potential[^\n.]{0,60}",
-        r"develop their leadership skills[^\n.]{0,80}",
+_MALAYSIAN_STATES: tuple[str, ...] = (
+    "Johor",
+    "Kedah",
+    "Kelantan",
+    "Melaka",
+    "Malacca",
+    "Negeri Sembilan",
+    "Pahang",
+    "Penang",
+    "Pulau Pinang",
+    "Perak",
+    "Perlis",
+    "Sabah",
+    "Sarawak",
+    "Selangor",
+    "Terengganu",
+    "Kuala Lumpur",
+    "Labuan",
+    "Putrajaya",
+)
+_STATE_ORIGIN_RE = re.compile(
+    r"(?:originally\s+from|born\s+in|native\s+of|berasal\s+dari|anak\s+negeri|anak\s+jati)\s+"
+    r"(?P<state>" + "|".join(re.escape(s) for s in _MALAYSIAN_STATES) + r")\b",
+    re.IGNORECASE,
+)
+_STEM_FIELD_RE = re.compile(
+    r"(?:limited\s+to|restricted\s+to|open\s+only\s+to|terhad\s+kepada|khusus\s+untuk)\s+"
+    r"(?:the\s+)?(?:bidang\s+)?STEM\b",
+    re.IGNORECASE,
+)
+_BM_FIELD_CANONICAL: dict[str, str] = {
+    "kejuruteraan": "Engineering",
+    "ekonomi": "Economics",
+    "perubatan": "Medicine",
+    "perakaunan": "Accounting",
+    "sains komputer": "Computer Science",
+    "kesihatan awam": "Public Health",
+    "undang-undang": "Law",
+    "kewangan": "Finance",
+    "seni bina": "Architecture",
+}
+_FIELD_RESTRICTION_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"\bonly\s+(?:applicants|candidates|students)\s+studying\s+"
+        r"(?P<fields>[A-Za-z][A-Za-z &/\-]{1,60}?)\s+may\s+apply\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\beligible\s+fields?\s*[:\-]\s*(?P<fields>[A-Za-z][A-Za-z ,&/\-]{1,80}?)"
+        r"(?:\s+only)?(?:[.\n]|$)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:pemohon\s+mestilah\s+mengikuti\s+pengajian|"
+        r"terhad\s+kepada\s+bidang)\s+(?P<fields>[A-Za-z][A-Za-z ,&/\-]{1,60}?)"
+        r"(?:\s+sahaja)?(?:[.\n]|$)",
+        re.IGNORECASE,
+    ),
+)
+
+
+def _normalize_field_name(raw: str) -> str:
+    cleaned = " ".join(raw.strip().rstrip(".,;").split())
+    mapped = _BM_FIELD_CANONICAL.get(cleaned.lower())
+    if mapped:
+        return mapped
+    return " ".join(word.capitalize() if word.islower() else word for word in cleaned.split())
+
+
+def _extract_state_of_origin(body: str) -> ExtractedRequirement | None:
+    match = _STATE_ORIGIN_RE.search(body)
+    if not match:
+        return None
+    raw_state = match.group("state").strip().casefold()
+    canonical = next(
+        (s for s in _MALAYSIAN_STATES if s.casefold() == raw_state), match.group("state")
     )
-    for pattern in patterns:
+    return ExtractedRequirement(
+        type=RequirementType.STATE_OF_ORIGIN,
+        operator=RequirementOperator.EQ,
+        value=canonical,
+        is_mandatory=True,
+        is_subjective=False,
+        source_excerpt=_expand_to_unique_sentence(body, *match.span()),
+        study_level_scope=None,
+        confidence=ConfidenceLevel.HIGH,
+    )
+
+
+def _extract_stem_and_field(body: str) -> list[ExtractedRequirement]:
+    out: list[ExtractedRequirement] = []
+    stem_match = _STEM_FIELD_RE.search(body)
+    if stem_match:
+        out.append(
+            ExtractedRequirement(
+                type=RequirementType.STEM_FIELD,
+                operator=RequirementOperator.EQ,
+                value=True,
+                is_mandatory=True,
+                is_subjective=False,
+                source_excerpt=_expand_to_unique_sentence(body, *stem_match.span()),
+                study_level_scope=None,
+                confidence=ConfidenceLevel.HIGH,
+            )
+        )
+    for pat in _FIELD_RESTRICTION_PATTERNS:
+        match = pat.search(body)
+        if not match:
+            continue
+        raw_fields = match.group("fields").strip()
+        parts = [
+            _normalize_field_name(p)
+            for p in re.split(r"\s*(?:,|/|\band\b|\bdan\b)\s*", raw_fields, flags=re.IGNORECASE)
+            if p.strip()
+        ]
+        if not parts:
+            continue
+        excerpt = _expand_to_unique_sentence(body, *match.span())
+        if len(parts) == 1:
+            out.append(
+                ExtractedRequirement(
+                    type=RequirementType.FIELD_OF_STUDY,
+                    operator=RequirementOperator.EQ,
+                    value=parts[0],
+                    is_mandatory=True,
+                    is_subjective=False,
+                    source_excerpt=excerpt,
+                    study_level_scope=None,
+                    confidence=ConfidenceLevel.HIGH,
+                )
+            )
+        else:
+            out.append(
+                ExtractedRequirement(
+                    type=RequirementType.FIELD_OF_STUDY,
+                    operator=RequirementOperator.IN,
+                    value=list(dict.fromkeys(parts)),
+                    is_mandatory=True,
+                    is_subjective=False,
+                    source_excerpt=excerpt,
+                    study_level_scope=None,
+                    confidence=ConfidenceLevel.HIGH,
+                )
+            )
+        break
+    return out
+
+
+def _extract_leadership(body: str) -> ExtractedRequirement | None:
+    patterns: tuple[tuple[str, bool], ...] = (
+        (r"Possess strong leadership skills[^\n.]{0,90}", True),
+        (r"demonstrate strong leadership qualities[^\n.]{0,90}", True),
+        (r"outstanding scholars with leadership potential[^\n.]{0,60}", True),
+        (r"develop their leadership skills[^\n.]{0,80}", True),
+        (r"panel\s+(?:considers|assesses|evaluates)[^\n.]{0,70}leadership[^\n.]{0,50}", False),
+    )
+    for pattern, mandatory in patterns:
         match = re.search(pattern, body, re.IGNORECASE)
         if match:
             return ExtractedRequirement(
                 type=RequirementType.LEADERSHIP_ASSESSMENT,
                 operator=RequirementOperator.EQ,
                 value=True,
-                is_mandatory=True,
+                is_mandatory=mandatory,
                 is_subjective=True,
-                source_excerpt=match.group(0).strip(),
+                source_excerpt=_expand_to_unique_sentence(body, *match.span()),
                 study_level_scope=None,
                 confidence=ConfidenceLevel.MEDIUM,
                 uncertainty_note="Qualitative leadership criterion requires human review.",
@@ -1073,11 +1603,20 @@ def _extract_ambiguous_conditions(
     return conditions
 
 
+_DOC_SECTION_HEADING_RE = re.compile(
+    r"^(?:#{1,4}\s*)?(?:required\s+documents?|supporting\s+documents?|documents?\s+required|"
+    r"documents?\s+to\s+submit|dokumen\s+(?:wajib|diperlukan|sokongan))\s*:?\s*$",
+    re.IGNORECASE,
+)
+_DOC_BULLET_RE = re.compile(r"^(?:[-*•–—]|\d+[.)])\s+(?P<item>.+?)\s*$")
+
+
 def _extract_required_documents(
     sections: list[tuple[list[str] | None, str, int]],
 ) -> list[ExtractedRequiredDocument]:
     docs_by_name: dict[str, ExtractedRequiredDocument] = {}
     ordered_names: list[str] = []
+    seen_norm_names: set[str] = set()
 
     doc_specs: tuple[tuple[str, str, str, bool, list[str] | None], ...] = (
         (
@@ -1146,6 +1685,7 @@ def _extract_required_documents(
             existing = docs_by_name.get(name)
             if existing is None:
                 ordered_names.append(name)
+                seen_norm_names.add(name.casefold())
                 docs_by_name[name] = ExtractedRequiredDocument(
                     name=name,
                     description=description,
@@ -1163,6 +1703,38 @@ def _extract_required_documents(
                     docs_by_name[name] = existing.model_copy(
                         update={"study_level_scope": merged_scope}
                     )
+
+        # Generic bullet / numbered list parser beneath EN/BM document section headings
+        in_doc_section = False
+        for raw_line in sec_text.splitlines():
+            stripped = raw_line.strip()
+            if not stripped:
+                if in_doc_section:
+                    in_doc_section = False
+                continue
+            if _DOC_SECTION_HEADING_RE.match(stripped):
+                in_doc_section = True
+                continue
+            if not in_doc_section:
+                continue
+            bullet = _DOC_BULLET_RE.match(stripped)
+            if not bullet:
+                in_doc_section = False
+                continue
+            doc_name = bullet.group("item").strip().rstrip(".;")
+            if not doc_name or len(doc_name) > 200:
+                continue
+            norm_name = " ".join(doc_name.casefold().split())
+            if norm_name in seen_norm_names:
+                continue
+            seen_norm_names.add(norm_name)
+            ordered_names.append(doc_name)
+            docs_by_name[doc_name] = ExtractedRequiredDocument(
+                name=doc_name,
+                is_mandatory=True,
+                source_excerpt=stripped,
+                study_level_scope=sec_scope,
+            )
 
     return [docs_by_name[name] for name in ordered_names]
 
@@ -1182,9 +1754,13 @@ def _extract_single_doc_requirements(
     reqs: list[ExtractedRequirement] = []
     if nationality := _extract_nationality(body):
         reqs.append(nationality)
+    if state_origin := _extract_state_of_origin(body):
+        reqs.append(state_origin)
     if include_study_level and (study_level := _extract_study_levels(body)):
         reqs.append(study_level)
-    reqs.extend(_extract_scoped_requirements(body, sections))
+    reqs.extend(_extract_stem_and_field(body))
+    scoped_ambiguous: list[ExtractedAmbiguousCondition] = []
+    reqs.extend(_extract_scoped_requirements(body, sections, ambiguous_out=scoped_ambiguous))
     if leadership := _extract_leadership(body):
         reqs.append(leadership)
 
@@ -1202,7 +1778,13 @@ def _extract_single_doc_requirements(
             req.model_copy(update={"source_doc_id": doc_id, "source_excerpt": excerpt})
         )
 
-    ambiguous = _extract_ambiguous_conditions(sections)
+    ambiguous: list[ExtractedAmbiguousCondition] = []
+    seen_ambig_excerpts: set[str] = set()
+    for cond in [*scoped_ambiguous, *_extract_ambiguous_conditions(sections)]:
+        norm_ex = " ".join(cond.source_excerpt.casefold().split())
+        if norm_ex and norm_ex not in seen_ambig_excerpts:
+            seen_ambig_excerpts.add(norm_ex)
+            ambiguous.append(cond)
     docs = [
         doc.model_copy(update={"source_doc_id": doc_id})
         for doc in _extract_required_documents(sections)
@@ -1361,7 +1943,7 @@ def extract_structured_deterministically(
         provider = _extract_provider(main_body, default_provider)
         cycle_res = resolve_cycle_info(main_body)
         deadline = _extract_explicit_deadline(main_body)
-        description = _extract_description(main_body, title)
+        description = _extract_description(main_body, title, provider)
         coverage = _extract_coverage(main_body)
         field_restrictions = _extract_field_restrictions(main_body)
         study_destinations, approved_universities = _extract_destinations(main_body)
@@ -1461,7 +2043,7 @@ def extract_structured_deterministically(
         provider = _extract_provider(body, default_provider)
         cycle_res = resolve_cycle_info(body)
         deadline = _extract_explicit_deadline(body)
-        description = _extract_description(body, title)
+        description = _extract_description(body, title, provider)
         coverage = _extract_coverage(body)
         field_restrictions = _extract_field_restrictions(body)
         study_destinations, approved_universities = _extract_destinations(body)

@@ -49,6 +49,7 @@ from app.services.deterministic_extractor import (
     reconcile_cross_source_requirements,
 )
 from app.services.evidence_verification import evidence_verification_service
+from app.services.hybrid_extractor import extract_structured_hybrid
 from app.services.ingestion import (
     RetrievalNotFoundError,
     _derive_programme_key_from_url,
@@ -329,6 +330,7 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
         llm_client: LLMClient | None = None,
         verify: bool | None = None,
         verifier: EvidenceVerifier | None = None,
+        hybrid: bool | None = None,
         before_commit: Callable[[ExtractionPipelineResult], Awaitable[None]] | None = None,
     ) -> ExtractionPipelineResult:
         """
@@ -370,10 +372,22 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
             else (llm_client is not None)
         )
         if use_llm:
-            extracted = await client.extract_structured(
-                snapshot_text,
-                StructuredScholarshipExtraction,
-            )
+            use_hybrid = settings.HYBRID_EXTRACTION_ENABLED if hybrid is None else hybrid
+            if use_hybrid:
+                extracted = await extract_structured_hybrid(
+                    snapshot_text,
+                    llm_client=client,
+                    default_provider=default_provider,
+                    programme_key=url_programme_key,
+                    source_documents=source_docs,
+                    fallback_on_llm_error=False,
+                    use_focused_schema=True,
+                )
+            else:
+                extracted = await client.extract_structured(
+                    snapshot_text,
+                    StructuredScholarshipExtraction,
+                )
             if len(source_docs) > 1 and extracted.requirements:
                 from app.services.evidence_verification import resolve_provenance_for_span
 
@@ -808,6 +822,17 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
         provider_used = "offline"
         extracted: StructuredScholarshipExtraction | None = None
 
+        upload_docs = [
+            {
+                "doc_id": f"doc_upload_{content_hash[:8]}",
+                "source_type": source_type,
+                "url": filename,
+                "title": filename,
+                "content_hash": content_hash,
+                "char_start": 0,
+                "char_end": len(cleaned_text),
+            }
+        ]
         use_llm = provider != "offline" and (
             bool(selected_client.is_configured)
             if hasattr(selected_client, "is_configured")
@@ -815,10 +840,20 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
         )
         if use_llm:
             try:
-                extracted = await selected_client.extract_structured(
-                    cleaned_text,
-                    StructuredScholarshipExtraction,
-                )
+                if settings.HYBRID_EXTRACTION_ENABLED:
+                    extracted = await extract_structured_hybrid(
+                        cleaned_text,
+                        llm_client=selected_client,
+                        default_provider=default_provider,
+                        source_documents=upload_docs,
+                        fallback_on_llm_error=False,
+                        use_focused_schema=True,
+                    )
+                else:
+                    extracted = await selected_client.extract_structured(
+                        cleaned_text,
+                        StructuredScholarshipExtraction,
+                    )
                 provider_used = provider if provider in {"gemini", "ollama"} else "llm"
             except LLMExtractionError as exc:
                 if provider in {"gemini", "ollama"}:
@@ -831,17 +866,7 @@ class ExtractionReviewService(BaseService[RetrievalRepository]):
             extracted = extract_structured_deterministically(
                 cleaned_text,
                 default_provider=default_provider,
-                source_documents=[
-                    {
-                        "doc_id": f"doc_upload_{content_hash[:8]}",
-                        "source_type": source_type,
-                        "url": filename,
-                        "title": filename,
-                        "content_hash": content_hash,
-                        "char_start": 0,
-                        "char_end": len(cleaned_text),
-                    }
-                ],
+                source_documents=upload_docs,
             )
             provider_used = "offline"
 

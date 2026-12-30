@@ -88,6 +88,27 @@ async def test_evidence_baseline(runners, tmp_path):
     )
 
 
+def test_heldout_v2_extraction_fixture_integrity(runners):
+    _, extraction = runners
+    dev_rows = extraction.load_extraction_dataset()
+    heldout_path = EVALUATION / "datasets" / "extraction_texts_heldout_20.jsonl"
+    rows = extraction.load_extraction_dataset(heldout_path)
+    assert len(rows) == len({r["id"] for r in rows}) == 20
+    assert {r["id"] for r in rows}.isdisjoint({r["id"] for r in dev_rows})
+    assert {r["cleaned_snapshot"] for r in rows}.isdisjoint(
+        {r["cleaned_snapshot"] for r in dev_rows}
+    )
+    assert sum(r["language"] in {"ms", "mixed"} for r in rows) >= 6
+    assert sum(len(r["expected"]["requirements"]) >= 2 for r in rows) >= 15
+    for row in rows:
+        expected = extraction.as_extraction(row["expected"])
+        assert expected.provider == row["provider"]
+        for req in expected.requirements:
+            assert req.source_excerpt is not None
+            loc = locate_excerpt(row["cleaned_snapshot"], req.source_excerpt)
+            assert loc["status"] == "located", row["id"]
+
+
 async def test_extraction_baseline_and_imperfect_prediction(runners, tmp_path):
     _, extraction = runners
     report = await extraction.run_extraction_benchmark(output_dir=tmp_path)
@@ -138,3 +159,91 @@ async def test_live_extraction_uses_snapshot_and_counts_provider_failure(runners
     assert [call.args[0] for call in extract_structured.await_args_list] == [
         row["cleaned_snapshot"] for row in rows
     ]
+
+
+async def test_hybrid_benchmark_fails_closed_without_silent_fallback(runners, monkeypatch):
+    _, extraction = runners
+    rows = extraction.load_extraction_dataset()[:2]
+    timeout_exc = LLMExtractionError("request timed out after 30s")
+    extract_scholarship = AsyncMock(
+        side_effect=[
+            timeout_exc,
+            extraction.as_extraction(rows[1]["expected"]),
+        ]
+    )
+    stub_client = SimpleNamespace(extract_scholarship=extract_scholarship)
+    result = await extraction.evaluate_extraction_dataset(
+        rows,
+        mode="hybrid",
+        llm_client=stub_client,
+    )
+    assert "fallback_count" not in result
+    assert result["deterministic_fallback_enabled"] is False
+    assert result["fallback"]["deterministic_fallback_enabled"] is False
+    assert result["fallback"]["deterministic_fallback_events"] is None
+    assert result["fallback"]["provider_fallback_enabled"] is False
+    assert result["fallback"]["provider_fallback_events"] is None
+    assert result["error_count"] == 1
+    assert result["timeout_error_count"] == 1
+    assert result["schema_valid_rate"] == 0.5
+    assert result["cases"][0]["error"] == "LLMExtractionError"
+    assert result["cases"][0]["is_timeout"] is True
+    assert result["cases"][0]["predicted_requirements"] == 0
+    assert result["cases"][1]["error"] is None
+    assert extract_scholarship.await_count == 2
+
+
+async def test_benchmark_fallback_reporting_distinguishes_deterministic_and_provider_fallback(
+    runners, tmp_path
+):
+    from app.clients.llm.client import LLMClient
+
+    _, extraction = runners
+    rows = extraction.load_extraction_dataset()[:1]
+
+    ollama_client = LLMClient(
+        api_key="",
+        ollama_fallback_enabled=True,
+        ollama_model="qwen2.5:7b-instruct",
+        timeout_seconds=30.0,
+    )
+    ollama_client.extract_scholarship = AsyncMock(
+        return_value=extraction.as_extraction(rows[0]["expected"])
+    )
+    ollama_report = await extraction.run_extraction_benchmark(
+        output_dir=tmp_path,
+        report_name="ollama_fb",
+        limit=1,
+        mode="hybrid",
+        llm_client=ollama_client,
+    )
+    assert "fallback_count" not in ollama_report
+    assert ollama_report["deterministic_fallback_enabled"] is False
+    assert ollama_report["fallback"]["deterministic_fallback_enabled"] is False
+    assert ollama_report["fallback"]["deterministic_fallback_events"] is None
+    assert ollama_report["fallback"]["provider_fallback_enabled"] is False
+    assert ollama_report["fallback"]["provider_fallback_status"] == "not_applicable_ollama_primary"
+    assert ollama_report["fallback"]["provider_fallback_events"] is None
+    ollama_md = (tmp_path / "ollama_fb.md").read_text(encoding="utf-8")
+    assert "Deterministic fallback" in ollama_md
+    assert "Gemini-to-Ollama provider fallback" in ollama_md
+    assert "Fallback count" not in ollama_md
+
+    gemini_client = LLMClient(
+        api_key="test-key",
+        ollama_fallback_enabled=True,
+        timeout_seconds=30.0,
+    )
+    gemini_client.extract_scholarship = AsyncMock(
+        return_value=extraction.as_extraction(rows[0]["expected"])
+    )
+    gemini_report = await extraction.evaluate_extraction_dataset(
+        rows,
+        mode="hybrid",
+        llm_client=gemini_client,
+    )
+    assert gemini_report["fallback"]["deterministic_fallback_enabled"] is False
+    assert gemini_report["fallback"]["deterministic_fallback_events"] is None
+    assert gemini_report["fallback"]["provider_fallback_enabled"] is True
+    assert gemini_report["fallback"]["provider_fallback_status"] == "enabled_unobserved"
+    assert gemini_report["fallback"]["provider_fallback_events"] is None

@@ -524,6 +524,137 @@ class EvidenceVerificationHandoff(BaseModel):
         return self
 
 
+class FocusedCoverageDetails(BaseModel):
+    """Compact funding coverage schema for focused single-document LLM extraction."""
+
+    summary: str | None = Field(...)
+    currency: str | None = Field(...)
+    tuition: str | None = Field(default=None)
+    monthly_allowance: float | None = Field(default=None, ge=0)
+    bond_required: bool | None = Field(default=None)
+    bond_years: int | None = Field(default=None, ge=0, le=20)
+    bond_summary: str | None = Field(default=None)
+    other_benefits: list[str] = Field(default_factory=list)
+    notes: str | None = Field(default=None)
+
+
+class FocusedExtractedRequirement(ExtractedRequirement):
+    """Requirement schema requiring a non-empty verbatim source quote from the LLM."""
+
+    source_excerpt: str = Field(..., min_length=1)
+
+
+class FocusedRequiredDocument(BaseModel):
+    """Compact required-document item for focused LLM extraction preserving optional metadata."""
+
+    name: str = Field(..., min_length=1, max_length=255)
+    is_mandatory: bool = True
+    description: str | None = Field(default=None)
+    format_instructions: str | None = Field(default=None)
+    source_excerpt: str | None = Field(default=None)
+    source_doc_id: str | None = Field(default=None)
+    study_level_scope: list[str] | None = Field(default=None)
+
+    @field_validator("study_level_scope", mode="before")
+    @classmethod
+    def normalize_scope(cls, val: Any) -> list[str] | None:
+        return _normalize_study_level_scope(val)
+
+
+class FocusedScholarshipExtraction(BaseModel):
+    """
+    Dedicated LLM response schema for single-document extraction.
+
+    Every core field key is required in the JSON schema so models cannot silently omit
+    requirements, deadlines, cycles, coverage, or required documents; genuinely absent
+    values must be emitted explicitly as `null` or `[]`. Optional programme/tier metadata
+    is preserved when emitted.
+    """
+
+    title: str = Field(..., min_length=1, max_length=255)
+    provider: str = Field(..., min_length=1, max_length=255)
+    programme_key: str | None = Field(default=None)
+    description: str | None = Field(...)
+    application_cycle: str | None = Field(...)
+    cycle_status: CycleStatus | None = Field(default=None)
+    cycle_windows: list[ExtractedCycleWindow] = Field(default_factory=list)
+    deadline: datetime | None = Field(...)
+    coverage: FocusedCoverageDetails | None = Field(...)
+    field_restrictions: ExtractedFieldRestrictions | None = Field(default=None)
+    study_destinations: list[str] = Field(default_factory=list)
+    approved_universities: list[str] = Field(default_factory=list)
+    requirements: list[FocusedExtractedRequirement] = Field(...)
+    ambiguous_conditions: list[ExtractedAmbiguousCondition] = Field(...)
+    required_documents: list[FocusedRequiredDocument] = Field(...)
+
+    @field_validator("title", "provider", mode="before")
+    @classmethod
+    def require_non_blank_text(cls, val: Any) -> str:
+        cleaned = _strip_optional_text(val)
+        if not cleaned:
+            raise ValueError("Field must be a non-empty string.")
+        return cleaned
+
+    @field_validator("application_cycle", "description", mode="before")
+    @classmethod
+    def normalize_optional_text(cls, val: Any) -> str | None:
+        return _strip_optional_text(val)
+
+    @field_validator("deadline", mode="before")
+    @classmethod
+    def parse_optional_deadline(cls, val: Any) -> datetime | None:
+        return StructuredScholarshipExtraction.parse_optional_deadline(val)
+
+    def to_structured(self) -> StructuredScholarshipExtraction:
+        """Convert focused LLM output into the canonical StructuredScholarshipExtraction."""
+        cov = (
+            ExtractedCoverageDetails(
+                summary=self.coverage.summary,
+                currency=self.coverage.currency,
+                tuition=self.coverage.tuition,
+                monthly_allowance=self.coverage.monthly_allowance,
+                bond_required=self.coverage.bond_required,
+                bond_years=self.coverage.bond_years,
+                bond_summary=self.coverage.bond_summary,
+                other_benefits=list(self.coverage.other_benefits),
+                notes=self.coverage.notes,
+            )
+            if self.coverage is not None
+            else None
+        )
+        return StructuredScholarshipExtraction(
+            title=self.title,
+            provider=self.provider,
+            programme_key=self.programme_key,
+            description=self.description,
+            application_cycle=self.application_cycle,
+            cycle_status=self.cycle_status,
+            cycle_windows=list(self.cycle_windows),
+            deadline=self.deadline,
+            coverage=cov,
+            field_restrictions=self.field_restrictions,
+            study_destinations=list(self.study_destinations),
+            approved_universities=list(self.approved_universities),
+            requirements=[
+                ExtractedRequirement.model_validate(req.model_dump(mode="python"))
+                for req in self.requirements
+            ],
+            ambiguous_conditions=list(self.ambiguous_conditions),
+            required_documents=[
+                ExtractedRequiredDocument(
+                    name=doc.name,
+                    description=doc.description,
+                    is_mandatory=doc.is_mandatory,
+                    format_instructions=doc.format_instructions,
+                    source_excerpt=doc.source_excerpt,
+                    source_doc_id=doc.source_doc_id,
+                    study_level_scope=doc.study_level_scope,
+                )
+                for doc in self.required_documents
+            ],
+        )
+
+
 class StructuredScholarshipExtraction(BaseModel):
     """Validated structured scholarship extraction emitted by LLMClient."""
 
