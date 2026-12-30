@@ -22,16 +22,16 @@ describe("LinkedAccountsCard", () => {
     cleanup();
   });
 
-  it("shows Google linked and Apple link option when only Google is linked", async () => {
+  it("shows Google link option when Google is not linked", async () => {
     vi.mocked(authApi.fetchLinkedOAuthAccounts).mockResolvedValue({
-      has_password: false,
+      has_password: true,
       providers_available: { google: true, apple: true },
       accounts: [
         {
           provider: "google",
-          linked: true,
-          provider_email: "student@gmail.com",
-          linked_at: "2026-12-25T10:00:00Z",
+          linked: false,
+          provider_email: null,
+          linked_at: null,
         },
         {
           provider: "apple",
@@ -42,7 +42,7 @@ describe("LinkedAccountsCard", () => {
       ],
     });
     vi.mocked(authApi.startOAuthAccountLink).mockResolvedValue({
-      authorize_url: "https://appleid.apple.com/auth/authorize?state=abc",
+      authorize_url: "https://accounts.google.com/o/oauth2/v2/auth?state=abc",
     });
 
     const assignSpy = vi.fn();
@@ -57,25 +57,25 @@ describe("LinkedAccountsCard", () => {
       </MemoryRouter>
     );
 
-    expect(await screen.findByText("Google linked")).toBeTruthy();
-    expect(screen.getByText(/student@gmail\.com/)).toBeTruthy();
-    expect(screen.getByText("Connected")).toBeTruthy();
+    expect(await screen.findByText("Not linked yet")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Link Apple" })).toBeNull();
+    expect(screen.queryByText("Apple")).toBeNull();
 
-    const linkAppleBtn = screen.getByRole("button", { name: "Link Apple" }) as HTMLButtonElement;
-    expect(linkAppleBtn.disabled).toBe(false);
-    fireEvent.click(linkAppleBtn);
+    const linkGoogleBtn = screen.getByRole("button", { name: "Link Google" }) as HTMLButtonElement;
+    expect(linkGoogleBtn.disabled).toBe(false);
+    fireEvent.click(linkGoogleBtn);
 
     await waitFor(() => {
-      expect(authApi.startOAuthAccountLink).toHaveBeenCalledWith("apple", "/profile");
+      expect(authApi.startOAuthAccountLink).toHaveBeenCalledWith("google", "/profile");
       expect(assignSpy).toHaveBeenCalledWith(
-        "https://appleid.apple.com/auth/authorize?state=abc"
+        "https://accounts.google.com/o/oauth2/v2/auth?state=abc"
       );
     });
   });
 
-  it("shows Google & Apple linked when both are connected and surfaces callback banner", async () => {
+  it("shows Google linked and surfaces callback banner", async () => {
     vi.mocked(authApi.fetchLinkedOAuthAccounts).mockResolvedValue({
-      has_password: true,
+      has_password: false,
       providers_available: { google: true, apple: true },
       accounts: [
         {
@@ -84,36 +84,30 @@ describe("LinkedAccountsCard", () => {
           provider_email: "student@gmail.com",
           linked_at: "2026-12-25T10:00:00Z",
         },
-        {
-          provider: "apple",
-          linked: true,
-          provider_email: "relay@privaterelay.appleid.com",
-          linked_at: "2026-12-25T11:00:00Z",
-        },
       ],
     });
 
     render(
-      <MemoryRouter initialEntries={["/profile?oauth_linked=apple"]}>
+      <MemoryRouter initialEntries={["/profile?oauth_linked=google"]}>
         <LinkedAccountsCard />
       </MemoryRouter>
     );
 
     expect(
-      await screen.findByText("Your Apple account is now linked to ScholarPal.")
+      await screen.findByText("Your Google account is now linked to ScholarPal.")
     ).toBeTruthy();
-    expect(await screen.findByText("Google & Apple linked")).toBeTruthy();
-    expect(screen.getAllByText("Connected")).toHaveLength(2);
+    expect(await screen.findByText("Google linked")).toBeTruthy();
+    expect(screen.getByText(/student@gmail\.com/)).toBeTruthy();
+    expect(screen.getAllByText("Connected")).toHaveLength(1);
     expect(screen.queryByRole("button", { name: /Link Google|Link Apple/ })).toBeNull();
   });
 
-  it("disables linking when a provider is unconfigured on the server", async () => {
+  it("disables Google linking when unconfigured on the server", async () => {
     vi.mocked(authApi.fetchLinkedOAuthAccounts).mockResolvedValue({
       has_password: true,
-      providers_available: { google: true, apple: false },
+      providers_available: { google: false, apple: false },
       accounts: [
         { provider: "google", linked: false, provider_email: null, linked_at: null },
-        { provider: "apple", linked: false, provider_email: null, linked_at: null },
       ],
     });
 
@@ -126,9 +120,7 @@ describe("LinkedAccountsCard", () => {
     expect(await screen.findByText("Not linked yet")).toBeTruthy();
     expect(
       (screen.getByRole("button", { name: "Link Google" }) as HTMLButtonElement).disabled
-    ).toBe(false);
-    expect(
-      (screen.getByRole("button", { name: "Link Apple" }) as HTMLButtonElement).disabled
     ).toBe(true);
+    expect(screen.queryByRole("button", { name: "Link Apple" })).toBeNull();
   });
 });

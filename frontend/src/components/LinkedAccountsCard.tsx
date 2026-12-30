@@ -9,12 +9,11 @@ import {
 import { ApiError } from "../api/client";
 import { Badge, Button, Card } from "./ui";
 
-const PROVIDER_LOGO_SRC: Record<"google" | "apple", string> = {
+const PROVIDER_LOGO_SRC: Record<"google", string> = {
   google: "/images/oauth-google.webp",
-  apple: "/images/oauth-apple.png",
 };
 
-const ProviderLogo: React.FC<{ provider: "google" | "apple"; size?: number }> = ({
+const ProviderLogo: React.FC<{ provider: "google"; size?: number }> = ({
   provider,
   size = 20,
 }) => (
@@ -33,8 +32,8 @@ const ProviderLogo: React.FC<{ provider: "google" | "apple"; size?: number }> = 
   />
 );
 
-function formatProviderName(provider: "google" | "apple"): string {
-  return provider === "apple" ? "Apple" : "Google";
+function formatProviderName(_provider: "google"): string {
+  return "Google";
 }
 
 function formatLinkedDate(iso: string | null): string | null {
@@ -59,7 +58,7 @@ export const LinkedAccountsCard: React.FC<LinkedAccountsCardProps> = ({
   const [data, setData] = useState<LinkedOAuthAccountsResponseDto | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [linkingProvider, setLinkingProvider] = useState<"google" | "apple" | null>(null);
+  const [linkingProvider, setLinkingProvider] = useState<"google" | null>(null);
   const [feedback, setFeedback] = useState<{
     kind: "success" | "error";
     message: string;
@@ -86,13 +85,13 @@ export const LinkedAccountsCard: React.FC<LinkedAccountsCardProps> = ({
     void loadAccounts();
   }, [loadAccounts]);
 
-  // Surface callback banner (?oauth_linked=google|apple or ?oauth_link_error=...) and clean URL
+  // Surface callback banner (?oauth_linked=google or ?oauth_link_error=...) and clean URL
   useEffect(() => {
     const linkedParam = searchParams.get("oauth_linked");
     const linkErrorParam = searchParams.get("oauth_link_error");
     if (!linkedParam && !linkErrorParam) return;
 
-    if (linkedParam === "google" || linkedParam === "apple") {
+    if (linkedParam === "google") {
       setFeedback({
         kind: "success",
         message: `Your ${formatProviderName(linkedParam)} account is now linked to ScholarPal.`,
@@ -125,7 +124,7 @@ export const LinkedAccountsCard: React.FC<LinkedAccountsCardProps> = ({
     };
   }, []);
 
-  const handleLinkProvider = async (provider: "google" | "apple") => {
+  const handleLinkProvider = async (provider: "google") => {
     if (linkingProvider) return;
     setFeedback(null);
     setLinkingProvider(provider);
@@ -145,23 +144,10 @@ export const LinkedAccountsCard: React.FC<LinkedAccountsCardProps> = ({
   };
 
   const googleAccount = data?.accounts.find((a) => a.provider === "google");
-  const appleAccount = data?.accounts.find((a) => a.provider === "apple");
   const googleLinked = Boolean(googleAccount?.linked);
-  const appleLinked = Boolean(appleAccount?.linked);
 
   const summaryBadge = (() => {
     if (isLoading) return null;
-    if (googleLinked && appleLinked) {
-      return (
-        <Badge variant="success">
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-            <ProviderLogo provider="google" size={13} />
-            <ProviderLogo provider="apple" size={13} />
-            <span>Google &amp; Apple linked</span>
-          </span>
-        </Badge>
-      );
-    }
     if (googleLinked) {
       return (
         <Badge variant="success">
@@ -172,21 +158,11 @@ export const LinkedAccountsCard: React.FC<LinkedAccountsCardProps> = ({
         </Badge>
       );
     }
-    if (appleLinked) {
-      return (
-        <Badge variant="success">
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-            <ProviderLogo provider="apple" size={13} />
-            <span>Apple linked</span>
-          </span>
-        </Badge>
-      );
-    }
     return <Badge variant="neutral">Not linked yet</Badge>;
   })();
 
   const providers: Array<{
-    key: "google" | "apple";
+    key: "google";
     label: string;
     account: LinkedOAuthAccountsResponseDto["accounts"][number] | undefined;
     available: boolean;
@@ -196,12 +172,6 @@ export const LinkedAccountsCard: React.FC<LinkedAccountsCardProps> = ({
       label: "Google",
       account: googleAccount,
       available: data ? data.providers_available.google : false,
-    },
-    {
-      key: "apple",
-      label: "Apple",
-      account: appleAccount,
-      available: data ? data.providers_available.apple : false,
     },
   ];
 
@@ -230,8 +200,8 @@ export const LinkedAccountsCard: React.FC<LinkedAccountsCardProps> = ({
             {summaryBadge}
           </div>
           <p className="text-muted" style={{ margin: "0.25rem 0 0", fontSize: "0.86rem" }}>
-            View whether your ScholarPal account is linked to Google or Apple, and connect another
-            provider for faster sign-in.
+            View whether your ScholarPal account is linked to Google, and connect it for faster
+            sign-in.
           </p>
         </div>
         {data && (
