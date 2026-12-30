@@ -48,9 +48,16 @@ async def test_forgot_and_reset_password_single_use_flow(
         await session.commit()
 
     captured_url: list[str] = []
+    captured_names: list[str | None] = []
 
-    async def fake_send(to_email: str, reset_url: str) -> None:
+    async def fake_send(
+        to_email: str,
+        reset_url: str,
+        *,
+        recipient_name: str | None = None,
+    ) -> None:
         captured_url.append(reset_url)
+        captured_names.append(recipient_name)
 
     with patch(
         "app.api.v1.endpoints.auth.send_password_reset_email",
@@ -63,6 +70,7 @@ async def test_forgot_and_reset_password_single_use_flow(
     assert resp_req.status_code == 200
     assert resp_req.json()["message"] == "If an account uses this email, we’ll send a reset link."
     assert len(captured_url) == 1
+    assert captured_names == ["Reset Student"]
     assert "/reset-password?token=" in captured_url[0]
 
     token = captured_url[0].split("token=")[1]

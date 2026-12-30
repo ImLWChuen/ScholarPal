@@ -192,6 +192,7 @@ async def test_password_reset_email_includes_visible_fallback_url_and_rfc_header
     monkeypatch.setattr(settings, "SMTP_USER", "scholarpal.support@gmail.com")
     monkeypatch.setattr(settings, "SMTP_PASSWORD", "app-password")
     monkeypatch.setattr(settings, "EMAIL_FROM", "scholarpal.support@gmail.com")
+    monkeypatch.setattr(settings, "EMAIL_REPLY_TO", "scholarpal.support@gmail.com")
     monkeypatch.setattr(settings, "FRONTEND_BASE_URL", "https://scholarpal.vercel.app")
 
     mock_server = MagicMock()
@@ -201,20 +202,86 @@ async def test_password_reset_email_includes_visible_fallback_url_and_rfc_header
 
     reset_url = "https://scholarpal.vercel.app/reset-password?token=test-reset-token"
     with patch("app.core.email.smtplib.SMTP", return_value=mock_cm):
-        res = await send_password_reset_email("student@example.my", reset_url)
+        res = await send_password_reset_email(
+            "student@example.my",
+            reset_url,
+            recipient_name="Wei Chuen",
+        )
 
     assert res.provider == "smtp"
     assert res.status == "sent"
     sent_msg = mock_server.send_message.call_args.args[0]
+    assert sent_msg["Subject"] == "Reset your ScholarPal password"
     assert sent_msg["Date"]
     assert sent_msg["Message-ID"].endswith("@gmail.com>")
     assert sent_msg["Auto-Submitted"] == "auto-generated"
 
     html_part = sent_msg.get_body(preferencelist=("html",)).get_content()
     text_part = sent_msg.get_body(preferencelist=("plain",)).get_content()
-    assert "Or copy and paste this link into your browser:" in html_part
+
+    # Brand header, design tokens, responsive rules, and accessible hierarchy
+    assert "https://scholarpal.vercel.app/images/email/scholarpal-wordmark.png" in html_part
+    assert "https://scholarpal.vercel.app/images/email/icon-clock.png" in html_part
+    assert "https://scholarpal.vercel.app/images/email/icon-shield.png" in html_part
+    assert 'alt="ScholarPal"' in html_part
+    assert "max-width:600px" in html_part
+    assert "#F5F5F2" in html_part
+    assert "#20252C" in html_part
+    assert "#DDBB42" in html_part
+    assert "#F8F4E7" in html_part
+    assert "min-height:48px" in html_part
+    assert "font-size:15px" in html_part
+    assert "@media only screen and (max-width:600px)" in html_part
+
+    # Password reset content, personalized greeting, expiration callout, fallback URL, reassurance
+    assert "Account Security" in html_part
+    assert "Reset your password" in html_part
+    assert "Hello Wei Chuen," in html_part
+    assert "Link expiration" in html_part
+    assert f"{settings.PASSWORD_RESET_EXPIRE_MINUTES} minutes" in html_part
+    assert "Reset my password" in html_part
+    assert "Having trouble with the button?" in html_part
+    assert "Copy and paste the secure link below into your browser:" in html_part
+    assert "word-break:break-all" in html_part
+    assert "Didn&#x27;t request a password reset?" in html_part
+    assert "Need assistance?" in html_part
+    assert "mailto:scholarpal.support@gmail.com" in html_part
+    assert f"&copy; {datetime.now(UTC).year} ScholarPal. All rights reserved." in html_part
     assert html_part.count(reset_url) >= 2
+
+    # Plain-text parity
+    assert "Hello Wei Chuen," in text_part
+    assert f"Link expiration: {settings.PASSWORD_RESET_EXPIRE_MINUTES} minutes" in text_part
+    assert "Didn't request a password reset?" in text_part
     assert reset_url in text_part
+
+
+@pytest.mark.asyncio
+async def test_password_reset_email_uses_neutral_greeting_when_name_missing(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(settings, "EMAIL_PROVIDER", "smtp")
+    monkeypatch.setattr(settings, "SMTP_HOST", "smtp.example.org")
+    monkeypatch.setattr(settings, "SMTP_PORT", 587)
+    monkeypatch.setattr(settings, "EMAIL_FROM", "no-reply@scholarpal.local")
+    monkeypatch.setattr(settings, "EMAIL_REPLY_TO", None)
+    monkeypatch.setattr(settings, "FRONTEND_BASE_URL", "https://scholarpal.vercel.app")
+
+    mock_server = MagicMock()
+    mock_cm = MagicMock()
+    mock_cm.__enter__.return_value = mock_server
+    mock_cm.__exit__.return_value = False
+
+    reset_url = "https://scholarpal.vercel.app/reset-password?token=abc-123"
+    with patch("app.core.email.smtplib.SMTP", return_value=mock_cm):
+        await send_password_reset_email("student@example.my", reset_url, recipient_name="   ")
+
+    sent_msg = mock_server.send_message.call_args.args[0]
+    html_part = sent_msg.get_body(preferencelist=("html",)).get_content()
+    text_part = sent_msg.get_body(preferencelist=("plain",)).get_content()
+    assert "Hello," in html_part
+    assert "Hello," in text_part
+    assert "mailto:" not in html_part  # Never invent or link a .local support address
 
 
 @pytest.mark.asyncio

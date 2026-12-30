@@ -1248,10 +1248,15 @@ async def link_oauth_account(
     )
 
 
-async def _deliver_password_reset_safely(to_email: str, reset_url: str) -> None:
+async def _deliver_password_reset_safely(
+    to_email: str,
+    reset_url: str,
+    *,
+    recipient_name: str | None = None,
+) -> None:
     try:
         await asyncio.wait_for(
-            send_password_reset_email(to_email, reset_url),
+            send_password_reset_email(to_email, reset_url, recipient_name=recipient_name),
             timeout=settings.EMAIL_INLINE_TIMEOUT_SECONDS,
         )
     except Exception:
@@ -1277,7 +1282,11 @@ async def forgot_password(
         token = create_password_reset_token(user.id, user.hashed_password or "")
         reset_url = f"{settings.FRONTEND_BASE_URL.rstrip('/')}/reset-password?token={token}"
         # Awaited with short timeout instead of BackgroundTasks (Vercel serverless-safe)
-        await _deliver_password_reset_safely(user.email, reset_url)
+        await _deliver_password_reset_safely(
+            user.email,
+            reset_url,
+            recipient_name=user.full_name,
+        )
 
     # Apply a uniform minimum response floor when using real network transport so
     # missing/inactive accounts cannot be distinguished from active accounts by timing.
