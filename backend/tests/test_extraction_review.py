@@ -306,7 +306,11 @@ async def test_phase6_completion_check_valid_missing_deadline_and_invalid_respon
             "application_cycle": "2027",
             "deadline": "2027-03-31T23:59:00Z",
             "description": "Prestigious award for high-achieving Malaysians.",
-            "coverage": {"summary": "Full tuition and living allowance", "bond_years": 2},
+            "coverage": {
+                "summary": "Full tuition and living allowance",
+                "currency": None,
+                "bond_years": 2,
+            },
             "requirements": [
                 {
                     "type": "academic_cgpa",
@@ -343,9 +347,10 @@ async def test_phase6_completion_check_valid_missing_deadline_and_invalid_respon
             "title": "Khazanah Watan Scholarship",
             "provider": "Yayasan Khazanah",
             "programme_key": "khazanah-watan-no-deadline",
+            "description": None,
             "application_cycle": "2027",
             "deadline": None,
-            "coverage": {"summary": "Full tuition"},
+            "coverage": {"summary": "Full tuition", "currency": None},
             "requirements": [
                 {
                     "type": "academic_cgpa",
@@ -413,12 +418,13 @@ async def test_phase6_completion_check_valid_missing_deadline_and_invalid_respon
             assert res_valid.clarification is not None
             assert res_valid.clarification.review_status == "needs_clarification"
 
-            # 2. Missing deadline -> draft saved cleanly with deadline=None
+            # 2. Missing deadline -> draft saved cleanly with deadline=None (and hybrid recovers
+            #    explicitly stated nationality omitted by the mock LLM)
             res_no_dl = await service.extract_from_retrieval(db, ret_missing_deadline.id)
             assert res_no_dl.status == "draft_created"
             assert res_no_dl.version is not None
             assert res_no_dl.version.deadline is None
-            assert len(res_no_dl.requirements) == 1
+            assert {r.type for r in res_no_dl.requirements} == {"academic_cgpa", "nationality"}
 
             # 3. Invalid model response -> raises error, writes nothing, preserves snapshot
             versions_before = len((await db.execute(select(ScholarshipVersion))).scalars().all())
@@ -474,7 +480,10 @@ async def test_missing_cycle_routes_to_clarification_and_db_failure_rolls_back_a
                 "title": "Khazanah Global Scholarship",
                 "provider": "Yayasan Khazanah",
                 "programme_key": "khazanah-global-recurring",
+                "description": None,
                 "application_cycle": None,
+                "deadline": None,
+                "coverage": None,
                 "requirements": [
                     {
                         "type": "academic_cgpa",
@@ -483,24 +492,38 @@ async def test_missing_cycle_routes_to_clarification_and_db_failure_rolls_back_a
                         "source_excerpt": "Minimum CGPA 3.50",
                     },
                 ],
+                "ambiguous_conditions": [],
                 "required_documents": [],
             },
             ret_empty_no_cycle.cleaned_snapshot: {
                 "title": "Khazanah Announcement",
                 "provider": "Yayasan Khazanah",
                 "programme_key": "khazanah-announcement-no-cycle",
+                "description": None,
                 "application_cycle": None,
+                "deadline": None,
+                "coverage": None,
                 "requirements": [],
+                "ambiguous_conditions": [],
                 "required_documents": [],
             },
             ret_db_fail.cleaned_snapshot: {
                 "title": "Khazanah Rollback Programme",
                 "provider": "Yayasan Khazanah",
                 "programme_key": "khazanah-rollback",
+                "description": None,
                 "application_cycle": "2027",
+                "deadline": None,
+                "coverage": None,
                 "requirements": [
-                    {"type": "academic_cgpa", "operator": "gte", "value": 3.5},
+                    {
+                        "type": "academic_cgpa",
+                        "operator": "gte",
+                        "value": 3.5,
+                        "source_excerpt": "Minimum CGPA 3.50.",
+                    },
                 ],
+                "ambiguous_conditions": [],
                 "required_documents": [{"name": "Transcript"}],
             },
         }
@@ -758,15 +781,32 @@ async def test_pr22_extraction_cycle_conflict_canonical_key_and_releases_read_tx
                     "title": "Khazanah Global Scholarship",
                     "provider": "Yayasan Khazanah",
                     "programme_key": "hallucinated-llm-key",
+                    "description": None,
                     "application_cycle": "2026",
-                    "requirements": [{"type": "academic_cgpa", "operator": "gte", "value": 3.5}],
+                    "deadline": None,
+                    "coverage": None,
+                    "requirements": [
+                        {
+                            "type": "academic_cgpa",
+                            "operator": "gte",
+                            "value": 3.5,
+                            "source_excerpt": "Minimum CGPA 3.50.",
+                        }
+                    ],
+                    "ambiguous_conditions": [],
+                    "required_documents": [],
                 },
                 ret_closed.cleaned_snapshot: {
                     "title": "Khazanah Closed Programme",
                     "provider": "Yayasan Khazanah",
                     "programme_key": "closed-prog",
+                    "description": None,
                     "application_cycle": "2026",
+                    "deadline": None,
+                    "coverage": None,
                     "requirements": [],
+                    "ambiguous_conditions": [],
+                    "required_documents": [],
                 },
             },
         )
@@ -894,7 +934,7 @@ async def test_module3_evidence_handoff_positive_negative_and_missing_excerpt(as
 
     async with async_db() as db:
         result = await extraction_review_service.extract_from_retrieval(
-            db, ret.id, llm_client=_StaticHandoffLLM()
+            db, ret.id, llm_client=_StaticHandoffLLM(), hybrid=False
         )
         handoffs = extraction_review_service.build_evidence_handoffs(
             result,
@@ -968,16 +1008,40 @@ async def test_shared_url_bnm_programmes_stay_distinct_during_structured_extract
                     {
                         "title": "Kijang Pre-University Scholarship",
                         "provider": "Bank Negara Malaysia",
+                        "description": None,
                         "application_cycle": "2026",
-                        "requirements": [{"type": "age_max", "operator": "lte", "value": 19}],
+                        "deadline": None,
+                        "coverage": None,
+                        "requirements": [
+                            {
+                                "type": "age_max",
+                                "operator": "lte",
+                                "value": 19,
+                                "source_excerpt": "Pre-University",
+                            }
+                        ],
+                        "ambiguous_conditions": [],
+                        "required_documents": [],
                     }
                 )
             return response_schema.model_validate(
                 {
                     "title": "Kijang Undergraduate Scholarship",
                     "provider": "Bank Negara Malaysia",
+                    "description": None,
                     "application_cycle": "2026",
-                    "requirements": [{"type": "academic_cgpa", "operator": "gte", "value": 3.5}],
+                    "deadline": None,
+                    "coverage": None,
+                    "requirements": [
+                        {
+                            "type": "academic_cgpa",
+                            "operator": "gte",
+                            "value": 3.5,
+                            "source_excerpt": "Undergraduate",
+                        }
+                    ],
+                    "ambiguous_conditions": [],
+                    "required_documents": [],
                 }
             )
 
@@ -1070,14 +1134,38 @@ async def test_pr33_cycle_independent_keys_legacy_rekey_and_multi_linked_discrim
             ret_2026.cleaned_snapshot: {
                 "title": "Kijang Undergraduate Scholarship 2026",
                 "provider": "Bank Negara Malaysia",
+                "description": None,
                 "application_cycle": "2026",
-                "requirements": [{"type": "academic_cgpa", "operator": "gte", "value": 3.5}],
+                "deadline": None,
+                "coverage": None,
+                "requirements": [
+                    {
+                        "type": "academic_cgpa",
+                        "operator": "gte",
+                        "value": 3.5,
+                        "source_excerpt": "2026",
+                    }
+                ],
+                "ambiguous_conditions": [],
+                "required_documents": [],
             },
             ret_2027.cleaned_snapshot: {
                 "title": "Kijang Undergraduate Scholarship 2027",
                 "provider": "Bank Negara Malaysia",
+                "description": None,
                 "application_cycle": "2027",
-                "requirements": [{"type": "academic_cgpa", "operator": "gte", "value": 3.5}],
+                "deadline": None,
+                "coverage": None,
+                "requirements": [
+                    {
+                        "type": "academic_cgpa",
+                        "operator": "gte",
+                        "value": 3.5,
+                        "source_excerpt": "2027",
+                    }
+                ],
+                "ambiguous_conditions": [],
+                "required_documents": [],
             },
         }
     )
@@ -1141,8 +1229,20 @@ async def test_pr33_cycle_independent_keys_legacy_rekey_and_multi_linked_discrim
                 ret_multi.cleaned_snapshot: {
                     "title": "Kijang Undergraduate Scholarship 2028",
                     "provider": "Bank Negara Malaysia",
+                    "description": None,
                     "application_cycle": "2028",
-                    "requirements": [{"type": "academic_cgpa", "operator": "gte", "value": 3.5}],
+                    "deadline": None,
+                    "coverage": None,
+                    "requirements": [
+                        {
+                            "type": "academic_cgpa",
+                            "operator": "gte",
+                            "value": 3.5,
+                            "source_excerpt": "2028",
+                        }
+                    ],
+                    "ambiguous_conditions": [],
+                    "required_documents": [],
                 }
             }
         )
@@ -1157,8 +1257,20 @@ async def test_pr33_cycle_independent_keys_legacy_rekey_and_multi_linked_discrim
                 ret_multi.cleaned_snapshot: {
                     "title": "Kijang Doctoral Fellowship 2028",
                     "provider": "Bank Negara Malaysia",
+                    "description": None,
                     "application_cycle": "2028",
-                    "requirements": [{"type": "academic_cgpa", "operator": "gte", "value": 3.8}],
+                    "deadline": None,
+                    "coverage": None,
+                    "requirements": [
+                        {
+                            "type": "academic_cgpa",
+                            "operator": "gte",
+                            "value": 3.8,
+                            "source_excerpt": "2028",
+                        }
+                    ],
+                    "ambiguous_conditions": [],
+                    "required_documents": [],
                 }
             }
         )
@@ -1274,8 +1386,20 @@ async def test_pr36_provider_scoping_canonical_ownership_and_cycle_phrases(async
                 {
                     "title": "Kijang Undergraduate Scholarship 2027 intake",
                     "provider": "Other Foundation",
+                    "description": None,
                     "application_cycle": "2027",
-                    "requirements": [{"type": "academic_cgpa", "operator": "gte", "value": 3.5}],
+                    "deadline": None,
+                    "coverage": None,
+                    "requirements": [
+                        {
+                            "type": "academic_cgpa",
+                            "operator": "gte",
+                            "value": 3.5,
+                            "source_excerpt": "Min CGPA 3.50.",
+                        }
+                    ],
+                    "ambiguous_conditions": [],
+                    "required_documents": [],
                 }
             )
 

@@ -163,6 +163,7 @@ class Settings(BaseSettings):
     LLM_TIMEOUT_SECONDS: float = Field(default=30.0, gt=0)
     LLM_MAX_RETRIES: int = Field(default=2, ge=0, le=5)
     LLM_OLLAMA_FALLBACK_ENABLED: bool = False
+    HYBRID_EXTRACTION_ENABLED: bool = True
     JEV_API_KEY: str | None = None
     TYPESAFE_API_KEY: str | None = None
     TYPESAFE_SYSTEM_ONE_URL: str = "https://api.typesafe.ai/v1/systemone"
