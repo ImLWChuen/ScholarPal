@@ -21,6 +21,7 @@ from app.core.email import (
     EmailSendResult,
     render_email_template,
     send_email,
+    send_password_reset_email,
 )
 from app.core.security import create_access_token, get_password_hash
 from app.domain.applications_interviews.models import (
@@ -116,6 +117,7 @@ async def test_resend_transport_payload_and_idempotency_key(monkeypatch: pytest.
     assert captured["json"]["to"] == ["student@example.my"]
     assert captured["json"]["reply_to"] == "support@scholarpal.my"
     assert "List-Unsubscribe" in captured["json"]["headers"]
+    assert captured["json"]["headers"]["Auto-Submitted"] == "auto-generated"
 
 
 @pytest.mark.asyncio
@@ -148,6 +150,10 @@ async def test_smtp_fallback_587_465_and_blocks_port_25(monkeypatch: pytest.Monk
     mock_server.starttls.assert_called_once()
     mock_server.login.assert_called_once_with("mailer", "secret")
     mock_server.send_message.assert_called_once()
+    sent_msg = mock_server.send_message.call_args.args[0]
+    assert sent_msg["Date"]
+    assert sent_msg["Message-ID"] and "@" in sent_msg["Message-ID"]
+    assert sent_msg["Auto-Submitted"] == "auto-generated"
 
     # Port 465 uses implicit TLS SMTP_SSL
     monkeypatch.setattr(settings, "SMTP_PORT", 465)
@@ -174,6 +180,41 @@ async def test_smtp_fallback_587_465_and_blocks_port_25(monkeypatch: pytest.Monk
                 html_body="<p>HTML</p>",
             )
         )
+
+
+@pytest.mark.asyncio
+async def test_password_reset_email_includes_visible_fallback_url_and_rfc_headers(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(settings, "EMAIL_PROVIDER", "smtp")
+    monkeypatch.setattr(settings, "SMTP_HOST", "smtp.gmail.com")
+    monkeypatch.setattr(settings, "SMTP_PORT", 587)
+    monkeypatch.setattr(settings, "SMTP_USER", "scholarpal.support@gmail.com")
+    monkeypatch.setattr(settings, "SMTP_PASSWORD", "app-password")
+    monkeypatch.setattr(settings, "EMAIL_FROM", "scholarpal.support@gmail.com")
+    monkeypatch.setattr(settings, "FRONTEND_BASE_URL", "https://scholarpal.vercel.app")
+
+    mock_server = MagicMock()
+    mock_cm = MagicMock()
+    mock_cm.__enter__.return_value = mock_server
+    mock_cm.__exit__.return_value = False
+
+    reset_url = "https://scholarpal.vercel.app/reset-password?token=test-reset-token"
+    with patch("app.core.email.smtplib.SMTP", return_value=mock_cm):
+        res = await send_password_reset_email("student@example.my", reset_url)
+
+    assert res.provider == "smtp"
+    assert res.status == "sent"
+    sent_msg = mock_server.send_message.call_args.args[0]
+    assert sent_msg["Date"]
+    assert sent_msg["Message-ID"].endswith("@gmail.com>")
+    assert sent_msg["Auto-Submitted"] == "auto-generated"
+
+    html_part = sent_msg.get_body(preferencelist=("html",)).get_content()
+    text_part = sent_msg.get_body(preferencelist=("plain",)).get_content()
+    assert "Or copy and paste this link into your browser:" in html_part
+    assert html_part.count(reset_url) >= 2
+    assert reset_url in text_part
 
 
 @pytest.mark.asyncio

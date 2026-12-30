@@ -13,6 +13,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.message import EmailMessage
+from email.utils import formatdate, make_msgid, parseaddr
 from typing import Literal
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
@@ -122,6 +123,16 @@ def _format_from_header() -> str:
     return f"{name} <{addr}>" if name else addr
 
 
+def _extract_sender_domain(from_header: str) -> str:
+    _, email_addr = parseaddr(from_header)
+    if "@" in email_addr:
+        domain = email_addr.rsplit("@", 1)[1].strip()
+        if domain:
+            return domain
+    host = (settings.SMTP_HOST or "").strip()
+    return host or "scholarpal.local"
+
+
 def render_email_template(
     *,
     title: str,
@@ -131,6 +142,7 @@ def render_email_template(
     sections: list[EmailSection] | None = None,
     cta_label: str | None = None,
     cta_url: str | None = None,
+    show_cta_fallback_url: bool = False,
     footer_note: str | None = None,
     portal_disclaimer: bool = False,
     unsubscribe_url: str | None = None,
@@ -224,12 +236,21 @@ def render_email_template(
 
     cta_html = ""
     if cta_label and safe_cta_url:
+        fallback_url_html = (
+            '<p style="margin:10px 0 0 0;font-size:12px;color:#57534e;line-height:1.5;'
+            'word-break:break-all;">'
+            "Or copy and paste this link into your browser:<br />"
+            f'<a href="{esc(safe_cta_url)}" style="color:#b45309;text-decoration:underline;">'
+            f"{esc(safe_cta_url)}</a></p>"
+            if show_cta_fallback_url
+            else ""
+        )
         cta_html = (
             '<div style="margin:22px 0 18px 0;">'
             f'<a href="{esc(safe_cta_url)}" style="display:inline-block;background:#1c1917;'
             "color:#ffffff;text-decoration:none;font-weight:600;font-size:14px;"
             'padding:11px 20px;border-radius:8px;">'
-            f"{esc(cta_label)}</a></div>"
+            f"{esc(cta_label)}</a>{fallback_url_html}</div>"
         )
 
     disclaimer_html = ""
@@ -352,8 +373,10 @@ async def _send_via_resend(
     reply_to = (payload.reply_to or settings.EMAIL_REPLY_TO or "").strip()
     if reply_to:
         body["reply_to"] = reply_to
-    if payload.headers:
-        body["headers"] = dict(payload.headers)
+    merged_headers = dict(payload.headers or {})
+    if not any(k.lower() == "auto-submitted" for k in merged_headers):
+        merged_headers["Auto-Submitted"] = "auto-generated"
+    body["headers"] = merged_headers
     if payload.tags:
         body["tags"] = payload.tags
 
@@ -393,18 +416,29 @@ def _send_smtp_sync(payload: EmailMessagePayload, *, timeout: float) -> EmailSen
             "SMTP port 25 is disallowed; configure port 587 (STARTTLS) or 465 (SMTPS)."
         )
 
+    from_header = _format_from_header()
     msg = EmailMessage()
-    msg["From"] = _format_from_header()
+    msg["From"] = from_header
     msg["To"] = payload.to_email
     msg["Subject"] = payload.subject
     reply_to = (payload.reply_to or settings.EMAIL_REPLY_TO or "").strip()
     if reply_to:
         msg["Reply-To"] = reply_to
+
+    seen_headers: set[str] = set()
     for key, value in (payload.headers or {}).items():
         clean_key = key.replace("\r", "").replace("\n", "").strip()
         clean_val = str(value).replace("\r", "").replace("\n", "").strip()
         if clean_key and clean_val:
             msg[clean_key] = clean_val
+            seen_headers.add(clean_key.lower())
+
+    if "date" not in seen_headers:
+        msg["Date"] = formatdate(localtime=False)
+    if "message-id" not in seen_headers:
+        msg["Message-ID"] = make_msgid(domain=_extract_sender_domain(from_header))
+    if "auto-submitted" not in seen_headers:
+        msg["Auto-Submitted"] = "auto-generated"
 
     msg.set_content(payload.text_body)
     msg.add_alternative(payload.html_body, subtype="html")
@@ -490,6 +524,7 @@ async def send_password_reset_email(to_email: str, reset_url: str) -> EmailSendR
         ),
         cta_label="Reset Password",
         cta_url=reset_url,
+        show_cta_fallback_url=True,
         footer_note=(
             "If you did not request a password reset, you can safely ignore this email. "
             "Your current password will remain unchanged."
