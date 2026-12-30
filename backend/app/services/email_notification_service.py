@@ -735,6 +735,7 @@ def render_delivery_message(
         portal_disclaimer=portal_disclaimer,
         unsubscribe_url=unsub_url,
         preferences_url=prefs_url,
+        rendered_at=delivery.created_at,
     )
     return EmailMessagePayload(
         to_email=delivery.recipient_email,

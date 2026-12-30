@@ -201,6 +201,7 @@ def render_email_template(
     unsubscribe_url: str | None = None,
     preferences_url: str | None = None,
     support_email: str | None = None,
+    rendered_at: datetime | None = None,
 ) -> tuple[str, str]:
     """
     Render an HTML-escaped, responsive table-based multipart email (HTML + plain text)
@@ -214,7 +215,11 @@ def render_email_template(
     safe_prefs_url = sanitize_email_url(preferences_url)
     logo_url = _resolve_brand_logo_url()
     verified_support = _resolve_verified_support_email(support_email)
-    current_year = datetime.now(UTC).year
+    if rendered_at is not None:
+        ref_dt = rendered_at.astimezone(UTC) if rendered_at.tzinfo is not None else rendered_at
+        current_year = ref_dt.year
+    else:
+        current_year = datetime.now(UTC).year
 
     # ------------------------------------------------------------------
     # Plain-text version (WCAG + low-CSS reliability)

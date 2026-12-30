@@ -284,6 +284,44 @@ async def test_password_reset_email_uses_neutral_greeting_when_name_missing(
     assert "mailto:" not in html_part  # Never invent or link a .local support address
 
 
+def test_render_delivery_message_keeps_copyright_year_stable_across_year_boundary():
+    created_at = datetime(2026, 12, 31, 23, 59, 55, tzinfo=UTC)
+    delivery = EmailDelivery(
+        id="deliv-year-boundary",
+        user_id="usr-year-1",
+        recipient_email="student@example.my",
+        category=CAT_DEADLINE_REMINDER,
+        subject="Scholarship deadline reminder",
+        idempotency_key="deadline:year-boundary-1",
+        payload={
+            "recipient_name": "Wei Chuen",
+            "scholarship_title": "BNM Kijang Scholarship",
+            "message": "Your deadline is in 3 days.",
+        },
+        created_at=created_at,
+    )
+
+    class _Dec31Datetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 31, 23, 59, 59, tzinfo=tz or UTC)
+
+    class _Jan01Datetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2027, 1, 1, 0, 0, 5, tzinfo=tz or UTC)
+
+    with patch("app.core.email_templates.datetime", _Dec31Datetime):
+        first = render_delivery_message(delivery)
+    with patch("app.core.email_templates.datetime", _Jan01Datetime):
+        retry = render_delivery_message(delivery)
+
+    assert first.html_body == retry.html_body
+    assert first.text_body == retry.text_body
+    assert "&copy; 2026 ScholarPal. All rights reserved." in retry.html_body
+    assert "© 2026 ScholarPal. All rights reserved." in retry.text_body
+
+
 @pytest.mark.asyncio
 async def test_console_and_disabled_fallbacks(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(settings, "EMAIL_PROVIDER", "auto")
