@@ -5,12 +5,11 @@ and safe responsive HTML + plain-text email templates for ScholarPal.
 from __future__ import annotations
 
 import asyncio
-import html
 import logging
 import smtplib
 import ssl
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid, parseaddr
@@ -21,7 +20,31 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from app.core.config import settings
-from app.core.url_safety import is_safe_public_http_url
+from app.core.email_templates import (
+    EMAIL_THEME,
+    EmailCallout,
+    EmailSection,
+    build_safe_app_url,
+    format_first_name_greeting,
+    render_email_template,
+    sanitize_email_url,
+)
+
+__all__ = [
+    "EMAIL_THEME",
+    "EmailCallout",
+    "EmailDeliveryError",
+    "EmailMessagePayload",
+    "EmailSection",
+    "EmailSendResult",
+    "build_safe_app_url",
+    "format_first_name_greeting",
+    "format_myt_datetime",
+    "render_email_template",
+    "sanitize_email_url",
+    "send_email",
+    "send_password_reset_email",
+]
 
 logger = logging.getLogger("scholarpal.email")
 
@@ -30,15 +53,6 @@ MYT_ZONE = ZoneInfo("Asia/Kuala_Lumpur")
 
 class EmailDeliveryError(RuntimeError):
     """Raised when an email provider fails to deliver a message."""
-
-
-@dataclass(slots=True)
-class EmailSection:
-    heading: str | None = None
-    lines: list[str] = field(default_factory=list)
-    badge: str | None = None
-    link_label: str | None = None
-    link_url: str | None = None
 
 
 @dataclass(slots=True)
@@ -79,42 +93,6 @@ def format_myt_datetime(value: datetime | str | None, *, fallback: str = "TBD") 
     return aware.astimezone(MYT_ZONE).strftime("%d %b %Y, %I:%M %p MYT")
 
 
-def build_safe_app_url(path: str) -> str:
-    """Build an absolute URL anchored strictly to `FRONTEND_BASE_URL` (blocks open redirects)."""
-    base = (settings.FRONTEND_BASE_URL or "http://localhost:5173").strip().rstrip("/")
-    cleaned = (path or "/").strip()
-    if not cleaned.startswith("/") or cleaned.startswith("//"):
-        cleaned = "/"
-    return f"{base}{cleaned}"
-
-
-def sanitize_email_url(url: str | None, *, allow_app_origin: bool = True) -> str | None:
-    """Validate that an email link is either a safe relative app URL or public HTTP(S) URL."""
-    if not url or not isinstance(url, str):
-        return None
-    cleaned = url.strip()
-    if not cleaned:
-        return None
-    if cleaned.startswith("/") and not cleaned.startswith("//"):
-        return build_safe_app_url(cleaned)
-    try:
-        parsed = urlsplit(cleaned)
-    except ValueError:
-        return None
-    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
-        return None
-    if allow_app_origin:
-        base_parsed = urlsplit((settings.FRONTEND_BASE_URL or "").strip())
-        if (
-            base_parsed.scheme.lower() == parsed.scheme.lower()
-            and base_parsed.netloc.lower() == parsed.netloc.lower()
-        ):
-            return cleaned
-    if is_safe_public_http_url(cleaned, resolve_dns=False):
-        return cleaned
-    return None
-
-
 def _format_from_header() -> str:
     addr = settings.resolved_email_from
     if "<" in addr and ">" in addr:
@@ -131,214 +109,6 @@ def _extract_sender_domain(from_header: str) -> str:
             return domain
     host = (settings.SMTP_HOST or "").strip()
     return host or "scholarpal.local"
-
-
-def render_email_template(
-    *,
-    title: str,
-    intro: str,
-    greeting: str | None = None,
-    preheader: str | None = None,
-    sections: list[EmailSection] | None = None,
-    cta_label: str | None = None,
-    cta_url: str | None = None,
-    show_cta_fallback_url: bool = False,
-    footer_note: str | None = None,
-    portal_disclaimer: bool = False,
-    unsubscribe_url: str | None = None,
-    preferences_url: str | None = None,
-) -> tuple[str, str]:
-    """
-    Render an HTML-escaped, responsive multipart email (HTML + plain text)
-    matching ScholarPal's clean light aesthetic.
-    """
-    esc = lambda value: html.escape(str(value), quote=True)  # noqa: E731
-    safe_cta_url = sanitize_email_url(cta_url)
-    safe_unsub_url = sanitize_email_url(unsubscribe_url)
-    safe_prefs_url = sanitize_email_url(preferences_url)
-
-    # Plain-text body
-    text_parts: list[str] = ["ScholarPal", "=" * 40, "", title, ""]
-    if greeting:
-        text_parts.append(greeting)
-        text_parts.append("")
-    text_parts.append(intro)
-    text_parts.append("")
-
-    for sec in sections or []:
-        if sec.heading:
-            badge_str = f" [{sec.badge}]" if sec.badge else ""
-            text_parts.append(f"• {sec.heading}{badge_str}")
-        for line in sec.lines:
-            text_parts.append(f"  - {line}")
-        sec_url = sanitize_email_url(sec.link_url)
-        if sec.link_label and sec_url:
-            text_parts.append(f"  {sec.link_label}: {sec_url}")
-        text_parts.append("")
-
-    if cta_label and safe_cta_url:
-        text_parts.append(f"{cta_label}: {safe_cta_url}")
-        text_parts.append("")
-
-    if portal_disclaimer:
-        text_parts.append(
-            "Reminder: Submit your application directly on the official scholarship provider's "
-            "portal. ScholarPal never submits applications on your behalf."
-        )
-        text_parts.append("")
-
-    if footer_note:
-        text_parts.append(footer_note)
-        text_parts.append("")
-
-    if safe_prefs_url:
-        text_parts.append(f"Manage email preferences: {safe_prefs_url}")
-    if safe_unsub_url:
-        text_parts.append(f"Unsubscribe from these emails: {safe_unsub_url}")
-
-    text_body = "\n".join(text_parts).strip() + "\n"
-
-    # HTML body
-    section_blocks: list[str] = []
-    for sec in sections or []:
-        parts: list[str] = []
-        if sec.heading:
-            badge_html = (
-                f' <span style="display:inline-block;margin-left:6px;padding:2px 8px;'
-                f"border-radius:999px;background:#fef3c7;color:#92400e;font-size:11px;"
-                f'font-weight:600;">{esc(sec.badge)}</span>'
-                if sec.badge
-                else ""
-            )
-            parts.append(
-                f'<div style="font-size:15px;font-weight:600;color:#1c1917;'
-                f'margin:0 0 6px 0;">{esc(sec.heading)}{badge_html}</div>'
-            )
-        if sec.lines:
-            items_html = "".join(
-                f'<li style="margin:0 0 4px 0;color:#44403c;font-size:14px;line-height:1.5;">'
-                f"{esc(line)}</li>"
-                for line in sec.lines
-            )
-            parts.append(f'<ul style="margin:4px 0 0 18px;padding:0;">{items_html}</ul>')
-        sec_url = sanitize_email_url(sec.link_url)
-        if sec.link_label and sec_url:
-            parts.append(
-                f'<div style="margin-top:8px;">'
-                f'<a href="{esc(sec_url)}" style="color:#b45309;font-size:13px;'
-                f'font-weight:600;text-decoration:underline;">{esc(sec.link_label)} &rarr;</a>'
-                f"</div>"
-            )
-        section_blocks.append(
-            '<div style="background:#faf9f6;border:1px solid #e7e2d8;border-radius:10px;'
-            'padding:14px 16px;margin:0 0 12px 0;">' + "".join(parts) + "</div>"
-        )
-
-    cta_html = ""
-    if cta_label and safe_cta_url:
-        fallback_url_html = (
-            '<p style="margin:10px 0 0 0;font-size:12px;color:#57534e;line-height:1.5;'
-            'word-break:break-all;">'
-            "Or copy and paste this link into your browser:<br />"
-            f'<a href="{esc(safe_cta_url)}" style="color:#b45309;text-decoration:underline;">'
-            f"{esc(safe_cta_url)}</a></p>"
-            if show_cta_fallback_url
-            else ""
-        )
-        cta_html = (
-            '<div style="margin:22px 0 18px 0;">'
-            f'<a href="{esc(safe_cta_url)}" style="display:inline-block;background:#1c1917;'
-            "color:#ffffff;text-decoration:none;font-weight:600;font-size:14px;"
-            'padding:11px 20px;border-radius:8px;">'
-            f"{esc(cta_label)}</a>{fallback_url_html}</div>"
-        )
-
-    disclaimer_html = ""
-    if portal_disclaimer:
-        disclaimer_html = (
-            '<div style="background:#fffbeb;border:1px solid #fde68a;border-radius:8px;'
-            'padding:12px 14px;margin:16px 0;font-size:13px;color:#78350f;line-height:1.5;">'
-            "<strong>Official Portal Reminder:</strong> Submit your application directly on "
-            "the scholarship provider&#39;s official portal. ScholarPal never submits "
-            "applications on your behalf."
-            "</div>"
-        )
-
-    greeting_html = (
-        f'<p style="margin:0 0 12px 0;font-size:15px;color:#1c1917;line-height:1.6;">'
-        f"{esc(greeting)}</p>"
-        if greeting
-        else ""
-    )
-    footer_note_html = (
-        f'<p style="margin:12px 0 0 0;font-size:13px;color:#57534e;line-height:1.5;">'
-        f"{esc(footer_note)}</p>"
-        if footer_note
-        else ""
-    )
-
-    footer_links: list[str] = []
-    if safe_prefs_url:
-        footer_links.append(
-            f'<a href="{esc(safe_prefs_url)}" style="color:#78716c;text-decoration:underline;">'
-            "Email preferences</a>"
-        )
-    if safe_unsub_url:
-        footer_links.append(
-            f'<a href="{esc(safe_unsub_url)}" style="color:#78716c;text-decoration:underline;">'
-            "Unsubscribe</a>"
-        )
-    footer_links_html = (
-        f'<div style="margin-top:8px;">{" &middot; ".join(footer_links)}</div>'
-        if footer_links
-        else ""
-    )
-
-    preheader_html = (
-        f'<div style="display:none;max-height:0;overflow:hidden;opacity:0;mso-hide:all;">'
-        f"{esc(preheader)}</div>"
-        if preheader
-        else ""
-    )
-
-    html_body = (
-        "<!doctype html>"
-        '<html lang="en"><head><meta charset="utf-8" />'
-        '<meta name="viewport" content="width=device-width,initial-scale=1" />'
-        f"<title>{esc(title)}</title></head>"
-        '<body style="margin:0;padding:0;background:#f8f6f1;'
-        "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;"
-        'color:#1c1917;">'
-        f"{preheader_html}"
-        '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" '
-        'style="background:#f8f6f1;padding:24px 12px;">'
-        '<tr><td align="center">'
-        '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" '
-        'style="max-width:600px;background:#ffffff;border:1px solid #e7e2d8;'
-        'border-radius:14px;overflow:hidden;">'
-        '<tr><td style="background:#f5b800;height:4px;font-size:0;line-height:0;">&nbsp;</td></tr>'
-        '<tr><td style="padding:22px 26px 8px 26px;">'
-        '<div style="font-size:13px;font-weight:700;letter-spacing:0.04em;'
-        'text-transform:uppercase;color:#b45309;margin-bottom:6px;">ScholarPal</div>'
-        f'<h1 style="margin:0;font-size:20px;line-height:1.35;color:#1c1917;">{esc(title)}</h1>'
-        "</td></tr>"
-        '<tr><td style="padding:10px 26px 24px 26px;">'
-        f"{greeting_html}"
-        f'<p style="margin:0 0 16px 0;font-size:15px;color:#44403c;line-height:1.6;">'
-        f"{esc(intro)}</p>"
-        f"{''.join(section_blocks)}"
-        f"{cta_html}"
-        f"{disclaimer_html}"
-        f"{footer_note_html}"
-        "</td></tr>"
-        '<tr><td style="background:#faf9f6;border-top:1px solid #e7e2d8;'
-        'padding:16px 26px;font-size:12px;color:#78716c;line-height:1.5;">'
-        "ScholarPal &middot; Scholarship Discovery &amp; Application Workspace"
-        f"{footer_links_html}"
-        "</td></tr>"
-        "</table></td></tr></table></body></html>"
-    )
-    return html_body, text_body
 
 
 async def _send_via_resend(
@@ -508,26 +278,47 @@ async def send_email(
     raise EmailDeliveryError(f"Unsupported EMAIL_PROVIDER '{provider}'.")
 
 
-async def send_password_reset_email(to_email: str, reset_url: str) -> EmailSendResult:
+async def send_password_reset_email(
+    to_email: str,
+    reset_url: str,
+    *,
+    recipient_name: str | None = None,
+) -> EmailSendResult:
     """
     Send a password reset email through the configured pluggable provider.
     Never logs the reset token or raw URL.
     """
+    expire_minutes = settings.PASSWORD_RESET_EXPIRE_MINUTES
     subject = "Reset your ScholarPal password"
     html_body, text_body = render_email_template(
-        title="Reset your ScholarPal password",
-        preheader="Use this link to set a new password for your ScholarPal account.",
-        intro=(
-            "We received a request to reset your ScholarPal password. "
-            f"This link is valid for {settings.PASSWORD_RESET_EXPIRE_MINUTES} minutes "
-            "and can only be used once."
+        eyebrow="Account Security",
+        title="Reset your password",
+        preheader=(
+            "Choose a new password for your ScholarPal account. "
+            f"This secure link expires in {expire_minutes} minutes."
         ),
-        cta_label="Reset Password",
+        greeting=format_first_name_greeting(recipient_name),
+        intro=(
+            "We received a request to reset the password associated with your ScholarPal "
+            "account. If you made this request, use the button below to choose a new password."
+        ),
+        callout=EmailCallout(
+            label="Link expiration",
+            value=f"{expire_minutes} minutes",
+            detail=(
+                "This secure link can only be used once. For your protection, please "
+                "complete the reset process before it expires."
+            ),
+            tone="gold",
+            icon="clock",
+        ),
+        cta_label="Reset my password",
         cta_url=reset_url,
         show_cta_fallback_url=True,
-        footer_note=(
-            "If you did not request a password reset, you can safely ignore this email. "
-            "Your current password will remain unchanged."
+        security_note_title="Didn't request a password reset?",
+        security_note_body=(
+            "You can safely ignore this email. Your password will remain unchanged "
+            "unless you complete the password reset process."
         ),
     )
     return await send_email(

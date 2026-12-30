@@ -28,10 +28,12 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from app.core.config import settings
 from app.core.db import AsyncSessionLocal
 from app.core.email import (
+    EmailCallout,
     EmailDeliveryError,
     EmailMessagePayload,
     EmailSection,
     build_safe_app_url,
+    format_first_name_greeting,
     format_myt_datetime,
     render_email_template,
     sanitize_email_url,
@@ -338,7 +340,7 @@ def render_delivery_message(
     )
     category = delivery.category
     recipient_name = str(payload.get("recipient_name") or "").strip()
-    greeting = f"Hi {recipient_name}," if recipient_name else None
+    greeting = format_first_name_greeting(recipient_name) if recipient_name else None
     unsub_url, extra_headers, prefs_url = _build_unsubscribe_urls(
         delivery.user_id,
         category,
@@ -347,14 +349,19 @@ def render_delivery_message(
 
     sections: list[EmailSection] = []
     effective_subject = subject_override or delivery.subject
+    eyebrow: str | None = None
     title = effective_subject
     intro = ""
+    callout: EmailCallout | None = None
     cta_label: str | None = None
     cta_url: str | None = None
+    security_note_title: str | None = None
+    security_note_body: str | None = None
     footer_note: str | None = None
     portal_disclaimer = False
 
     if category == CAT_SECURITY:
+        eyebrow = "Account Security"
         event_type = str(payload.get("event_type") or "security_update")
         occurred_at = format_myt_datetime(payload.get("occurred_at"), fallback="just now")
         if event_type == "oauth_linked":
@@ -364,30 +371,57 @@ def render_delivery_message(
                 f"Your ScholarPal account was linked to {provider} sign-in on {occurred_at}. "
                 "You can now sign in with this provider."
             )
+            callout = EmailCallout(
+                label="Connected sign-in provider",
+                value=provider,
+                detail=f"Linked on {occurred_at}.",
+                tone="success",
+                icon="check",
+            )
         elif event_type == "password_reset":
-            title = "Your ScholarPal password was reset"
+            title = "Your password has been reset"
             intro = (
                 f"Your ScholarPal password was successfully reset on {occurred_at}. "
-                "All saved sign-in sessions (refresh tokens) were revoked; any previously "
-                f"issued access tokens expire automatically within "
-                f"{settings.ACCESS_TOKEN_EXPIRE_MINUTES} minute(s)."
+                "You can now sign in using your new password."
+            )
+            callout = EmailCallout(
+                label="Active sessions revoked",
+                value=f"Completed {occurred_at}",
+                detail=(
+                    "All saved sign-in sessions (refresh tokens) were revoked. Any previously "
+                    f"issued access tokens expire automatically within "
+                    f"{settings.ACCESS_TOKEN_EXPIRE_MINUTES} minute(s)."
+                ),
+                tone="gold",
+                icon="shield",
             )
         else:
-            title = "Your ScholarPal password was changed"
+            title = "Your password has been changed"
             intro = (
                 f"Your ScholarPal password was updated on {occurred_at}. "
-                "All saved sign-in sessions (refresh tokens) were revoked; any previously "
-                f"issued access tokens expire automatically within "
-                f"{settings.ACCESS_TOKEN_EXPIRE_MINUTES} minute(s)."
+                "You can now sign in using your new password."
+            )
+            callout = EmailCallout(
+                label="Active sessions revoked",
+                value=f"Completed {occurred_at}",
+                detail=(
+                    "All saved sign-in sessions (refresh tokens) were revoked. Any previously "
+                    f"issued access tokens expire automatically within "
+                    f"{settings.ACCESS_TOKEN_EXPIRE_MINUTES} minute(s)."
+                ),
+                tone="gold",
+                icon="shield",
             )
         cta_label = "Sign in to ScholarPal"
         cta_url = build_safe_app_url("/login")
-        footer_note = (
-            "If you did not make this change, reset your password immediately or contact "
-            "ScholarPal support. Security alerts are always sent regardless of digest preferences."
+        security_note_title = "Didn't make this change?"
+        security_note_body = (
+            "Reset your password immediately or contact ScholarPal support. "
+            "Security alerts are always sent regardless of email preferences."
         )
 
     elif category == CAT_ADMIN_CRAWL_DIGEST:
+        eyebrow = "Admin Review Queue"
         portals = payload.get("portals_crawled") or []
         draft_titles = payload.get("draft_titles") or []
         draft_count = int(payload.get("new_drafts_count") or 0)
@@ -419,6 +453,7 @@ def render_delivery_message(
         cta_url = build_safe_app_url("/admin")
 
     elif category == CAT_ADMIN_SOURCE_ALERT:
+        eyebrow = "Portal Health"
         source_name = str(payload.get("source_name") or "Scholarship Portal")
         outcome = str(payload.get("outcome") or "unknown")
         is_recovery = bool(payload.get("is_recovery"))
@@ -431,6 +466,7 @@ def render_delivery_message(
                 EmailSection(
                     heading=source_name,
                     badge="Recovered",
+                    badge_tone="success",
                     lines=[
                         f"Latest outcome: {outcome}",
                         f"Checked at: {format_myt_datetime(payload.get('checked_at'))}",
@@ -454,18 +490,24 @@ def render_delivery_message(
                 EmailSection(
                     heading=source_name,
                     badge="Needs Check",
+                    badge_tone="warning",
                     lines=lines,
                 )
             )
-            footer_note = (
-                "Rule 4 safeguard active: Existing published scholarships from this portal "
-                "remain preserved and are flagged with uncertain freshness — they are never "
-                "automatically closed."
+            callout = EmailCallout(
+                label="Rule 4 safeguard active",
+                detail=(
+                    "Existing published scholarships from this portal remain preserved and "
+                    "are flagged with uncertain freshness. They are never automatically closed."
+                ),
+                tone="warning",
+                icon="alert",
             )
         cta_label = "Inspect Portals in Admin Console"
         cta_url = build_safe_app_url("/admin")
 
     elif category == CAT_ADMIN_SUPPORT_REPORT:
+        eyebrow = "Support Triage"
         rep_cat = str(payload.get("category") or "general")
         rep_subj = str(payload.get("subject") or "Support report")
         sch_title = str(payload.get("scholarship_title") or "").strip()
@@ -482,6 +524,7 @@ def render_delivery_message(
         cta_url = build_safe_app_url("/admin")
 
     elif category == CAT_NEW_SCHOLARSHIP_DIGEST:
+        eyebrow = "Scholarship Digest"
         items = payload.get("items") or []
         title = delivery.subject
         intro = (
@@ -515,6 +558,7 @@ def render_delivery_message(
         portal_disclaimer = True
 
     elif category == CAT_SCHOLARSHIP_UPDATE:
+        eyebrow = "Scholarship Update"
         sch_title = str(payload.get("scholarship_title") or "Tracked scholarship")
         provider = str(payload.get("provider") or "").strip()
         changes = [str(c) for c in (payload.get("changes") or []) if c]
@@ -538,6 +582,7 @@ def render_delivery_message(
         portal_disclaimer = True
 
     elif category == CAT_INTERVIEW:
+        eyebrow = "Interview Schedule"
         ev = str(payload.get("event_type") or "created")
         sch_title = str(payload.get("scholarship_title") or "Tracked scholarship")
         round_name = str(payload.get("round_name") or "Interview")
@@ -585,6 +630,7 @@ def render_delivery_message(
             EmailSection(
                 heading=sch_title,
                 badge="Conflict" if ev == "conflict" else status_label.title(),
+                badge_tone="warning" if ev == "conflict" else "gold",
                 lines=lines,
                 link_label="Open interview link" if safe_loc_url else None,
                 link_url=safe_loc_url,
@@ -594,6 +640,7 @@ def render_delivery_message(
         cta_url = build_safe_app_url(str(payload.get("path") or "/interviews"))
 
     elif category == CAT_DEADLINE_REMINDER:
+        eyebrow = "Deadline Reminder"
         msg = str(payload.get("message") or "You have an upcoming scholarship deadline.")
         sch_title = str(payload.get("scholarship_title") or "Scholarship Application")
         portal_url = sanitize_email_url(payload.get("official_portal_url"))
@@ -615,6 +662,7 @@ def render_delivery_message(
         portal_disclaimer = True
 
     elif category == CAT_OFFER:
+        eyebrow = "Award Offer"
         sch_title = str(payload.get("scholarship_title") or "Scholarship Offer")
         provider = str(payload.get("provider") or "").strip()
         ev = str(payload.get("event_type") or "created")
@@ -653,6 +701,7 @@ def render_delivery_message(
         cta_url = build_safe_app_url(str(payload.get("path") or "/comparison"))
 
     elif category == CAT_SUPPORT_REPORT_UPDATE:
+        eyebrow = "Support Update"
         rep_subj = str(payload.get("subject") or "Your support report")
         status_label = str(payload.get("status_label") or "Updated")
         admin_notes = str(payload.get("admin_notes") or "").strip()
@@ -671,17 +720,22 @@ def render_delivery_message(
         cta_url = build_safe_app_url(str(payload.get("path") or "/dashboard"))
 
     html_body, text_body = render_email_template(
+        eyebrow=eyebrow,
         title=title,
         preheader=intro[:120],
         greeting=greeting,
         intro=intro,
+        callout=callout,
         sections=sections,
         cta_label=cta_label,
         cta_url=cta_url,
+        security_note_title=security_note_title,
+        security_note_body=security_note_body,
         footer_note=footer_note,
         portal_disclaimer=portal_disclaimer,
         unsubscribe_url=unsub_url,
         preferences_url=prefs_url,
+        rendered_at=delivery.created_at,
     )
     return EmailMessagePayload(
         to_email=delivery.recipient_email,
