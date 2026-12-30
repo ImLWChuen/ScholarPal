@@ -1054,6 +1054,53 @@ async def test_catalogue_edge_cases_negation_hub_isolation_and_colon_fields(
 
 
 @pytest.mark.asyncio
+async def test_small_catalogue_pages_limit_hydration_and_preserve_order(
+    async_client, async_db, monkeypatch
+) -> None:
+    from app.services import scholarship_catalogue
+
+    ids = [f"sch-page-{i:02}" for i in range(25)]
+    async with async_db() as db:
+        await _seed_sample_database(db)
+        for key in ids:
+            db.add(
+                Scholarship(
+                    id=key,
+                    source_id="src-kuok-foundation",
+                    title=f"Award {key}",
+                    provider="Test Foundation",
+                    programme_key=key,
+                    official_portal_url=f"https://example.org/{key}",
+                    status="open",
+                    freshness="fresh",
+                    is_demo=False,
+                )
+            )
+        await db.commit()
+
+    hydrate = scholarship_catalogue._hydrate_published_scholarships
+    batch_sizes = []
+
+    async def record_batch(db, rows, **kwargs):
+        batch_sizes.append(len(rows))
+        return await hydrate(db, rows, **kwargs)
+
+    monkeypatch.setattr(scholarship_catalogue, "_hydrate_published_scholarships", record_batch)
+    offset = 0
+    for start in (0, 10, 20):
+        response = await async_client.get(f"/api/v1/scholarships?limit=10&offset={offset}")
+        assert response.status_code == 200
+        assert [item["id"] for item in response.json()] == ids[start : start + 10]
+        if start < 20:
+            assert response.headers["X-Has-More"] == "true"
+            offset = int(response.headers["X-Next-Offset"])
+        else:
+            assert response.headers["X-Has-More"] == "false"
+            assert "X-Next-Offset" not in response.headers
+    assert batch_sizes[0] <= 20
+
+
+@pytest.mark.asyncio
 async def test_list_published_catalogue_caps_study_level_scan_budget(async_db, monkeypatch) -> None:
     from app.services import scholarship_catalogue
 

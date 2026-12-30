@@ -979,35 +979,30 @@ async def _hydrate_published_scholarships(
     retrieval_snapshot_by_id: dict[str, str] = {}
     shared_retrieval_ids: set[str] = set()
     if retrieval_ids:
+        # Shared hub snapshots cannot supply programme-specific coverage.
+        shared_ids = (
+            select(ScholarshipVersion.retrieval_id)
+            .where(ScholarshipVersion.retrieval_id.in_(retrieval_ids))
+            .group_by(ScholarshipVersion.retrieval_id)
+            .having(func.count(func.distinct(ScholarshipVersion.scholarship_id)) > 1)
+        )
         ret_rows = (
             await db.execute(
                 select(
                     Retrieval.id,
                     Retrieval.retrieved_at,
                     func.substr(Retrieval.cleaned_snapshot, 1, _MAX_SNAPSHOT_SCAN_CHARS),
+                    Retrieval.id.in_(shared_ids),
                 ).where(Retrieval.id.in_(retrieval_ids))
             )
         ).all()
-        for ret_id, ret_at, snapshot in ret_rows:
+        for ret_id, ret_at, snapshot, shared in ret_rows:
             if ret_at is not None:
                 retrieval_at_by_id[ret_id] = ret_at
-            if snapshot and snapshot.strip():
+            if shared:
+                shared_retrieval_ids.add(ret_id)
+            elif snapshot and snapshot.strip():
                 retrieval_snapshot_by_id[ret_id] = snapshot
-
-        # Identify retrievals shared across multiple scholarships (multi-programme hub snapshots).
-        shared_rows = (
-            (
-                await db.execute(
-                    select(ScholarshipVersion.retrieval_id)
-                    .where(ScholarshipVersion.retrieval_id.in_(retrieval_ids))
-                    .group_by(ScholarshipVersion.retrieval_id)
-                    .having(func.count(func.distinct(ScholarshipVersion.scholarship_id)) > 1)
-                )
-            )
-            .scalars()
-            .all()
-        )
-        shared_retrieval_ids = {rid for rid in shared_rows if rid}
 
     # Fallback: for unlinked scholarships, read latest successful snapshot by 1-to-1 (source, URL).
     pairs_needing_snapshot = [
@@ -1168,7 +1163,9 @@ async def list_published_catalogue_page(
     # cursor (`next_offset`) + `exhausted` flag so callers never miss or duplicate matches.
     matched: list[ScholarshipRead] = []
     scan_budget = max(_MAX_STUDY_LEVEL_SCAN_CANDIDATES, limit)
-    batch_size = max(limit * 2, 100)
+    # Start small for unfiltered pages. Widen the scan if closed listings are common.
+    max_batch_size = max(limit * 2, 100)
+    batch_size = max_batch_size if normalized_level or normalized_dest else limit * 2
     db_offset = offset
     scanned = 0
     exhausted = False
@@ -1201,6 +1198,7 @@ async def list_published_catalogue_page(
                 break
         scanned += consumed_in_batch
         db_offset += consumed_in_batch
+        batch_size = max_batch_size
         if consumed_in_batch == len(batch) and len(batch) < fetch_size:
             exhausted = True
             break
