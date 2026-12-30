@@ -570,6 +570,7 @@ export const Navbar: React.FC = () => {
           >
             <button
               type="button"
+              tabIndex={-1}
               className="sp-search-trigger-btn"
               aria-label="Focus scholarship search"
               onClick={() => {

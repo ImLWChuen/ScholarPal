@@ -512,6 +512,17 @@ export const ProfilePage: React.FC = () => {
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
 
+  useEffect(() => {
+    if (!confirmDeleteOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !deleteProfileMutation.isPending) {
+        setConfirmDeleteOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [confirmDeleteOpen, deleteProfileMutation.isPending]);
+
   const [extras, setExtras] = useState<SupplementaryProfileData>(() =>
     loadSupplementaryProfile(user?.id)
   );

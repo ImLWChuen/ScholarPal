@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { AlertCircle, CheckCircle2, Eye, EyeOff, KeyRound, X } from "lucide-react";
 import { changeAccountPassword } from "../api/auth";
 import { parseProfileApiError } from "../api/profiles";
@@ -23,8 +23,6 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-  if (!open) return null;
-
   const resetAndClose = () => {
     setCurrentPassword("");
     setNewPassword("");
@@ -33,6 +31,24 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
     setSuccessMsg(null);
     onClose();
   };
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !submitting) {
+        setCurrentPassword("");
+        setNewPassword("");
+        setConfirmPassword("");
+        setErrorMsg(null);
+        setSuccessMsg(null);
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, submitting, onClose]);
+
+  if (!open) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

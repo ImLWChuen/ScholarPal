@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 
 const OPENED_TERMS_KEY = "scholarpal_opened_terms";
@@ -50,19 +50,29 @@ export const TermsAcceptanceBlock: React.FC<TermsAcceptanceBlockProps> = ({
   const [termsOpenHint, setTermsOpenHint] = useState<string | null>(null);
   const [privacyOpenHint, setPrivacyOpenHint] = useState<string | null>(null);
   const [activeDialog, setActiveDialog] = useState<LegalDocKind>(null);
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const lastTriggerRef = useRef<HTMLElement | null>(null);
+  const wasDialogOpenRef = useRef(false);
 
   const hasPrivacyCheckbox = privacyChecked !== undefined && onPrivacyChange !== undefined;
   const isCombinedChecked = hasPrivacyCheckbox ? checked && Boolean(privacyChecked) : checked;
 
   useEffect(() => {
-    if (!activeDialog) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setActiveDialog(null);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    if (activeDialog) {
+      wasDialogOpenRef.current = true;
+      closeBtnRef.current?.focus();
+      const onKeyDown = (e: KeyboardEvent) => {
+        if (e.key === "Escape") {
+          setActiveDialog(null);
+        }
+      };
+      window.addEventListener("keydown", onKeyDown);
+      return () => window.removeEventListener("keydown", onKeyDown);
+    }
+    if (wasDialogOpenRef.current) {
+      wasDialogOpenRef.current = false;
+      lastTriggerRef.current?.focus();
+    }
   }, [activeDialog]);
 
   const markTermsOpened = () => {
@@ -78,6 +88,9 @@ export const TermsAcceptanceBlock: React.FC<TermsAcceptanceBlockProps> = ({
   };
 
   const openDocumentDialog = (doc: "terms" | "privacy") => {
+    if (!activeDialog && typeof document !== "undefined") {
+      lastTriggerRef.current = document.activeElement as HTMLElement | null;
+    }
     if (doc === "terms") {
       markTermsOpened();
     } else {
@@ -174,6 +187,7 @@ export const TermsAcceptanceBlock: React.FC<TermsAcceptanceBlockProps> = ({
                 {activeDialog === "terms" ? "Terms of Service" : "Privacy Policy"}
               </h2>
               <button
+                ref={closeBtnRef}
                 type="button"
                 className="legal-dialog-close"
                 onClick={() => setActiveDialog(null)}

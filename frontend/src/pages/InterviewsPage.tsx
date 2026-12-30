@@ -146,6 +146,17 @@ export const InterviewsPage: React.FC = () => {
     }
   }, [hash, isLoading, interviews.length]);
 
+  useEffect(() => {
+    if (!pendingDeleteInterview) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !deleteInterviewMutation.isPending) {
+        setPendingDeleteInterview(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [pendingDeleteInterview, deleteInterviewMutation.isPending]);
+
   const interviewById = useMemo(() => {
     const map = new Map<string, InterviewRead>();
     for (const item of interviews) {
