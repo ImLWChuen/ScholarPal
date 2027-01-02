@@ -1,7 +1,7 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "fluid": true,
-  "regions": ["dub1"],
+  "regions": ["sin1"],
   "services": {
     "backend": {
       "root": "backend",

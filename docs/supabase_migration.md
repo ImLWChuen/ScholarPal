@@ -10,7 +10,7 @@ ScholarPal uses a **single centralized Supabase PostgreSQL database** so all dev
 |---|---|
 | **Frontend (React + Vite)** | Communicates exclusively with FastAPI (`/api/v1/...`). Uses `localStorage` only for UI preferences (sidebar collapse) and non-authoritative hydration cache; PostgreSQL is always the source of truth. |
 | **Backend (FastAPI + SQLAlchemy Async + `asyncpg`)** | Connects server-side to Supabase PostgreSQL over TLS (`ssl="require"`). Enforces JWT authentication, RBAC (`student` vs `administrator`), student IDOR scoping, optimistic concurrency, and append-only audit logging. |
-| **Database (Supabase PostgreSQL)** | Centralized PostgreSQL instance (`db.jyubnhfimfuvfzeeqypf.supabase.co`). All 24 application tables + `alembic_version` have Row Level Security (RLS) enabled and direct PostgREST privileges revoked from Supabase `anon` and `authenticated` roles (migration `0019_supabase_rls_hardening`). |
+| **Database (Supabase PostgreSQL)** | Centralized PostgreSQL instance (`db.temxbtimppnirauzexnh.supabase.co`, Singapore `ap-southeast-1`). All 28 application tables + `alembic_version` have Row Level Security (RLS) enabled and direct PostgREST privileges revoked from Supabase `anon` and `authenticated` roles (migrations `0019`–`0021`). |
 | **Migrations (Alembic)** | Schema changes live in `backend/alembic/versions/` and are shared via Git. Run `alembic upgrade head` whenever pulling new migrations. |
 
 ---
@@ -25,21 +25,21 @@ Each developer keeps their own local `.env` file (ignored by Git via `.gitignore
    ```
 2. Set your shared Supabase PostgreSQL credentials in `.env`:
    ```env
-   SUPABASE_URL=https://jyubnhfimfuvfzeeqypf.supabase.co
-   POSTGRES_SERVER=db.jyubnhfimfuvfzeeqypf.supabase.co
+   SUPABASE_URL=https://temxbtimppnirauzexnh.supabase.co
+   POSTGRES_SERVER=db.temxbtimppnirauzexnh.supabase.co
    POSTGRES_PORT=5432
    POSTGRES_USER=postgres
    POSTGRES_PASSWORD=<ASK_TEAMMATE_FOR_DB_PASSWORD>
    POSTGRES_DB=postgres
-   DATABASE_URL=postgresql+asyncpg://postgres:<ASK_TEAMMATE_FOR_DB_PASSWORD>@db.jyubnhfimfuvfzeeqypf.supabase.co:5432/postgres?sslmode=require
+   DATABASE_URL=postgresql+asyncpg://postgres:<ASK_TEAMMATE_FOR_DB_PASSWORD>@db.temxbtimppnirauzexnh.supabase.co:5432/postgres?sslmode=require
    DB_SSL_MODE=require
    DB_USE_PGBOUNCER=false
    ```
-   > **IPv4 / Docker Note:** `db.jyubnhfimfuvfzeeqypf.supabase.co` resolves to **IPv6 only**.
+   > **IPv4 / Docker Note:** `db.temxbtimppnirauzexnh.supabase.co` resolves to **IPv6 only**.
    > - On an IPv6-enabled host machine (running `uvicorn` directly), the direct connection works out of the box.
    > - Inside Docker containers (IPv4 bridge network) or on an IPv4-only Wi-Fi/ISP network, use the **Supabase Session Pooler** URI from *Supabase Dashboard -> Connect -> Session pooler* (IPv4 compatible):
    >   ```env
-   >   DATABASE_URL=postgresql+asyncpg://postgres.jyubnhfimfuvfzeeqypf:<DB_PASSWORD>@aws-0-ap-southeast-1.pooler.supabase.com:5432/postgres?sslmode=require
+   >   DATABASE_URL=postgresql+asyncpg://postgres.temxbtimppnirauzexnh:<DB_PASSWORD>@aws-1-ap-southeast-1.pooler.supabase.com:5432/postgres?sslmode=require
    >   ```
    > - If using the **Transaction Pooler** (port `6543`), `backend/app/core/db.py` automatically disables `asyncpg` prepared statement caching (`statement_cache_size=0`), or you can set `DB_USE_PGBOUNCER=true`.
 
