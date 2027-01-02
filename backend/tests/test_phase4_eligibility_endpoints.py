@@ -5,6 +5,7 @@ from sqlalchemy import select
 
 from app.core.security import create_access_token
 from app.domain.scholarship_discovery.models import Scholarship
+from app.services.deadline_status import now_myt
 from tests.test_eligibility_impact import JPA_ID, _seed_sample_database
 
 
@@ -60,6 +61,7 @@ async def test_public_catalogue_hydrates_approved_coverage_bond_and_hides_draft_
     from app.domain.scholarship_discovery.models import Retrieval, ScholarshipVersion
     from app.domain.shared_enums import RetrievalStatus, VersionStatus
 
+    year = now_myt().year
     async with async_db() as db:
         await _seed_sample_database(db)
         ret = Retrieval(
@@ -68,7 +70,7 @@ async def test_public_catalogue_hydrates_approved_coverage_bond_and_hides_draft_
             url="https://www.bnm.gov.my/careers/scholarships",
             status=RetrievalStatus.SUCCESS.value,
             http_status_code=200,
-            retrieved_at=datetime(2026, 5, 1, 9, 0, tzinfo=UTC),
+            retrieved_at=datetime(year, 5, 1, 9, 0, tzinfo=UTC),
         )
         sch = Scholarship(
             id="sch-bnm-kijang-live",
@@ -85,9 +87,9 @@ async def test_public_catalogue_hydrates_approved_coverage_bond_and_hides_draft_
             id="ver-bnm-kijang-approved",
             scholarship_id=sch.id,
             retrieval_id=ret.id,
-            application_cycle="2026",
+            application_cycle=str(year),
             version_number=1,
-            title="BNM Kijang Undergraduate Scholarship 2026",
+            title=f"BNM Kijang Undergraduate Scholarship {year}",
             description="Full undergraduate sponsorship by Bank Negara Malaysia.",
             coverage_details={
                 "summary": "Full tuition, RM 1,800/month living allowance, and laptop grant",
@@ -97,13 +99,13 @@ async def test_public_catalogue_hydrates_approved_coverage_bond_and_hides_draft_
                 "notes": "4-year service bond with BNM upon graduation.",
             },
             status=VersionStatus.APPROVED.value,
-            approved_at=datetime(2026, 5, 2, 10, 0, tzinfo=UTC),
+            approved_at=datetime(year, 5, 2, 10, 0, tzinfo=UTC),
         )
         # Newer draft version must NOT overwrite approved details returned to students
         draft_ver = ScholarshipVersion(
             id="ver-bnm-kijang-draft",
             scholarship_id=sch.id,
-            application_cycle="2027",
+            application_cycle=str(year + 1),
             version_number=2,
             title="Unapproved Draft Title",
             coverage_details={"tuition": "Draft only", "bond_years": 99},
@@ -123,7 +125,7 @@ async def test_public_catalogue_hydrates_approved_coverage_bond_and_hides_draft_
         draft_only_ver = ScholarshipVersion(
             id="ver-draft-only-1",
             scholarship_id=draft_only_sch.id,
-            application_cycle="2026",
+            application_cycle=str(year),
             version_number=1,
             title="Draft Only Scholarship",
             status=VersionStatus.DRAFT.value,
@@ -164,8 +166,8 @@ async def test_public_catalogue_hydrates_approved_coverage_bond_and_hides_draft_
     items_by_id = {item["id"]: item for item in list_res.json()}
     assert "sch-unapproved-draft-only" not in items_by_id
     bnm = items_by_id["sch-bnm-kijang-live"]
-    assert bnm["title"] == "BNM Kijang Undergraduate Scholarship 2026"
-    assert bnm["application_cycle"] == "2026"
+    assert bnm["title"] == f"BNM Kijang Undergraduate Scholarship {year}"
+    assert bnm["application_cycle"] == str(year)
     assert bnm["coverage_details"]["tuition"] == "Full tuition"
     assert bnm["coverage_details"]["monthly_allowance"] == 1800
     assert bnm["coverage_details"]["bond_years"] == 4
@@ -195,26 +197,26 @@ async def test_public_catalogue_hydrates_approved_coverage_bond_and_hides_draft_
     assert "sch-bnm-kijang-live" in eval_ids
     assert "sch-unapproved-draft-only" not in eval_ids
 
-    # Cross-cycle ordering: approved 2027 v1 beats approved 2026 v2 in both catalogue & eligibility
+    # The next cycle’s approved v1 outranks the current cycle’s v2 in both endpoints.
     async with async_db() as db:
         db.add_all(
             [
                 ScholarshipVersion(
-                    id="ver-bnm-kijang-2026-v2",
+                    id="ver-bnm-kijang-current-v2",
                     scholarship_id="sch-bnm-kijang-live",
-                    application_cycle="2026",
+                    application_cycle=str(year),
                     version_number=2,
-                    title="BNM Kijang 2026 v2",
-                    coverage_details={"tuition": "2026 v2 tuition", "bond_years": 2},
+                    title=f"BNM Kijang {year} v2",
+                    coverage_details={"tuition": f"{year} v2 tuition", "bond_years": 2},
                     status=VersionStatus.APPROVED.value,
                 ),
                 ScholarshipVersion(
-                    id="ver-bnm-kijang-2027-v1",
+                    id="ver-bnm-kijang-next-v1",
                     scholarship_id="sch-bnm-kijang-live",
-                    application_cycle="2027",
+                    application_cycle=str(year + 1),
                     version_number=1,
-                    title="BNM Kijang Undergraduate Scholarship 2027",
-                    coverage_details={"tuition": "Full 2027 tuition", "bond_years": 5},
+                    title=f"BNM Kijang Undergraduate Scholarship {year + 1}",
+                    coverage_details={"tuition": f"Full {year + 1} tuition", "bond_years": 5},
                     status=VersionStatus.APPROVED.value,
                 ),
             ]
@@ -224,8 +226,8 @@ async def test_public_catalogue_hydrates_approved_coverage_bond_and_hides_draft_
     cross_detail_res = await async_client.get("/api/v1/scholarships/sch-bnm-kijang-live")
     assert cross_detail_res.status_code == 200
     cross_bnm = cross_detail_res.json()
-    assert cross_bnm["approved_version_id"] == "ver-bnm-kijang-2027-v1"
-    assert cross_bnm["application_cycle"] == "2027"
+    assert cross_bnm["approved_version_id"] == "ver-bnm-kijang-next-v1"
+    assert cross_bnm["application_cycle"] == str(year + 1)
     assert cross_bnm["coverage_details"]["bond_years"] == 5
 
     cross_batch_res = await async_client.get(
@@ -234,7 +236,7 @@ async def test_public_catalogue_hydrates_approved_coverage_bond_and_hides_draft_
     )
     assert cross_batch_res.status_code == 200
     cross_evals = {item["scholarship_id"]: item for item in cross_batch_res.json()["items"]}
-    assert cross_evals["sch-bnm-kijang-live"]["version_id"] == "ver-bnm-kijang-2027-v1"
+    assert cross_evals["sch-bnm-kijang-live"]["version_id"] == "ver-bnm-kijang-next-v1"
 
 
 @pytest.mark.asyncio
@@ -782,7 +784,7 @@ async def test_catalogue_url_fallback_and_structured_study_levels(async_client, 
                 id="ver-admin-override-v1",
                 scholarship_id="sch-admin-override",
                 retrieval_id="ret-admin-override",
-                application_cycle="2026",
+                application_cycle=str(now_myt().year),
                 version_number=1,
                 title="Admin Override Scholarship",
                 status=VersionStatus.APPROVED.value,
