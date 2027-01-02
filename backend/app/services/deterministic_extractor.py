@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
@@ -472,8 +473,307 @@ def _extract_destinations(body: str) -> tuple[list[str], list[str]]:
     return destinations, universities
 
 
+# Active ISO 4217 alphabetic currency codes (validated offline without extra dependencies).
+_ISO_4217_CURRENCY_CODES: frozenset[str] = frozenset(
+    {
+        "AED",
+        "AFN",
+        "ALL",
+        "AMD",
+        "ANG",
+        "AOA",
+        "ARS",
+        "AUD",
+        "AWG",
+        "AZN",
+        "BAM",
+        "BBD",
+        "BDT",
+        "BGN",
+        "BHD",
+        "BIF",
+        "BMD",
+        "BND",
+        "BOB",
+        "BRL",
+        "BSD",
+        "BTN",
+        "BWP",
+        "BYN",
+        "BZD",
+        "CAD",
+        "CDF",
+        "CHF",
+        "CLP",
+        "CNY",
+        "COP",
+        "CRC",
+        "CUP",
+        "CVE",
+        "CZK",
+        "DJF",
+        "DKK",
+        "DOP",
+        "DZD",
+        "EGP",
+        "ERN",
+        "ETB",
+        "EUR",
+        "FJD",
+        "FKP",
+        "GBP",
+        "GEL",
+        "GHS",
+        "GIP",
+        "GMD",
+        "GNF",
+        "GTQ",
+        "GYD",
+        "HKD",
+        "HNL",
+        "HTG",
+        "HUF",
+        "IDR",
+        "ILS",
+        "INR",
+        "IQD",
+        "IRR",
+        "ISK",
+        "JMD",
+        "JOD",
+        "JPY",
+        "KES",
+        "KGS",
+        "KHR",
+        "KMF",
+        "KPW",
+        "KRW",
+        "KWD",
+        "KYD",
+        "KZT",
+        "LAK",
+        "LBP",
+        "LKR",
+        "LRD",
+        "LSL",
+        "LYD",
+        "MAD",
+        "MDL",
+        "MGA",
+        "MKD",
+        "MMK",
+        "MNT",
+        "MOP",
+        "MRU",
+        "MUR",
+        "MVR",
+        "MWK",
+        "MXN",
+        "MYR",
+        "MZN",
+        "NAD",
+        "NGN",
+        "NIO",
+        "NOK",
+        "NPR",
+        "NZD",
+        "OMR",
+        "PAB",
+        "PEN",
+        "PGK",
+        "PHP",
+        "PKR",
+        "PLN",
+        "PYG",
+        "QAR",
+        "RON",
+        "RSD",
+        "RUB",
+        "RWF",
+        "SAR",
+        "SBD",
+        "SCR",
+        "SDG",
+        "SEK",
+        "SGD",
+        "SHP",
+        "SLE",
+        "SOS",
+        "SRD",
+        "SSP",
+        "STN",
+        "SYP",
+        "SZL",
+        "THB",
+        "TJS",
+        "TMT",
+        "TND",
+        "TOP",
+        "TRY",
+        "TTD",
+        "TWD",
+        "TZS",
+        "UAH",
+        "UGX",
+        "USD",
+        "UYU",
+        "UZS",
+        "VED",
+        "VES",
+        "VND",
+        "VUV",
+        "WST",
+        "XAF",
+        "XCD",
+        "XOF",
+        "XPF",
+        "YER",
+        "ZAR",
+        "ZMW",
+        "ZWL",
+    }
+)
+# ISO codes that coincide with common English/Malay words; only accepted in attached amounts
+# when uppercase or after an explicit `Currency:` / `Mata wang:` label.
+_AMBIGUOUS_WORD_ISO_CODES: frozenset[str] = frozenset(
+    {"ALL", "TOP", "TRY", "CUP", "PEN", "MAD", "GEL", "SOS", "BOB", "ERN", "MGA", "BAM", "MOP"}
+)
+_CURRENCY_CODE_ALIASES: dict[str, str] = {
+    "RM": "MYR",
+    "RMB": "CNY",
+    **{code: code for code in _ISO_4217_CURRENCY_CODES},
+}
+_COMPONENT_SCOPED_CURRENCY_RE = re.compile(
+    r"(?<![A-Za-z])(?P<comp>tuition(?:\s+fees?)?|allowance|stipend|"
+    r"living\s+(?:allowance|expenses?)|accommodation|travel|book\s+allowance|"
+    r"yuran\s+pengajian|elaun)\s+"
+    r"(?:currency|mata\s+wang)\s*[:：\-]\s*(?P<iso>[A-Za-z]{2,3})(?![A-Za-z])|"
+    r"(?P<zh_comp>学费|學費|津贴|津貼|生活费|生活費)\s*"
+    r"(?:币种|幣種|货币|貨幣)\s*[:：\-]\s*(?P<zh_iso>[A-Za-z]{2,3})(?![A-Za-z])",
+    re.IGNORECASE,
+)
 _EXPLICIT_CURRENCY_RE = re.compile(
-    r"\b(?:currency|mata\s+wang)\s*[:\-]\s*(?P<iso>[A-Z]{3})\b",
+    r"(?:^|(?<=[\s;,.;(（]))(?:(?:funding|award|scholarship)\s+)?"
+    r"(?:currency|mata\s+wang|币种|幣種|货币|貨幣)"
+    r"\s*[:：\-]\s*(?P<iso>[A-Za-z]{2,3})(?![A-Za-z])",
+    re.IGNORECASE,
+)
+_SYMBOL_CURRENCY_AMOUNT_RE = re.compile(
+    r"(?<![A-Za-z])(?P<sym>US\$|USD\$|S\$|SG\$|A\$|AU\$|HK\$|NT\$|NZ\$|C\$|CA\$|£|€)\s*"
+    r"(?P<amt>\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)(?![A-Za-z0-9])"
+)
+_SYMBOL_TO_ISO: dict[str, str] = {
+    "US$": "USD",
+    "USD$": "USD",
+    "S$": "SGD",
+    "SG$": "SGD",
+    "A$": "AUD",
+    "AU$": "AUD",
+    "HK$": "HKD",
+    "NT$": "TWD",
+    "NZ$": "NZD",
+    "C$": "CAD",
+    "CA$": "CAD",
+    "£": "GBP",
+    "€": "EUR",
+}
+_PREFIX_CURRENCY_AMOUNT_RE = re.compile(
+    r"(?<![A-Za-z])(?P<code>[A-Za-z]{2,3})(?P<sep>\s*)"
+    r"(?P<amt>\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)(?![A-Za-z0-9])"
+)
+_POSTFIX_CURRENCY_AMOUNT_RE = re.compile(
+    r"(?<!\d)(?P<amt>\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*"
+    r"(?P<code>[A-Za-z]{3})(?![A-Za-z])"
+)
+_NON_MONETARY_UNIT_AFTER_RE = re.compile(
+    r"^\s*(?:students?|applicants?|candidates?|recipients?|scholars?|graduates?|"
+    r"times?|years?|months?|weeks?|days?|places?|awards?|slots?|seats?|"
+    r"universities?|institutions?|courses?|programmes?|programs?|subjects?|credits?|"
+    r"pelajar|pemohon|calon|penerima|tahun|bulan|kali)\b",
+    re.IGNORECASE,
+)
+_QUANTIFIER_AMBIGUOUS_ISO_CODES: frozenset[str] = frozenset({"ALL", "TOP"})
+_BARE_MONETARY_AMOUNT_RE = re.compile(
+    r"(?<!\d)(?P<amt>\d{1,3}(?:,\d{3})+|\d{3,7})(?:\.\d{1,2})?(?!\d|\s*(?:years?|tahun|months?|bulan|%|/|as\b|a\+|a-))",
+    re.IGNORECASE,
+)
+_ALLOWANCE_COMPONENT_RE = re.compile(
+    r"\b(?:allowance|stipend|living\s+(?:allowance|expenses?)|subsistence|elaun|sara\s+hidup)\b|"
+    r"津贴|津貼|补助|補助|生活费|生活費",
+    re.IGNORECASE,
+)
+_MONTHLY_ALLOWANCE_COMPONENT_RE = re.compile(
+    r"\b(?:monthly\s+(?:living\s+)?(?:allowance|stipend|subsistence|support)|"
+    r"(?:living\s+)?(?:allowance|stipend|subsistence)\s+[^\n.;]{0,35}?(?:per\s+month|/\s*month|monthly)|"
+    r"elaun\s+(?:sara\s+hidup\s+)?bulanan|"
+    r"elaun\s+[^\n.;]{0,25}?sebulan)\b|"
+    r"每月(?:生活费|生活費|津贴|津貼|补助|補助)|月(?:津贴|津貼|补助|補助)",
+    re.IGNORECASE,
+)
+_ANNUAL_OR_NON_MONTHLY_RE = re.compile(
+    r"\b(?:annual|annually|yearly|per\s+year|p\.?a\.?|per\s+annum|/\s*(?:yr|year)|"
+    r"lump\s+sum|one-?off|tahunan|setahun|/\s*tahun)\b|"
+    r"每年|年均|年度|一次性",
+    re.IGNORECASE,
+)
+_ALLOWANCE_RANGE_RE = re.compile(
+    r"(?<!\d)\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?\s*(?:to|[-–—~])\s*"
+    r"(?:(?:US\$|S\$|A\$|£|€|[A-Za-z]{2,3})\s*)?\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|"
+    r"\bbetween\s+(?:(?:US\$|S\$|A\$|£|€|[A-Za-z]{2,3})\s*)?\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?"
+    r"\s+and\s+(?:(?:US\$|S\$|A\$|£|€|[A-Za-z]{2,3})\s*)?\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?",
+    re.IGNORECASE,
+)
+_TUITION_COMPONENT_RE = re.compile(
+    r"\b(?:tuition(?:\s+fees?)?|yuran\s+pengajian)\b|学费|學費",
+    re.IGNORECASE,
+)
+_FINANCIAL_COMPONENT_COMMA_SPLIT_RE = re.compile(
+    r",(?!\d)\s*(?=(?:(?:monthly|annual|yearly)\s+)?(?:allowance|stipend|tuition|"
+    r"living\s+(?:allowance|expenses?)|subsistence|grant|bursary|award|funding|"
+    r"book\s+allowance|accommodation|airfare|"
+    r"(?:application|processing|registration|admin(?:istrative)?|exam(?:ination)?)\s+fees?|"
+    r"household\s+income|elaun|yuran|pendapatan|学费|學費|津贴|津貼|生活费|生活費|申请费|申請費))",
+    re.IGNORECASE,
+)
+_NAMED_CURRENCY_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\b(?:ringgit\s+malaysia|malaysian\s+ringgit)\b", re.IGNORECASE), "MYR"),
+    (re.compile(r"\b(?:u\.?s\.?\s+dollars?)\b", re.IGNORECASE), "USD"),
+    (re.compile(r"\b(?:british\s+pounds?|pounds?\s+sterling)\b", re.IGNORECASE), "GBP"),
+    (re.compile(r"\b(?:singapore\s+dollars?)\b", re.IGNORECASE), "SGD"),
+    (re.compile(r"\b(?:australian\s+dollars?)\b", re.IGNORECASE), "AUD"),
+)
+_FUNDING_SECTION_HEADING_RE = re.compile(
+    r"^(?:#{1,4}\s*)?(?:Funding|Pembiayaan|Financial\s+Support|Scholarship\s+Benefits|"
+    r"Award\s+Value|Benefits|Sponsorship\s+Coverage|资助|資助|奖学金金额|獎學金金額)\s*:?\s*$",
+    re.IGNORECASE,
+)
+_NON_FUNDING_SECTION_HEADING_RE = re.compile(
+    r"^(?:#{1,4}\s*)?(?:Eligibility|Syarat|Requirements?|How\s+to\s+Apply|Application\s+Process|"
+    r"Required\s+Documents?|Supporting\s+Documents?|Dokumen\s+(?:Wajib|Diperlukan)|"
+    r"申请条件|申請條件|申请方式|申請方式)\s*:?\s*$",
+    re.IGNORECASE,
+)
+_NON_FUNDING_MONEY_CLAUSE_RE = re.compile(
+    r"\b(?:household\s+income|family\s+income|parental\s+income|combined\s+income|"
+    r"monthly\s+income|annual\s+income|gross\s+income|net\s+income|"
+    r"pendapatan\s+(?:isi\s+rumah|keluarga|ibu\s+bapa)|"
+    r"(?:application|processing|registration|admin(?:istrative)?|examination|exam|late|entrance)"
+    r"\s+fees?|"
+    r"yuran\s+(?:permohonan|pemprosesan|pendaftaran)|"
+    r"personal\s+expenditure|liquidated\s+damages|penalty|penalties|repayment|ganti\s+rugi)\b|"
+    r"家庭(?:月)?收入|父母收入|申请费|申請費|报名费|報名費|手续费|手續費|违约金|違約金",
+    re.IGNORECASE,
+)
+_FUNDING_CONTEXT_RE = re.compile(
+    r"\b(?:allowance|stipend|funding|grant|bursary|"
+    r"award(?:\s+(?:amount|value|sum|of))?|scholarship(?:\s+(?:amount|value|worth|funding|of))?|"
+    r"financial\s+(?:support|assistance|aid)|tuition|living\s+(?:allowance|expenses?|costs?)|"
+    r"subsistence|book\s+allowance|accommodation|airfare|travel\s+allowance|"
+    r"monthly\s+(?:allowance|stipend|support)|annual\s+(?:funding|grant|award|stipend|allowance|support)|"
+    r"lump\s+sum|one-?off|valued\s+at|worth|"
+    r"elaun|pembiayaan|bantuan\s+(?:kewangan|yuran|sara\s+hidup)|biasiswa|tajaan|geran|"
+    r"dermasiswa|sara\s+hidup)\b|"
+    r"津贴|津貼|补助|補助|生活费|生活費|奖学金|獎學金|助学金|助學金|资助|資助|学费|學費|书本费|書本費",
     re.IGNORECASE,
 )
 _FUNDING_SECTION_RE = re.compile(
@@ -481,6 +781,854 @@ _FUNDING_SECTION_RE = re.compile(
     r"(?P<line>[^\n]{4,280})",
     re.IGNORECASE,
 )
+
+
+@dataclass(frozen=True)
+class FundingCurrencyAnalysis:
+    """Result of component-aware funding currency and allowance analysis across a snapshot."""
+
+    currency: str | None
+    funding_currencies: tuple[str, ...]
+    has_conflict: bool
+    conflict_reason: str | None = None
+    monthly_allowance: float | None = None
+    allowance_currency: str | None = None
+    has_allowance_amount_conflict: bool = False
+    has_annual_only_amount: bool = False
+    tuition_currency_notes: tuple[str, ...] = ()
+
+
+def _normalize_currency_code(raw: str | None, *, allow_ambiguous_words: bool = False) -> str | None:
+    if not raw:
+        return None
+    stripped = raw.strip()
+    upper = stripped.upper()
+    iso = _CURRENCY_CODE_ALIASES.get(upper)
+    if iso is None:
+        return None
+    if not allow_ambiguous_words and upper in _AMBIGUOUS_WORD_ISO_CODES:
+        return None
+    return iso
+
+
+def _parse_money_float(raw: str) -> float | None:
+    try:
+        val = float(raw.replace(",", "").strip())
+    except ValueError:
+        return None
+    if val >= 0:
+        return val
+    return None
+
+
+def _iter_financial_subclauses(sentence: str) -> list[str]:
+    """Split a sentence into financial component clauses without breaking numbers."""
+    subclauses: list[str] = []
+    for _c_start, _c_end, clause in split_clauses(sentence):
+        parts = _FINANCIAL_COMPONENT_COMMA_SPLIT_RE.split(clause)
+        for part in parts:
+            cleaned = part.strip()
+            if cleaned:
+                subclauses.append(cleaned)
+    return subclauses
+
+
+def _iter_sentences(text: str) -> list[str]:
+    """Split text into complete line-bounded sentences without splitting inside decimal numbers."""
+    out: list[str] = []
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        start = 0
+        for m in re.finditer(r"(?:\.(?!\d)(?=\s|$)|[!?](?=\s|$)|[。！？])", line):
+            seg = line[start : m.end()].strip()
+            if seg:
+                out.append(seg)
+            start = m.end()
+        tail = line[start:].strip()
+        if tail:
+            out.append(tail)
+    return out
+
+
+def extract_funding_currency_evidence(text: str) -> FundingCurrencyAnalysis:
+    """
+    Identify funding-specific ISO 4217 currency codes and monthly allowance amounts
+    per financial component without inferring currency from household income cutoffs,
+    application fees, provider nationality, or unrelated text, and without transferring
+    a component-scoped currency (e.g. tuition USD) onto a bare numeric allowance.
+    """
+    if not text or not text.strip():
+        return FundingCurrencyAnalysis(currency=None, funding_currencies=(), has_conflict=False)
+
+    found: list[str] = []
+    explicit_global_label_currencies: list[str] = []
+    allowance_currencies: list[str] = []
+    allowance_amounts: list[float] = []
+    tuition_currency_notes: list[str] = []
+    allowance_has_currency = False
+    has_bare_allowance_amount = False
+    has_annual_only_amount = False
+    has_allowance_range = False
+    in_funding_section = False
+
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            in_funding_section = False
+            continue
+        if _FUNDING_SECTION_HEADING_RE.match(line):
+            in_funding_section = True
+            continue
+        if _NON_FUNDING_SECTION_HEADING_RE.match(line):
+            in_funding_section = False
+            continue
+
+        for sentence in _iter_sentences(line):
+            for clause in _iter_financial_subclauses(sentence):
+                # 1. Exclude non-funding clauses FIRST (even with a currency label)
+                if _NON_FUNDING_MONEY_CLAUSE_RE.search(clause):
+                    continue
+
+                clause_currencies: list[str] = []
+                clause_amounts: list[float] = []
+                component_label_spans: list[tuple[int, int]] = []
+
+                # 2a. Component-scoped currency labels (e.g. "Tuition currency: USD.")
+                for comp_match in _COMPONENT_SCOPED_CURRENCY_RE.finditer(clause):
+                    component_label_spans.append(comp_match.span())
+                    raw_iso = comp_match.group("iso") or comp_match.group("zh_iso")
+                    iso = _normalize_currency_code(raw_iso, allow_ambiguous_words=True)
+                    if iso:
+                        if iso not in clause_currencies:
+                            clause_currencies.append(iso)
+                        comp_name = (
+                            comp_match.group("comp") or comp_match.group("zh_comp") or ""
+                        ).lower()
+                        if _TUITION_COMPONENT_RE.search(comp_name) and (
+                            clause not in tuition_currency_notes
+                        ):
+                            tuition_currency_notes.append(clause)
+
+                # 2b. Global explicit coverage-level Currency / Funding currency / Mata wang label
+                for label_match in _EXPLICIT_CURRENCY_RE.finditer(clause):
+                    if any(
+                        s <= label_match.start() and label_match.end() <= e
+                        for s, e in component_label_spans
+                    ):
+                        continue
+                    iso = _normalize_currency_code(
+                        label_match.group("iso"), allow_ambiguous_words=True
+                    )
+                    if iso:
+                        if iso not in explicit_global_label_currencies:
+                            explicit_global_label_currencies.append(iso)
+                        if iso not in clause_currencies:
+                            clause_currencies.append(iso)
+
+                # 3. Require explicit funding context (in clause or enclosing Funding section)
+                has_funding_context = in_funding_section or bool(_FUNDING_CONTEXT_RE.search(clause))
+                if has_funding_context:
+                    # 3a. Unambiguous currency symbols (US$, S$, A$, £, €, etc.)
+                    for m in _SYMBOL_CURRENCY_AMOUNT_RE.finditer(clause):
+                        iso = _SYMBOL_TO_ISO.get(m.group("sym"))
+                        amt = _parse_money_float(m.group("amt"))
+                        if iso and iso not in clause_currencies:
+                            clause_currencies.append(iso)
+                        if amt is not None and amt not in clause_amounts:
+                            clause_amounts.append(amt)
+
+                    # 3b. Prefix ISO / RM / RMB currency + amount (supports uppercase TRY/PEN)
+                    for m in _PREFIX_CURRENCY_AMOUNT_RE.finditer(clause):
+                        raw_code = m.group("code")
+                        upper_code = raw_code.upper()
+                        tail_after = clause[m.end() :]
+                        if upper_code in _AMBIGUOUS_WORD_ISO_CODES:
+                            if not raw_code.isupper():
+                                continue
+                            if _NON_MONETARY_UNIT_AFTER_RE.match(tail_after):
+                                continue
+                            # Protect quantifiers ("ALL 500 ...", "TOP 10 ...") unless directly
+                            # attached (ALL1500) or introduced by a monetary label/colon/of.
+                            if upper_code in _QUANTIFIER_AMBIGUOUS_ISO_CODES and m.group("sep"):
+                                prefix_before = clause[: m.start()].rstrip()
+                                if not re.search(
+                                    r"(?:[:：\-]|\bof|\bworth|\bvalued\s+at)\s*$",
+                                    prefix_before,
+                                    re.IGNORECASE,
+                                ):
+                                    continue
+                            iso = _normalize_currency_code(raw_code, allow_ambiguous_words=True)
+                        else:
+                            iso = _normalize_currency_code(raw_code, allow_ambiguous_words=False)
+                        if iso:
+                            if iso not in clause_currencies:
+                                clause_currencies.append(iso)
+                            amt = _parse_money_float(m.group("amt"))
+                            if amt is not None and amt not in clause_amounts:
+                                clause_amounts.append(amt)
+
+                    # 3c. Postfix amount + ISO currency (e.g. "1500 TRY")
+                    for m in _POSTFIX_CURRENCY_AMOUNT_RE.finditer(clause):
+                        raw_code = m.group("code")
+                        upper_code = raw_code.upper()
+                        if upper_code in _AMBIGUOUS_WORD_ISO_CODES:
+                            if not raw_code.isupper():
+                                continue
+                            iso = _normalize_currency_code(raw_code, allow_ambiguous_words=True)
+                        else:
+                            iso = _normalize_currency_code(raw_code, allow_ambiguous_words=False)
+                        if iso:
+                            if iso not in clause_currencies:
+                                clause_currencies.append(iso)
+                            amt = _parse_money_float(m.group("amt"))
+                            if amt is not None and amt not in clause_amounts:
+                                clause_amounts.append(amt)
+
+                    # 3d. Named currency phrases ("Ringgit Malaysia", "US dollars", etc.)
+                    for named_re, iso in _NAMED_CURRENCY_PATTERNS:
+                        if named_re.search(clause) and iso not in clause_currencies:
+                            clause_currencies.append(iso)
+
+                    is_annual_clause = bool(_ANNUAL_OR_NON_MONTHLY_RE.search(clause))
+                    is_monthly_allowance_clause = (
+                        bool(_MONTHLY_ALLOWANCE_COMPONENT_RE.search(clause))
+                        and not is_annual_clause
+                    )
+                    if is_annual_clause and (
+                        clause_amounts or _BARE_MONETARY_AMOUNT_RE.search(clause)
+                    ):
+                        has_annual_only_amount = True
+
+                    if _TUITION_COMPONENT_RE.search(clause) and clause_currencies:
+                        if clause not in tuition_currency_notes:
+                            tuition_currency_notes.append(clause)
+
+                    if _ALLOWANCE_COMPONENT_RE.search(clause) and not is_annual_clause:
+                        if clause_currencies:
+                            allowance_has_currency = True
+                            for iso in clause_currencies:
+                                if iso not in allowance_currencies:
+                                    allowance_currencies.append(iso)
+                        elif _BARE_MONETARY_AMOUNT_RE.search(clause):
+                            has_bare_allowance_amount = True
+
+                    if is_monthly_allowance_clause:
+                        if _ALLOWANCE_RANGE_RE.search(clause):
+                            has_allowance_range = True
+                        # Exclude numbers inside non-allowance parts; extract monetary values
+                        if clause_amounts:
+                            for amt in clause_amounts:
+                                if amt not in allowance_amounts:
+                                    allowance_amounts.append(amt)
+                        else:
+                            for bm in _BARE_MONETARY_AMOUNT_RE.finditer(clause):
+                                amt = _parse_money_float(bm.group("amt"))
+                                if amt is not None and amt not in allowance_amounts:
+                                    allowance_amounts.append(amt)
+
+                for iso in clause_currencies:
+                    if iso not in found:
+                        found.append(iso)
+
+    unique = tuple(found)
+    has_allowance_amount_conflict = len(allowance_amounts) > 1 or has_allowance_range
+    resolved_monthly_allowance = (
+        allowance_amounts[0]
+        if (len(allowance_amounts) == 1 and not has_allowance_amount_conflict)
+        else None
+    )
+    resolved_allowance_currency = (
+        allowance_currencies[0]
+        if len(allowance_currencies) == 1
+        else (
+            explicit_global_label_currencies[0]
+            if len(explicit_global_label_currencies) == 1 and not allowance_currencies
+            else None
+        )
+    )
+
+    if len(unique) > 1:
+        return FundingCurrencyAnalysis(
+            currency=None,
+            funding_currencies=unique,
+            has_conflict=True,
+            conflict_reason=(
+                "Multiple funding currencies detected "
+                f"({', '.join(unique)}); currency left unspecified for administrator review."
+            ),
+            monthly_allowance=resolved_monthly_allowance,
+            allowance_currency=None,
+            has_allowance_amount_conflict=has_allowance_amount_conflict,
+            has_annual_only_amount=has_annual_only_amount,
+            tuition_currency_notes=tuple(tuition_currency_notes),
+        )
+    if (
+        len(unique) == 1
+        and has_bare_allowance_amount
+        and not allowance_has_currency
+        and not explicit_global_label_currencies
+    ):
+        return FundingCurrencyAnalysis(
+            currency=None,
+            funding_currencies=unique,
+            has_conflict=True,
+            conflict_reason=(
+                f"Currency ({unique[0]}) applies to another funding component while an allowance "
+                "amount has no stated currency; left unspecified to prevent misattribution."
+            ),
+            monthly_allowance=resolved_monthly_allowance,
+            allowance_currency=None,
+            has_allowance_amount_conflict=has_allowance_amount_conflict,
+            has_annual_only_amount=has_annual_only_amount,
+            tuition_currency_notes=tuple(tuition_currency_notes),
+        )
+    if len(unique) == 1:
+        return FundingCurrencyAnalysis(
+            currency=unique[0],
+            funding_currencies=unique,
+            has_conflict=False,
+            monthly_allowance=resolved_monthly_allowance,
+            allowance_currency=resolved_allowance_currency or unique[0],
+            has_allowance_amount_conflict=has_allowance_amount_conflict,
+            has_annual_only_amount=has_annual_only_amount,
+            tuition_currency_notes=tuple(tuition_currency_notes),
+        )
+    return FundingCurrencyAnalysis(
+        currency=None,
+        funding_currencies=(),
+        has_conflict=False,
+        monthly_allowance=resolved_monthly_allowance,
+        allowance_currency=None,
+        has_allowance_amount_conflict=has_allowance_amount_conflict,
+        has_annual_only_amount=has_annual_only_amount,
+        tuition_currency_notes=tuple(tuition_currency_notes),
+    )
+
+
+_BOND_NUM_WORDS: dict[str, int] = {
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+    "ten": 10,
+    "satu": 1,
+    "dua": 2,
+    "tiga": 3,
+    "empat": 4,
+    "lima": 5,
+    "enam": 6,
+    "tujuh": 7,
+    "lapan": 8,
+    "sembilan": 9,
+    "sepuluh": 10,
+    "一": 1,
+    "二": 2,
+    "两": 2,
+    "兩": 2,
+    "三": 3,
+    "四": 4,
+    "五": 5,
+    "六": 6,
+    "七": 7,
+    "八": 8,
+    "九": 9,
+    "十": 10,
+}
+_BOND_EN_NUM_ALT = "one|two|three|four|five|six|seven|eight|nine|ten"
+_BOND_BM_NUM_ALT = "satu|dua|tiga|empat|lima|enam|tujuh|lapan|sembilan|sepuluh"
+
+_BOND_MENTION_RE = re.compile(
+    r"\b(?:service\s+bond|bond[\s-]free|bond\s+(?:period|duration|term|agreement|obligation|"
+    r"serving\s+institutions?)|bonded|no\s+bond|bond\s+(?:is|are|applies|may|will|must|required|"
+    r"not\s+required|optional|:|-)|(?:year|years?)[\s-]bond|must\s+serve|required\s+to\s+serve|"
+    r"not\s+required\s+to\s+serve|obligated\s+to\s+serve|exempt(?:ed)?\s+from\s+(?:the\s+|a\s+|any\s+)?"
+    r"(?:service\s+)?bond|ikatan\s+(?:perkhidmatan|perjanjian|kontrak)|"
+    r"(?:tiada|tanpa|bebas)\s+ikatan|(?:tidak\s+)?(?:diwajibkan|wajib|perlu)\s+berkhidmat|"
+    r"berkhidmat\s+selama|kontrak\s+perkhidmatan)\b|"
+    r"服务合约|服務合約|服务协议|服務協議|服务契约|服務契約|服务年限|服務年限|"
+    r"(?:无需|無需|不需|不需要|免除|须|須|需|必须|必須)服务|"
+    r"(?:无需|無需|不需|不需要|免除|须|須|需|必须|必須)服務",
+    re.IGNORECASE,
+)
+_BOND_DURATION_NEGATION_RE = re.compile(
+    r"\bnot\s+(?:required|obligated)\s+to\s+serve\s+(?:for\s+)?(?:a\s+)?"
+    rf"(?:\d{{1,2}}|{_BOND_EN_NUM_ALT})\s*(?:-|\s)?years?\b|"
+    r"(?:无需|無需|不需|不需要)(?:履行)?(?:服务|服務)(?:期)?(?:\d{1,2}|[一二两兩三四五六七八九十])\s*年",
+    re.IGNORECASE,
+)
+_BOND_CONDITIONAL_RE = re.compile(
+    r"\bno\s+(?:service\s+)?bond(?:\s+(?:is|are))?\s+required\s+for\s+the\s+first\b|"
+    r"\bbond[\s-]free\s+for\s+the\s+first\b|"
+    r"\bexempt(?:ed)?\s+from\s+(?:a\s+|the\s+)?(?:service\s+)?bond\s+for\s+the\s+first\b|"
+    r"\b(?:service\s+)?bond\s+(?:is|are)\s+optional\b|\boptional\s+(?:service\s+)?bond\b|"
+    r"\bunless\b|\bexcept\s+(?:when|if|for|where)\b|"
+    r"\bconditional\s+(?:upon|on)\b|\bconditioned\s+(?:upon|on)\b|"
+    r"\b(?:may|might|can|could)\s+be\s+waived\b|\bwaiver\b|"
+    r"\b(?:subject\s+to|upon)\s+(?:approval|waiver|review|conditions?|terms)\b|"
+    r"\bat\s+(?:the\s+)?discretion\b|\bcase[\s-]by[\s-]case\b|"
+    r"\bdepending\s+on\b|\bdepends\s+on\b|"
+    r"\bapplicable\s+only\s+to\b|\bapplies?\s+only\s+to\b|\bonly\s+applies?\s+to\b|"
+    r"\bonly\s+(?:for|to)\s+(?:overseas|local|international|foreign|selected|certain)\b|"
+    r"\b(?:overseas|international)\s+recipients?\s+only\b|"
+    r"\bkecuali\b|\bmelainkan\b|\bbergantung\s+(?:kepada|pada)\b|"
+    r"\bboleh\s+dikecualikan\b|\btertakluk\s+kepada\b|"
+    r"\bikatan\s+(?:perkhidmatan|perjanjian|kontrak)\s+adalah\s+pilihan\b|"
+    r"\bhanya\s+(?:untuk|terpakai\s+kepada)\b|"
+    r"除非|除.{0,12}(?:外|以外)|经批准|經批准|可豁免|视情况而定|視情況而定|"
+    r"视乎|視乎|取决于|取決於|仅适用于|僅適用於|自愿|自願|可选|可選",
+    re.IGNORECASE,
+)
+_BOND_HEADER_RE = re.compile(
+    r"\b(?:service\s+bond|bond(?:\s+(?:period|duration|term|obligation))?|"
+    r"ikatan\s+(?:perkhidmatan|perjanjian|kontrak))\s*(?:[:：—–\-])\s*|"
+    r"(?:服务合约|服務合約|服务协议|服務協議|服务期|服務期)\s*(?:[:：—–\-])\s*",
+    re.IGNORECASE,
+)
+_BOND_SECTION_HEADER_ONLY_RE = re.compile(
+    r"^(?:#{1,4}\s*)?(?:service\s+bond|bond(?:\s+(?:period|duration|term|obligation))?|"
+    r"ikatan\s+(?:perkhidmatan|perjanjian|kontrak)|"
+    r"服务合约|服務合約|服务协议|服務協議)\s*[:：—–\-]\s*$",
+    re.IGNORECASE,
+)
+_CROSS_SENT_BOND_ANAPHORA_RE = re.compile(
+    r"^\s*(?:it|this|that|this\s+(?:bond|obligation|requirement|period|term|commitment|"
+    r"condition|service)|the\s+(?:bond|obligation|requirement|period|term|commitment)|"
+    r"such\s+(?:a\s+)?(?:bond|obligation|requirement)|ia|ikatan\s+ini|kewajipan\s+ini|"
+    r"它|该义务|該義務|该合约|該合約|此义务|此義務)\b",
+    re.IGNORECASE,
+)
+_NON_BOND_WAIVER_SUBJECT_RE = re.compile(
+    r"\b(?:tuition(?:\s+fees?)?|application\s+fees?|processing\s+fees?|registration\s+fees?|"
+    r"exam(?:ination)?\s+fees?|fees?|cgpa|pngk|spm|age\s+limit|income\s+limit|transcript|"
+    r"documents?)\b",
+    re.IGNORECASE,
+)
+_NON_BOND_DURATION_CLAUSE_RE = re.compile(
+    r"\b(?:(?:degree|study|studies|course|programme|program|funding|sponsorship|scholarship|"
+    r"internship|application)\s+(?:duration|period|length|lasts?|covers?)|"
+    r"tempoh\s+(?:pengajian|kursus|biasiswa|permohonan|latihan)|"
+    r"latihan\s+industri)\b|"
+    r"课程时长|課程時長|资助期限|資助期限|实习期|實習期|申请期|申請期",
+    re.IGNORECASE,
+)
+_COORDINATED_YEAR_RE = re.compile(
+    rf"(?<!\d)(?P<yrs>\d{{1,2}}|{_BOND_EN_NUM_ALT}|{_BOND_BM_NUM_ALT}|[一二两兩三四五六七八九十])"
+    r"\s*(?:-|\s)?(?:years?|tahun|年)(?![A-Za-z])"
+    r"(?!\s+(?:programme|program|degree|course|study|studies|funding|sponsorship|scholarship|"
+    r"internship|application|diploma|bachelor|master|phd|pengajian|kursus|biasiswa|"
+    r"课程|課程|学位|學位|资助|資助|实习|實習))",
+    re.IGNORECASE,
+)
+_BOND_NEGATION_RE = re.compile(
+    r"\b(?:service\s+)?bond(?:\s+(?:duration|period|term))?\s*[:\-]\s*"
+    r"(?:none|nil|n/?a|no|0(?:\s*years?)?|not\s+required|not\s+applicable|tiada|tidak\s+diperlukan)\b|"
+    r"\bikatan\s+(?:perkhidmatan|perjanjian|kontrak)\s*[:\-]\s*"
+    r"(?:tiada|tidak\s+diperlukan|kosong|0\s*tahun)\b|"
+    r"(?:服务合约|服務合約|服务协议|服務協議)\s*[:：\-]\s*(?:无|無|没有|沒有|不需要|无需|無需|0\s*年)|"
+    r"\bno\s+(?:service\s+)?bond\b|"
+    r"\b(?:service\s+)?bond\s+(?:is|are)\s+not\s+(?:required|applicable|imposed)\b|"
+    r"\bnot\s+(?:subject\s+to\s+(?:a|any)\s+)?(?:service\s+)?bond\b|"
+    r"\bnot\s+(?:required|obligated)\s+to\s+serve\b|"
+    r"\bexempt(?:ed)?\s+from\s+(?:a\s+|the\s+|any\s+)?(?:service\s+)?bond\b|"
+    r"\bwithout\s+(?:a|any)\s+(?:service\s+)?bond\b|"
+    r"\bbond[\s-]free\b|\bzero\s+(?:service\s+)?bond\b|"
+    r"\bdoes\s+not\s+require\s+(?:a|any)\s+(?:service\s+)?bond\b|"
+    r"\btiada\s+ikatan(?:\s+(?:perkhidmatan|perjanjian|kontrak))?\b|"
+    r"\btanpa\s+ikatan(?:\s+(?:perkhidmatan|perjanjian|kontrak))?\b|"
+    r"\btidak\s+(?:diwajibkan|wajib|perlu|dikehendaki)\s+berkhidmat\b|"
+    r"\btidak\s+(?:memerlukan|dikenakan)\s+ikatan\b|\bbebas\s+ikatan\b|"
+    r"(?:无需|無需|不需|不需要|免除|无|無)(?:履行)?(?:任何)?"
+    r"(?:服务合约|服務合約|服务协议|服務協議|服务契约|服務契約|服务年限|服務年限|服务义务|服務義務)",
+    re.IGNORECASE,
+)
+_BOND_RANGE_RE = re.compile(
+    rf"\bbetween\s+(?:\d{{1,2}}|{_BOND_EN_NUM_ALT})\s+and\s+(?:\d{{1,2}}|{_BOND_EN_NUM_ALT})\s+years?\b|"
+    r"\b\d{1,2}\s*(?:to|-|–)\s*\d{1,2}\s+years?\b",
+    re.IGNORECASE,
+)
+_BOND_MINIMUM_QUALIFIED_RE = re.compile(
+    rf"\b(?:at\s+least|minimum(?:\s+of)?|sekurang-kurangnya)\s+"
+    rf"(?:\d{{1,2}}|{_BOND_EN_NUM_ALT}|{_BOND_BM_NUM_ALT})\s*(?:-|\s)?(?:years?|tahun)\b|"
+    r"(?:至少|不少于|不少於)(?:\d{1,2}|[一二两兩三四五六七八九十])\s*年",
+    re.IGNORECASE,
+)
+_BOND_SCOPED_CATEGORY_RE = re.compile(
+    r"\b(?:local|overseas|international|foreign|undergraduate|postgraduate|diploma|"
+    r"dalam\s+negara|luar\s+negara)\b|本地|海外|国内|國內|国外|國外",
+    re.IGNORECASE,
+)
+_BOND_AFFIRMATIVE_RE = re.compile(
+    r"\b(?:service\s+bond\s+(?:is|are)\s+(?:required|mandatory|applicable|imposed)|"
+    r"service\s+bond\s+applies|bond\s+agreement|bond\s+serving\s+institutions?|\bbonded\b|"
+    r"(?:must|required\s+to|obligated\s+to|shall|have\s+to)\s+serve\b|"
+    r"(?:diwajibkan|wajib|perlu|dikehendaki)\s+berkhidmat|berkhidmat\s+selama)\b|"
+    r"(?:须|須|需|必须|必須)履行(?:服务合约|服務合約|服务协议|服務協議)|"
+    r"(?:须|須|需|必须|必須)服务|(?:须|須|需|必须|必須)服務",
+    re.IGNORECASE,
+)
+_BOND_DURATION_PATTERNS: tuple[re.Pattern[str], ...] = (
+    # "3-year service bond" / "3 year bond"
+    re.compile(
+        rf"\b(?P<yrs>\d{{1,2}}|{_BOND_EN_NUM_ALT})\s*(?:-|\s)?years?\s+"
+        r"(?:service\s+)?bond\b",
+        re.IGNORECASE,
+    ),
+    # "Service bond: 2 years" / "bond period of 3 years" / "bonded for 5 years"
+    re.compile(
+        r"\b(?:service\s+bond|bond(?:\s+(?:period|duration|term))?|bonded|"
+        r"ikatan\s+(?:perkhidmatan|perjanjian|kontrak))"
+        r"(?:\s*(?:is|of|:|-|for|selama)\s*)"
+        rf"(?:a\s+period\s+of\s+|up\s+to\s+)?"
+        rf"(?P<yrs>\d{{1,2}}|{_BOND_EN_NUM_ALT}|{_BOND_BM_NUM_ALT})\s*(?:-|\s)?(?:years?|tahun)\b"
+        r"(?!\s+(?:programme|program|degree|course|study|studies|funding|sponsorship|scholarship|"
+        r"diploma|bachelor|master|phd|pengajian|kursus|biasiswa)\b)",
+        re.IGNORECASE,
+    ),
+    # "must serve a 3-year ..." / "must serve for 3 years"
+    re.compile(
+        r"\b(?:must|required\s+to|obligated\s+to|shall|have\s+to)\s+serve\s+"
+        rf"(?:a\s+|for\s+(?:a\s+period\s+of\s+)?)?"
+        rf"(?P<yrs>\d{{1,2}}|{_BOND_EN_NUM_ALT})\s*(?:-|\s)?years?\b"
+        r"(?!\s+(?:programme|program|degree|course|study|studies|funding|sponsorship|scholarship)\b)",
+        re.IGNORECASE,
+    ),
+    # BM: "diwajibkan berkhidmat selama 3 tahun" / "berkhidmat selama 2 tahun"
+    re.compile(
+        r"\b(?:(?:diwajibkan|wajib|perlu|dikehendaki)\s+)?berkhidmat\s+(?:selama\s+)?"
+        rf"(?P<yrs>\d{{1,2}}|{_BOND_BM_NUM_ALT})\s+tahun\b",
+        re.IGNORECASE,
+    ),
+    # ZH: "须服务三年" / "须履行3年服务合约"
+    re.compile(
+        r"(?:须|須|需|必须|必須|需要)(?:履行)?(?:服务|服務)(?:合约|合約)?(?:期)?(?:为|為)?"
+        r"(?P<yrs>\d{1,2}|[一二两兩三四五六七八九十])\s*年"
+        r"(?!(?:课程|課程|学位|學位|资助|資助))"
+    ),
+    re.compile(
+        r"(?P<yrs>\d{1,2}|[一二两兩三四五六七八九十])\s*年(?:服务合约|服務合約|服务期|服務期)"
+    ),
+)
+
+
+@dataclass(frozen=True)
+class BondAnalysis:
+    """Result of bond negation, duration, and conditionality analysis."""
+
+    bond_required: bool | None
+    bond_years: int | None
+    bond_summary: str | None
+    is_conditional: bool
+    has_bond_mention: bool
+    conditional_excerpts: tuple[str, ...]
+    has_duration_conflict: bool = False
+    is_duration_uncertain: bool = False
+
+
+def _parse_bond_years_token(raw: str) -> int | None:
+    cleaned = raw.strip().lower()
+    if cleaned.isdigit():
+        val = int(cleaned)
+    else:
+        val = _BOND_NUM_WORDS.get(cleaned) or _BOND_NUM_WORDS.get(raw.strip())
+    if val is not None and 1 <= val <= 15:
+        return val
+    return None
+
+
+def analyze_bond_evidence(text: str) -> BondAnalysis:
+    """
+    Resolve explicit bond negation, optionality, scoped/multiple bond durations, and
+    conditional bond wording without conflating programme/funding duration with a service bond.
+    """
+    if not text or not text.strip():
+        return BondAnalysis(
+            bond_required=None,
+            bond_years=None,
+            bond_summary=None,
+            is_conditional=False,
+            has_bond_mention=False,
+            conditional_excerpts=(),
+        )
+
+    has_mention = False
+    is_conditional = False
+    is_duration_uncertain = False
+    has_separate_scoped_bond_clauses = False
+    has_coordinated_bond_header = False
+    conditional_excerpts: list[str] = []
+    unconditional_required: list[bool] = []
+    parsed_years: list[int] = []
+    summary_sentences: list[str] = []
+
+    def _add_summary(sent: str) -> None:
+        if sent and sent not in summary_sentences:
+            summary_sentences.append(sent)
+
+    def _add_conditional(sent: str) -> None:
+        if sent and sent not in conditional_excerpts:
+            conditional_excerpts.append(sent)
+
+    in_bond_section = False
+    prev_sentence_was_bond = False
+    prev_bond_sentence = ""
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            in_bond_section = False
+            prev_sentence_was_bond = False
+            prev_bond_sentence = ""
+            continue
+        if line.startswith("--- SOURCE_DOC:"):
+            in_bond_section = False
+            prev_sentence_was_bond = False
+            prev_bond_sentence = ""
+            continue
+        if _BOND_SECTION_HEADER_ONLY_RE.match(line):
+            has_mention = True
+            in_bond_section = True
+            has_coordinated_bond_header = True
+            prev_sentence_was_bond = False
+            prev_bond_sentence = ""
+            _add_summary(line)
+            continue
+        if _FUNDING_SECTION_HEADING_RE.match(line) or _NON_FUNDING_SECTION_HEADING_RE.match(line):
+            in_bond_section = False
+            prev_sentence_was_bond = False
+            prev_bond_sentence = ""
+            continue
+
+        for sentence in _iter_sentences(line):
+            if sentence.rstrip().endswith("?"):
+                prev_sentence_was_bond = False
+                prev_bond_sentence = ""
+                continue
+            sentence_has_bond = bool(_BOND_MENTION_RE.search(sentence))
+            if not sentence_has_bond and not in_bond_section:
+                if (
+                    prev_sentence_was_bond
+                    and _CROSS_SENT_BOND_ANAPHORA_RE.search(sentence)
+                    and _BOND_CONDITIONAL_RE.search(sentence)
+                    and not _NON_BOND_WAIVER_SUBJECT_RE.search(sentence)
+                ):
+                    is_conditional = True
+                    combined_exc = (
+                        f"{prev_bond_sentence} {sentence}".strip()
+                        if prev_bond_sentence
+                        else sentence
+                    )
+                    _add_conditional(combined_exc)
+                    _add_summary(sentence)
+                prev_sentence_was_bond = False
+                prev_bond_sentence = ""
+                continue
+            if not sentence_has_bond and in_bond_section:
+                if _NON_BOND_DURATION_CLAUSE_RE.search(sentence) or not _COORDINATED_YEAR_RE.search(
+                    sentence
+                ):
+                    in_bond_section = False
+                    prev_sentence_was_bond = False
+                    prev_bond_sentence = ""
+                    continue
+
+            has_mention = True
+            prev_sentence_was_bond = sentence_has_bond
+            prev_bond_sentence = sentence if sentence_has_bond else ""
+
+            # 1. Sentence-level duration-specific negation or conditional/exception/waiver markers
+            # Evaluated BEFORE concluding unconditional True or False so preposed ("除非..."),
+            # postposed ("...unless..."), and continuation ("...but may be waived") clauses
+            # never collapse into an unconditional bond status.
+            if _BOND_DURATION_NEGATION_RE.search(sentence):
+                is_conditional = True
+                _add_conditional(sentence)
+                _add_summary(sentence)
+                continue
+
+            if _BOND_CONDITIONAL_RE.search(sentence):
+                is_conditional = True
+                # Still record multi-duration conflict if coordinated scoped durations appear
+                # alongside a waiver (e.g. "2 years local and 4 years overseas, may be waived").
+                if _BOND_HEADER_RE.search(sentence):
+                    for cm in _COORDINATED_YEAR_RE.finditer(sentence):
+                        yrs = _parse_bond_years_token(cm.group("yrs"))
+                        if yrs is not None and yrs not in parsed_years:
+                            parsed_years.append(yrs)
+                _add_conditional(sentence)
+                _add_summary(sentence)
+                continue
+
+            # 2. Evaluate each clause order-independently while propagating bond context to
+            # continuation clauses when the word "bond" is not repeated.
+            clauses = split_clauses(sentence)
+            sentence_is_header = bool(_BOND_HEADER_RE.search(sentence)) or in_bond_section
+            if sentence_is_header:
+                has_coordinated_bond_header = True
+            bond_context_active = in_bond_section
+            separate_scoped_clause_count = 0
+
+            for _c_start, _c_end, clause in clauses:
+                clause_mentions_bond = bool(_BOND_MENTION_RE.search(clause))
+                if clause_mentions_bond:
+                    bond_context_active = True
+
+                if not clause_mentions_bond and not bond_context_active:
+                    continue
+                if not clause_mentions_bond and _NON_BOND_DURATION_CLAUSE_RE.search(clause):
+                    continue
+
+                # 2a. Unconditional explicit negation / None / Nil / 0 years / exempt
+                if clause_mentions_bond and _BOND_NEGATION_RE.search(clause):
+                    unconditional_required.append(False)
+                    _add_summary(sentence)
+                    continue
+
+                # 2b. Range or minimum-qualified durations ("between 2 and 4 years", etc.)
+                if _BOND_RANGE_RE.search(clause) or _BOND_MINIMUM_QUALIFIED_RE.search(clause):
+                    unconditional_required.append(True)
+                    is_duration_uncertain = True
+                    _add_conditional(sentence)
+                    _add_summary(sentence)
+                    continue
+
+                # 2c. Collect ALL positive bond-attached durations in this clause
+                clause_years: list[int] = []
+                for pat in _BOND_DURATION_PATTERNS:
+                    for m in pat.finditer(clause):
+                        yrs = _parse_bond_years_token(m.group("yrs"))
+                        if yrs is not None and yrs not in clause_years:
+                            clause_years.append(yrs)
+
+                # Also capture coordinated durations under an active bond header/continuation
+                # (e.g. "2 years for local students and 4 years for overseas students",
+                # "2 years locally or 4 years overseas", "Undergraduate: 2 years, PG: 3 years")
+                if (
+                    sentence_is_header
+                    or (bond_context_active and not clause_mentions_bond)
+                    or (clause_mentions_bond and clause_years)
+                ) and not _NON_BOND_DURATION_CLAUSE_RE.search(clause):
+                    scan_text = clause
+                    if clause_mentions_bond:
+                        header_match = _BOND_HEADER_RE.search(clause)
+                        if header_match:
+                            scan_text = clause[header_match.end() :]
+                    for cm in _COORDINATED_YEAR_RE.finditer(scan_text):
+                        # Guard against unrelated non-bond nouns immediately preceding/following
+                        prefix_ctx = scan_text[max(0, cm.start() - 35) : cm.start()]
+                        if _NON_BOND_DURATION_CLAUSE_RE.search(prefix_ctx):
+                            continue
+                        yrs = _parse_bond_years_token(cm.group("yrs"))
+                        if yrs is not None and yrs not in clause_years:
+                            clause_years.append(yrs)
+
+                if clause_years:
+                    unconditional_required.append(True)
+                    for yrs in clause_years:
+                        if yrs not in parsed_years:
+                            parsed_years.append(yrs)
+                    if clause_mentions_bond and _BOND_SCOPED_CATEGORY_RE.search(clause):
+                        separate_scoped_clause_count += 1
+                    _add_summary(sentence)
+                    continue
+
+                # 2d. Affirmative bond without duration (e.g. "The service bond is required")
+                if clause_mentions_bond and _BOND_AFFIRMATIVE_RE.search(clause):
+                    unconditional_required.append(True)
+                    if re.search(r"bond\s+serving\s+institutions?", clause, re.IGNORECASE):
+                        _add_summary(
+                            "Service bond with Khazanah-linked / Government-linked / "
+                            "approved institutions."
+                        )
+                    else:
+                        _add_summary(sentence)
+
+            if separate_scoped_clause_count >= 2 and not sentence_is_header:
+                has_separate_scoped_bond_clauses = True
+
+    if not has_mention:
+        return BondAnalysis(
+            bond_required=None,
+            bond_years=None,
+            bond_summary=None,
+            is_conditional=False,
+            has_bond_mention=False,
+            conditional_excerpts=(),
+        )
+
+    bond_summary = " ".join(summary_sentences) if summary_sentences else None
+    req_set = set(unconditional_required)
+    has_duration_conflict = len(parsed_years) > 1
+
+    # Mixed bond-free + bonded, optional/conditional/waived, or separate scoped bond clauses
+    # without an unconditional bond header -> bond_required=None, bond_years=None
+    if (
+        is_conditional
+        or (True in req_set and False in req_set)
+        or (
+            has_duration_conflict
+            and has_separate_scoped_bond_clauses
+            and not has_coordinated_bond_header
+        )
+    ):
+        excerpts = conditional_excerpts or summary_sentences
+        return BondAnalysis(
+            bond_required=None,
+            bond_years=None,
+            bond_summary=bond_summary,
+            is_conditional=True,
+            has_bond_mention=True,
+            conditional_excerpts=tuple(excerpts),
+            has_duration_conflict=has_duration_conflict,
+            is_duration_uncertain=is_duration_uncertain or has_duration_conflict,
+        )
+
+    if False in req_set:
+        return BondAnalysis(
+            bond_required=False,
+            bond_years=None,
+            bond_summary=bond_summary or "No service bond required.",
+            is_conditional=False,
+            has_bond_mention=True,
+            conditional_excerpts=(),
+        )
+
+    if True in req_set:
+        if has_duration_conflict or is_duration_uncertain:
+            excerpts = conditional_excerpts or summary_sentences
+            return BondAnalysis(
+                bond_required=True,
+                bond_years=None,
+                bond_summary=bond_summary or "Service bond applies upon completion of studies.",
+                is_conditional=False,
+                has_bond_mention=True,
+                conditional_excerpts=tuple(excerpts),
+                has_duration_conflict=has_duration_conflict,
+                is_duration_uncertain=True,
+            )
+        resolved_years = parsed_years[0] if len(parsed_years) == 1 else None
+        return BondAnalysis(
+            bond_required=True,
+            bond_years=resolved_years,
+            bond_summary=bond_summary or "Service bond applies upon completion of studies.",
+            is_conditional=False,
+            has_bond_mention=True,
+            conditional_excerpts=(),
+        )
+
+    return BondAnalysis(
+        bond_required=None,
+        bond_years=None,
+        bond_summary=bond_summary,
+        is_conditional=False,
+        has_bond_mention=True,
+        conditional_excerpts=(),
+    )
 
 
 def _extract_coverage(body: str) -> ExtractedCoverageDetails | None:
@@ -499,16 +1647,18 @@ def _extract_coverage(body: str) -> ExtractedCoverageDetails | None:
     elif has_full:
         tuition = "Full scholarship coverage"
 
-    currency: str | None = None
-    curr_match = _EXPLICIT_CURRENCY_RE.search(body)
-    if curr_match:
-        currency = curr_match.group("iso").upper()
+    currency_analysis = extract_funding_currency_evidence(body)
+    currency: str | None = currency_analysis.currency
+    monthly_allowance: float | None = currency_analysis.monthly_allowance
+    if tuition is None and currency_analysis.tuition_currency_notes:
+        tuition = "; ".join(currency_analysis.tuition_currency_notes)[:240]
 
     benefits: list[str] = []
     benefit_checks: tuple[tuple[str, str], ...] = (
         (
-            r"monthly\s+stipend|monthly\s+living\s+expenses|living\s+allowance|"
-            r"subsistence\s+allowances?",
+            r"monthly\s+(?:living\s+)?(?:allowance|stipend|expenses)|living\s+allowance|"
+            r"subsistence\s+allowances?|elaun\s+(?:sara\s+hidup\s+)?bulanan|"
+            r"每月(?:津贴|津貼|生活费|生活費|补助|補助)",
             "Monthly living allowance / stipend",
         ),
         (
@@ -530,43 +1680,10 @@ def _extract_coverage(body: str) -> ExtractedCoverageDetails | None:
         if re.search(pattern, lowered) and label not in benefits:
             benefits.append(label)
 
-    bond_required: bool | None = None
-    bond_years: int | None = None
-    bond_summary: str | None = None
-
-    bond_years_match = re.search(
-        r"(?:service\s+bond|bond(?:\s+period)?|bonded|ikatan\s+perjanjian)"
-        r"[^.\n]{0,45}?(?P<yrs>\d{1,2})\s*(?:-|\s)?years?"
-        r"|(?P<yrs_pre>\d{1,2})\s*(?:-|\s)?year\s+(?:service\s+)?bond",
-        body,
-        re.IGNORECASE,
-    )
-    if bond_years_match:
-        raw_yrs = bond_years_match.group("yrs") or bond_years_match.group("yrs_pre")
-        if raw_yrs:
-            parsed_yrs = int(raw_yrs)
-            if 1 <= parsed_yrs <= 15:
-                bond_years = parsed_yrs
-        bond_required = True
-        bond_summary = _expand_to_unique_sentence(body, *bond_years_match.span())
-    elif re.search(r"\bno\s+(?:service\s+)?bond\b|\bbond-free\b|\btanpa\s+ikatan\b", lowered):
-        bond_required = False
-        bond_summary = "No service bond required."
-    elif re.search(r"bond\s+serving\s+institutions?", lowered):
-        bond_required = True
-        bond_summary = (
-            "Service bond with Khazanah-linked / Government-linked / approved institutions."
-        )
-    elif re.search(r"\bservice\s+bond\b|\bbond\s+agreement\b|\bikatan\s+perjanjian\b", lowered):
-        bond_required = True
-        m_bond = re.search(
-            r"\b(?:service\s+bond|bond\s+agreement|ikatan\s+perjanjian)\b", body, re.IGNORECASE
-        )
-        bond_summary = (
-            _expand_to_unique_sentence(body, *m_bond.span())
-            if m_bond
-            else "Service bond applies upon completion of studies."
-        )
+    bond_analysis = analyze_bond_evidence(body)
+    bond_required = bond_analysis.bond_required
+    bond_years = bond_analysis.bond_years
+    bond_summary = bond_analysis.bond_summary
 
     where_match = re.search(r"Where\s+To\s+Study\s*\n+([^\n]{3,140})", body, re.IGNORECASE)
     notes = f"Study location: {where_match.group(1).strip()}" if where_match else None
@@ -581,16 +1698,28 @@ def _extract_coverage(body: str) -> ExtractedCoverageDetails | None:
     if summary is None:
         if has_full:
             summary = "Full scholarship coverage"
-        elif tuition or benefits:
+        elif tuition or benefits or monthly_allowance is not None:
             summary = "Scholarship funding"
 
-    if not any((summary, tuition, benefits, notes, bond_summary, currency)):
+    if not any(
+        (
+            summary,
+            tuition,
+            monthly_allowance is not None,
+            benefits,
+            notes,
+            bond_summary,
+            currency,
+            bond_required is not None,
+        )
+    ):
         return None
 
     return ExtractedCoverageDetails(
         summary=summary,
         currency=currency,
         tuition=tuition,
+        monthly_allowance=monthly_allowance,
         other_benefits=benefits,
         bond_required=bond_required,
         bond_years=bond_years,
@@ -608,6 +1737,19 @@ def _merge_coverage(
     if secondary is None:
         return primary
     merged_benefits = list(dict.fromkeys([*primary.other_benefits, *secondary.other_benefits]))
+    merged_bond_required = (
+        primary.bond_required if primary.bond_required is not None else secondary.bond_required
+    )
+    if merged_bond_required is False:
+        merged_bond_years = None
+    else:
+        merged_bond_years = (
+            primary.bond_years if primary.bond_years is not None else secondary.bond_years
+        )
+    if primary.currency and secondary.currency and primary.currency != secondary.currency:
+        merged_currency = None
+    else:
+        merged_currency = primary.currency or secondary.currency
     return primary.model_copy(
         update={
             "summary": primary.summary or secondary.summary,
@@ -622,16 +1764,10 @@ def _merge_coverage(
                 if primary.monthly_stipend is not None
                 else secondary.monthly_stipend
             ),
-            "currency": primary.currency or secondary.currency,
+            "currency": merged_currency,
             "other_benefits": merged_benefits,
-            "bond_required": (
-                primary.bond_required
-                if primary.bond_required is not None
-                else secondary.bond_required
-            ),
-            "bond_years": (
-                primary.bond_years if primary.bond_years is not None else secondary.bond_years
-            ),
+            "bond_required": merged_bond_required,
+            "bond_years": merged_bond_years,
             "bond_summary": primary.bond_summary or secondary.bond_summary,
             "notes": primary.notes or secondary.notes,
         }
@@ -735,7 +1871,95 @@ def _expand_to_unique_sentence(body: str, start: int, end: int, *, max_len: int 
     return excerpt or body[start:end].strip()
 
 
+_ELIGIBILITY_LEVEL_CUE_RE = re.compile(
+    r"\b(?:open\s+(?:only\s+)?to|eligible(?:\s+to\s+apply)?|"
+    r"restricted\s+to|limited\s+to|exclusively\s+for|"
+    r"(?:may|can|are\s+invited\s+to|are\s+encouraged\s+to)\s+apply\b|"
+    r"(?:applicants?|candidates?)\s+must\s+be|"
+    r"pursue|pursuing|degree\s+programme|"
+    r"(?:scholarship|award|grant|bursary|fellowship|programme|program|funding|sponsorship)"
+    r"\s+(?:programme|is\s+for|for)\b|"
+    r"(?:pre-?university|foundation|diploma|undergraduate|postgraduate|bachelor'?s?|master'?s?|phd)"
+    r"(?:\s+(?:students?|applicants?|candidates?))?\s+only\b"
+    r"(?!\s+(?:need|have|must|are\s+required|serve|complete|fulfil|fulfill)\b)|"
+    r"terbuka\s+kepada|hanya\s+untuk|terhad\s+kepada|pemohon\s+mesti)\b|仅限|僅限|面向",
+    re.IGNORECASE,
+)
+
+
+_BOND_SUBJECT_RESTRICTION_RE = re.compile(
+    r"\b(?:(?:service\s+)?bond(?:\s+(?:obligation|requirement|period|duration|term))?|"
+    r"service\s+obligation)\s+"
+    r"(?:(?:is|are|shall\s+be|will\s+be)\s+)?"
+    r"(?:restricted\s+to|limited\s+to|exclusively\s+for|"
+    r"applicable\s+(?:only\s+)?to|applies\s+(?:only\s+)?to|apply\s+(?:only\s+)?to|"
+    r"imposed\s+(?:only\s+)?on|required\s+(?:only\s+)?(?:for|of))\b|"
+    r"\bikatan\s+(?:perkhidmatan|perjanjian|kontrak)\s+(?:adalah\s+)?"
+    r"(?:terhad\s+kepada|hanya\s+(?:untuk|terpakai\s+kepada))\b|"
+    r"(?:服务合约|服務合約|服务协议|服務協議)\s*(?:仅适用于|僅適用於|仅限于|僅限於)",
+    re.IGNORECASE,
+)
+_INDEPENDENT_APPLICATION_ELIGIBILITY_RE = re.compile(
+    r"\b(?:(?:may|can|are\s+invited\s+to|are\s+encouraged\s+to)\s+apply|"
+    r"open\s+(?:only\s+)?to|eligible\s+to\s+apply|"
+    r"(?:applicants?|candidates?)\s+must\s+be|"
+    r"(?:scholarship|award|grant|bursary|fellowship|programme|program)"
+    r"\s+(?:is\s+)?(?:restricted\s+to|limited\s+to|exclusively\s+for|for))\b",
+    re.IGNORECASE,
+)
+
+
+def is_bond_schedule_only_sentence(sentence: str) -> bool:
+    """
+    Return True when a sentence describes service bond durations/obligations (e.g.
+    'Service bond — Undergraduate: 2 years, postgraduate: 3 years.' or
+    'The service bond is restricted to undergraduate students.') rather than
+    stating programme or applicant study-level eligibility.
+    """
+    if not sentence or not sentence.strip():
+        return False
+    if _BOND_SUBJECT_RESTRICTION_RE.search(
+        sentence
+    ) and not _INDEPENDENT_APPLICATION_ELIGIBILITY_RE.search(sentence):
+        return True
+    if _ELIGIBILITY_LEVEL_CUE_RE.search(sentence):
+        return False
+    if _BOND_SECTION_HEADER_ONLY_RE.match(sentence.strip()):
+        return True
+    if _BOND_MENTION_RE.search(sentence):
+        return True
+    return False
+
+
+def _strip_bond_schedule_lines(body: str) -> str:
+    """Remove bond-schedule sentences/sections so bond duration labels do not create eligibility."""
+    kept_lines: list[str] = []
+    in_bond_section = False
+    for raw_line in body.splitlines():
+        line = raw_line.strip()
+        if not line:
+            in_bond_section = False
+            kept_lines.append("")
+            continue
+        if _BOND_SECTION_HEADER_ONLY_RE.match(line):
+            in_bond_section = True
+            continue
+        if _FUNDING_SECTION_HEADING_RE.match(line) or _NON_FUNDING_SECTION_HEADING_RE.match(line):
+            in_bond_section = False
+            kept_lines.append(raw_line)
+            continue
+        if in_bond_section:
+            if _COORDINATED_YEAR_RE.search(line) and not _ELIGIBILITY_LEVEL_CUE_RE.search(line):
+                continue
+            in_bond_section = False
+        kept_sents = [s for s in _iter_sentences(line) if not is_bond_schedule_only_sentence(s)]
+        if kept_sents:
+            kept_lines.append(" ".join(kept_sents))
+    return "\n".join(kept_lines)
+
+
 def _extract_study_levels(body: str) -> ExtractedRequirement | None:
+    filtered_body = _strip_bond_schedule_lines(body)
     levels: list[str] = []
     first_spans: list[tuple[int, int]] = []
 
@@ -755,17 +1979,26 @@ def _extract_study_levels(body: str) -> ExtractedRequirement | None:
         ),
         (
             "Postgraduate",
-            r"(?:Master['’]s\s+Degree|Postgraduate\s+(?:study|studies|degree|programmes?|awards?)|"
+            r"(?:Master['’]s\s+Degree|"
+            r"Postgraduate\s+(?:study|studies|degree|programmes?|awards?|students?|applicants?|candidates?)|"
             r"Masters\s+Programme|Doctoral\s+Degree|\bPhD\b|pascasiswazah|"
             r"硕士|碩士|博士|研究生)",
         ),
     )
 
     for canonical, pattern in level_patterns:
-        match = re.search(pattern, body, re.IGNORECASE)
+        match = re.search(pattern, filtered_body, re.IGNORECASE)
         if match and canonical not in levels:
             levels.append(canonical)
-            first_spans.append(match.span())
+            sent_in_filtered = extract_full_sentence_for_span(
+                filtered_body, match.start(), match.end()
+            )
+            sent_pos = body.find(sent_in_filtered) if sent_in_filtered else -1
+            if sent_pos >= 0:
+                first_spans.append((sent_pos, sent_pos + len(sent_in_filtered)))
+            else:
+                orig_match = re.search(pattern, body, re.IGNORECASE)
+                first_spans.append(orig_match.span() if orig_match else match.span())
 
     if not levels:
         return None
@@ -777,7 +2010,7 @@ def _extract_study_levels(body: str) -> ExtractedRequirement | None:
     )
     best_excerpt: str | None = None
     fallback_excerpt: str | None = None
-    for raw_line in body.splitlines():
+    for raw_line in filtered_body.splitlines():
         line = raw_line.strip()
         if not line or len(line) > 360:
             continue
@@ -899,18 +2132,169 @@ def is_cgpa_negated_or_waived(sentence: str) -> bool:
 
 
 _PREFERENCE_ONLY_RE = re.compile(
-    r"\b(?:preference\s+(?:is\s+)?given|gives?\s+preference|priority\s+(?:is\s+)?given|"
-    r"gives?\s+priority|(?:is|are)\s+preferred|preferred\s+for|strongly\s+preferred|"
-    r"added\s+advantage|an\s+advantage)\b|"
-    r"\b(?:keutamaan\s+(?:diberi|diberikan)|diberi(?:kan)?\s+keutamaan|diutamakan)\b|"
-    r"优先考虑|優先考慮|优先录取|優先錄取",
+    r"\b(?:preference\s+(?:is\s+|will\s+be\s+)?given|gives?\s+preference|"
+    r"priority\s+(?:is\s+|will\s+be\s+)?given|gives?\s+priority|"
+    r"given\s+(?:preference|priority)|receives?\s+(?:preference|priority)|"
+    r"(?:is|are|will\s+be|be)\s+preferred|preferred\s+for|strongly\s+preferred|"
+    r"preferential|added\s+advantage|an\s+advantage)\b|"
+    r"\b(?:keutamaan\s+(?:akan\s+)?(?:diberi|diberikan)|diberi(?:kan)?\s+keutamaan|diutamakan)\b|"
+    r"(?:将|將|会|會)?(?:被)?(?:优先考虑|優先考慮|优先录取|優先錄取|优先入选|優先入選)|"
+    r"(?:者|为|為)优先|(?:者|为|為)優先",
     re.IGNORECASE,
 )
 
+# Clause boundary matcher: preserves numbers (RM1,500), logical alternatives (or / atau),
+# and field lists (Engineering and Computer Science) while separating independent clauses
+# regardless of incidental comma punctuation.
+_CLAUSE_SPLIT_RE = re.compile(
+    r"(?:[;；]\s*|"
+    r",(?!\d)\s*(?=(?:and|but|however|while|whereas|although|though|yet|"
+    r"with\s+(?:preference|priority)\b|"
+    r"dan|tetapi|namun|manakala|walau\s+bagaimanapun)\b)|"
+    r"\s+(?=(?:but|however|whereas|while|with\s+(?:preference|priority)\b|"
+    r"tetapi|namun|manakala|walau\s+bagaimanapun)\b)|"
+    r"\s+(?=and\s+(?:(?:preference|priority)\b|"
+    r"(?:those|they|individuals?|persons?)\b|"
+    r"(?:all\s+)?(?:applicants?|candidates?|students?|recipients?|scholars?)\b|"
+    r"(?:a\s+)?(?:minimum\s+)?(?:cgpa|pngk)\b|"
+    r"(?:monthly\s+)?(?:household|family)\s+income\b|"
+    r"(?:monthly|annual)\s+(?:allowance|stipend|funding|grant|award|support)\b|"
+    r"(?:application|processing|registration|admin(?:istrative)?|exam(?:ination)?)\s+fees?\b|"
+    r"tuition\b|funding\b|(?:service\s+)?bond\b|"
+    r"(?:a\s+)?\d{1,2}\s*(?:-|\s)?years?\b|"
+    r"(?:overseas|local|undergraduate|postgraduate)\s+(?:students?|recipients?)\b))|"
+    r"\s+(?=dan\s+(?:keutamaan|diberi(?:kan)?\s+keutamaan|diutamakan|mereka|pemohon|calon|pelajar|"
+    r"semua|penerima|warganegara|pendapatan|elaun|yuran|pembiayaan|ikatan|PNGK|CGPA|\d{1,2}\s+tahun)\b)|"
+    r"[，]\s*|"
+    r",(?!\d)\s*(?=(?:但|但是|不过|不過|并且|並且|并|並|且|优先|優先))|"
+    r"(?=(?:但|但是|不过|不過|并且|並且|并优先|並優先|且优先|且優先|并给予优先|並給予優先)))",
+    re.IGNORECASE,
+)
+_INDEPENDENT_CLAUSE_PREDICATE_RE = re.compile(
+    r"\b(?:must|shall|should|have|has|hold|possess|obtain|achieve|meet|"
+    r"is|are|be|required|mandatory|preferred|given|exceed|below|above|"
+    r"mesti|wajib|perlu|mempunyai|diutamakan|diberikan|diperlukan)\b|[:：]|"
+    r"必须|必須|须|須|需|拥有|擁有|优先|優先",
+    re.IGNORECASE,
+)
+_UNSPLIT_AND_CONJ_RE = re.compile(r"\s+(?=(?:and|dan)\s+)", re.IGNORECASE)
+
+
+def _split_independent_and_clauses(
+    sentence: str,
+    start: int,
+    end: int,
+) -> list[tuple[int, int, str]]:
+    """
+    Split a remaining span at `and`/`dan` only when both sides form complete independent clauses
+    (each has a finite predicate or key-value marker), keeping compound noun phrases such as
+    'Engineering and Computer Science are preferred' intact.
+    """
+    chunk = sentence[start:end]
+    for m in _UNSPLIT_AND_CONJ_RE.finditer(chunk):
+        left = chunk[: m.start()].strip()
+        right = chunk[m.end() :].strip()
+        if (
+            left
+            and right
+            and _INDEPENDENT_CLAUSE_PREDICATE_RE.search(left)
+            and _INDEPENDENT_CLAUSE_PREDICATE_RE.search(right)
+        ):
+            left_lead = len(chunk[: m.start()]) - len(chunk[: m.start()].lstrip())
+            left_trail = len(chunk[: m.start()]) - len(chunk[: m.start()].rstrip())
+            left_span = (start + left_lead, start + m.start() - left_trail, left)
+            right_spans = _split_independent_and_clauses(sentence, start + m.end(), end)
+            return [left_span, *right_spans]
+    stripped = chunk.strip()
+    if not stripped:
+        return []
+    lead = len(chunk) - len(chunk.lstrip())
+    trail = len(chunk) - len(chunk.rstrip())
+    return [(start + lead, end - trail, stripped)]
+
+
+def split_clauses(sentence: str) -> list[tuple[int, int, str]]:
+    """
+    Split a sentence into `(start, end, clause_text)` spans at genuine clause boundaries
+    without splitting numbers, `or`/`atau` qualification alternatives, or compound noun phrases.
+    """
+    if not sentence:
+        return []
+    raw_clauses: list[tuple[int, int, str]] = []
+    cur = 0
+    for m in _CLAUSE_SPLIT_RE.finditer(sentence):
+        seg_end = m.start()
+        if seg_end > cur:
+            raw_seg = sentence[cur:seg_end]
+            stripped = raw_seg.strip()
+            if stripped:
+                lead = len(raw_seg) - len(raw_seg.lstrip())
+                trail = len(raw_seg) - len(raw_seg.rstrip())
+                raw_clauses.append((cur + lead, seg_end - trail, stripped))
+        cur = m.end()
+    if cur < len(sentence):
+        raw_tail = sentence[cur:]
+        stripped = raw_tail.strip()
+        if stripped:
+            lead = len(raw_tail) - len(raw_tail.lstrip())
+            trail = len(raw_tail) - len(raw_tail.rstrip())
+            raw_clauses.append((cur + lead, len(sentence) - trail, stripped))
+    if not raw_clauses:
+        return [(0, len(sentence), sentence.strip())]
+
+    clauses: list[tuple[int, int, str]] = []
+    for c_start, c_end, _c_text in raw_clauses:
+        clauses.extend(_split_independent_and_clauses(sentence, c_start, c_end))
+    return clauses or [(0, len(sentence), sentence.strip())]
+
+
+def extract_clause_for_span(sentence: str, rel_start: int, rel_end: int) -> str:
+    """Return the enclosing clause inside `sentence` covering `[rel_start, rel_end)`."""
+    if not sentence:
+        return ""
+    clauses = split_clauses(sentence)
+    for c_start, c_end, c_text in clauses:
+        if c_start <= rel_start and rel_end <= c_end:
+            return c_text
+    # Overlap fallback if span touches boundary punctuation
+    best = max(
+        clauses,
+        key=lambda item: max(0, min(rel_end, item[1]) - max(rel_start, item[0])),
+    )
+    return best[2]
+
+
+def is_clause_preference_only(clause: str) -> bool:
+    """Return True when a single clause expresses a non-mandatory preference or priority cue."""
+    return bool(clause and _PREFERENCE_ONLY_RE.search(clause))
+
+
+def is_span_preference_only(sentence: str, rel_start: int, rel_end: int) -> bool:
+    """Return True only when the clause containing `[rel_start, rel_end)` is preference-only."""
+    if not sentence:
+        return False
+    return is_clause_preference_only(extract_clause_for_span(sentence, rel_start, rel_end))
+
+
+def extract_preference_clauses(sentence: str) -> list[str]:
+    """Return verbatim preference-only clauses from a sentence."""
+    if not sentence or not _PREFERENCE_ONLY_RE.search(sentence):
+        return []
+    clauses = split_clauses(sentence)
+    if len(clauses) == 1:
+        return [sentence.strip()]
+    return [c_text for _, _, c_text in clauses if is_clause_preference_only(c_text)]
+
 
 def is_preference_only(sentence: str) -> bool:
-    """Return True when a sentence expresses a non-mandatory preference or priority cue."""
-    return bool(sentence and _PREFERENCE_ONLY_RE.search(sentence))
+    """
+    Return True when a sentence expresses only a non-mandatory preference or priority cue
+    (single-clause preference, or every clause is preference-only).
+    """
+    if not sentence or not _PREFERENCE_ONLY_RE.search(sentence):
+        return False
+    clauses = split_clauses(sentence)
+    return all(is_clause_preference_only(c_text) for _, _, c_text in clauses)
 
 
 def is_unrepresentable_cgpa_alternative(sentence: str) -> bool:
@@ -955,6 +2339,11 @@ def _extract_nationality(body: str) -> ExtractedRequirement | None:
         for match in re.finditer(pattern, body, re.IGNORECASE):
             full_sentence = extract_full_sentence_for_span(body, *match.span())
             if is_nationality_negated_or_waived(full_sentence):
+                continue
+            sent_pos = full_sentence.find(match.group(0))
+            if sent_pos >= 0 and is_span_preference_only(
+                full_sentence, sent_pos, sent_pos + len(match.group(0))
+            ):
                 continue
             return ExtractedRequirement(
                 type=RequirementType.NATIONALITY,
@@ -1014,6 +2403,15 @@ _SCOPED_CGPA_PATTERNS: tuple[re.Pattern[str], ...] = (
         r"[^\n.;]{0,70}",
         re.IGNORECASE,
     ),
+    re.compile(
+        r"(?:至少|最低|不低于|不低於)\s*(?P<val>[0-4]\.\d{1,2})\s*(?:的\s*)?(?:CGPA|PNGK)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:CGPA|PNGK)\s*(?:至少|最低|不低于|不低於|须达|須達|需达|需達)\s*(?:为|為)?\s*"
+        r"(?P<val>[0-4]\.\d{1,2})",
+        re.IGNORECASE,
+    ),
 )
 _SCOPED_AGE_RE = re.compile(
     r"(?P<op>Not\s+exceeding|Not\s+more\s+than|No\s+more\s+than|At\s+most|Maximum(?:\s+age)?(?:\s+of)?|"
@@ -1041,8 +2439,9 @@ _SCOPED_INCOME_RE = re.compile(
     r"below|under|less\s+than|tidak\s+melebihi|maksimum|di\s+bawah|kurang\s+daripada)\s+"
     r"(?:monthly\s+)?(?:household|family)\s+income(?:\s+of)?|"
     r"(?:monthly\s+)?(?:household|family)\s+income(?:\s+must\s+be)?\s+"
-    r"(?P<op_post>not\s+exceeding|not\s+more\s+than|no\s+more\s+than|at\s+most|maximum(?:\s+of)?|"
-    r"below|under|less\s+than|of\s+at\s+most)|"
+    r"(?P<op_post>must\s+not\s+exceed|shall\s+not\s+exceed|should\s+not\s+exceed|"
+    r"cannot\s+exceed|not\s+exceeding|not\s+more\s+than|no\s+more\s+than|at\s+most|"
+    r"maximum(?:\s+of)?|below|under|less\s+than|of\s+at\s+most)|"
     r"pendapatan\s+(?:isi\s+rumah|keluarga)(?:\s+bulanan)?\s+"
     r"(?P<op_bm>tidak\s+melebihi|tidak\s+lebih\s+daripada|maksimum|di\s+bawah|kurang\s+daripada))"
     r"[^\n.;0-9]{0,20}?(?:RM|MYR)\s*(?P<amount>\d{1,3}(?:,\d{3})+|\d{3,6})(?:\.\d{1,2})?"
@@ -1160,11 +2559,17 @@ def _extract_scoped_requirements(
                 full_sentence = extract_full_sentence_for_span(body, abs_start, abs_end)
                 if is_cgpa_negated_or_waived(full_sentence):
                     continue
-                if is_preference_only(full_sentence):
+                sent_rel = full_sentence.find(raw_excerpt)
+                enclosing_clause = (
+                    extract_clause_for_span(full_sentence, sent_rel, sent_rel + len(raw_excerpt))
+                    if sent_rel >= 0
+                    else full_sentence
+                )
+                if is_clause_preference_only(enclosing_clause):
                     if ambiguous_out is not None:
                         ambiguous_out.append(
                             ExtractedAmbiguousCondition(
-                                source_excerpt=full_sentence,
+                                source_excerpt=enclosing_clause,
                                 reason=(
                                     "CGPA threshold is stated as a preference rather than a "
                                     "mandatory eligibility requirement."
@@ -1300,8 +2705,30 @@ def _extract_scoped_requirements(
         # 4. Monthly household income cap (skip annual income statements to avoid unit errors)
         for match in _SCOPED_INCOME_RE.finditer(sec_text):
             abs_start, abs_end = sec_offset + match.start(), sec_offset + match.end()
+            full_sentence = extract_full_sentence_for_span(body, abs_start, abs_end)
+            raw_match = match.group(0).strip()
+            sent_rel = full_sentence.find(raw_match)
+            enclosing_clause = (
+                extract_clause_for_span(full_sentence, sent_rel, sent_rel + len(raw_match))
+                if sent_rel >= 0
+                else full_sentence
+            )
+            if is_clause_preference_only(enclosing_clause):
+                if ambiguous_out is not None:
+                    ambiguous_out.append(
+                        ExtractedAmbiguousCondition(
+                            source_excerpt=enclosing_clause,
+                            reason=(
+                                "Household income condition is stated as a preference rather than "
+                                "a mandatory eligibility requirement."
+                            ),
+                            suggested_type=RequirementType.HOUSEHOLD_INCOME_MAX,
+                            study_level_scope=sec_scope,
+                        )
+                    )
+                continue
             excerpt = _expand_to_unique_sentence(body, abs_start, abs_end)
-            if _ANNUAL_INCOME_GUARD_RE.search(excerpt):
+            if _ANNUAL_INCOME_GUARD_RE.search(enclosing_clause):
                 continue
             amount = float(match.group("amount").replace(",", ""))
             if amount <= 0:
@@ -1427,23 +2854,29 @@ def _normalize_field_name(raw: str) -> str:
 
 
 def _extract_state_of_origin(body: str) -> ExtractedRequirement | None:
-    match = _STATE_ORIGIN_RE.search(body)
-    if not match:
-        return None
-    raw_state = match.group("state").strip().casefold()
-    canonical = next(
-        (s for s in _MALAYSIAN_STATES if s.casefold() == raw_state), match.group("state")
-    )
-    return ExtractedRequirement(
-        type=RequirementType.STATE_OF_ORIGIN,
-        operator=RequirementOperator.EQ,
-        value=canonical,
-        is_mandatory=True,
-        is_subjective=False,
-        source_excerpt=_expand_to_unique_sentence(body, *match.span()),
-        study_level_scope=None,
-        confidence=ConfidenceLevel.HIGH,
-    )
+    for match in _STATE_ORIGIN_RE.finditer(body):
+        full_sentence = extract_full_sentence_for_span(body, *match.span())
+        raw_match = match.group(0)
+        sent_rel = full_sentence.find(raw_match)
+        if sent_rel >= 0 and is_span_preference_only(
+            full_sentence, sent_rel, sent_rel + len(raw_match)
+        ):
+            continue
+        raw_state = match.group("state").strip().casefold()
+        canonical = next(
+            (s for s in _MALAYSIAN_STATES if s.casefold() == raw_state), match.group("state")
+        )
+        return ExtractedRequirement(
+            type=RequirementType.STATE_OF_ORIGIN,
+            operator=RequirementOperator.EQ,
+            value=canonical,
+            is_mandatory=True,
+            is_subjective=False,
+            source_excerpt=_expand_to_unique_sentence(body, *match.span()),
+            study_level_scope=None,
+            confidence=ConfidenceLevel.HIGH,
+        )
+    return None
 
 
 def _extract_stem_and_field(body: str) -> list[ExtractedRequirement]:
@@ -1597,6 +3030,31 @@ def _extract_ambiguous_conditions(
                         reason=reason,
                         suggested_type=suggested_type,
                         study_level_scope=scope,
+                    )
+                )
+
+        # Preserve preference/priority clauses separately for administrator review
+        for sentence in _iter_sentences(sec_text):
+            for pref_clause in extract_preference_clauses(sentence):
+                norm_clause = " ".join(pref_clause.casefold().split())
+                pkey = (f"pref:{norm_clause}", tuple(sec_scope or ()))
+                if pkey in seen_keys:
+                    continue
+                seen_keys.add(pkey)
+                suggested = (
+                    RequirementType.ACADEMIC_CGPA
+                    if re.search(r"\b(?:cgpa|pngk)\b", pref_clause, re.IGNORECASE)
+                    else RequirementType.SUBJECTIVE_REQUIREMENT
+                )
+                conditions.append(
+                    ExtractedAmbiguousCondition(
+                        source_excerpt=pref_clause,
+                        reason=(
+                            "Preference or priority condition preserved for administrator review "
+                            "rather than converted into a mandatory eligibility rule."
+                        ),
+                        suggested_type=suggested,
+                        study_level_scope=sec_scope,
                     )
                 )
 
@@ -2037,6 +3495,7 @@ def extract_structured_deterministically(
         ambiguous_conditions = all_ambiguous
         required_documents = [docs_by_name[name] for name in ordered_doc_names]
         warnings: list[ExtractionWarning] = list(conflict_warnings)
+        coverage_text_for_checks = snapshot_text
     else:
         body = _strip_boilerplate(snapshot_text)
         title = _extract_title(body)
@@ -2056,6 +3515,100 @@ def extract_structured_deterministically(
             include_study_level=True,
         )
         warnings = []
+        coverage_text_for_checks = body
+
+    # Surface funding currency conflicts and conditional/conflicting bond wording for admin review
+    curr_analysis = extract_funding_currency_evidence(coverage_text_for_checks)
+    if curr_analysis.has_conflict:
+        if coverage is not None and coverage.currency is not None:
+            coverage = coverage.model_copy(update={"currency": None})
+        warnings.append(
+            ExtractionWarning(
+                code="EXTRACTION_DISAGREEMENT",
+                severity="warning",
+                field="coverage.currency",
+                message=(
+                    curr_analysis.conflict_reason
+                    or (
+                        "Multiple funding currencies detected "
+                        f"({', '.join(curr_analysis.funding_currencies)}); "
+                        "currency left unspecified for administrator review."
+                    )
+                ),
+            )
+        )
+        if curr_analysis.tuition_currency_notes:
+            existing_ambig_excerpts = {
+                " ".join(c.source_excerpt.casefold().split()) for c in ambiguous_conditions
+            }
+            for t_note in curr_analysis.tuition_currency_notes:
+                norm_t = " ".join(t_note.casefold().split())
+                if norm_t and norm_t not in existing_ambig_excerpts:
+                    existing_ambig_excerpts.add(norm_t)
+                    ambiguous_conditions.append(
+                        ExtractedAmbiguousCondition(
+                            source_excerpt=t_note,
+                            reason=(
+                                "Component-specific tuition currency preserved separately because "
+                                "a single global currency cannot safely represent all financial "
+                                "components."
+                            ),
+                            suggested_type=RequirementType.SUBJECTIVE_REQUIREMENT,
+                        )
+                    )
+
+    bond_analysis = analyze_bond_evidence(coverage_text_for_checks)
+    if bond_analysis.has_duration_conflict:
+        if coverage is not None and coverage.bond_years is not None:
+            coverage = coverage.model_copy(update={"bond_years": None})
+        warnings.append(
+            ExtractionWarning(
+                code="EXTRACTION_DISAGREEMENT",
+                severity="warning",
+                field="coverage.bond_years",
+                message=(
+                    "Multiple or category-scoped service bond durations detected; "
+                    "general bond duration left unresolved for administrator review."
+                ),
+            )
+        )
+    if bond_analysis.is_conditional or bond_analysis.conditional_excerpts:
+        if bond_analysis.is_conditional:
+            if coverage is not None and (
+                coverage.bond_required is not None or coverage.bond_years is not None
+            ):
+                coverage = coverage.model_copy(update={"bond_required": None, "bond_years": None})
+            if not bond_analysis.has_duration_conflict:
+                warnings.append(
+                    ExtractionWarning(
+                        code="BOND_CLARIFICATION_REQUIRED",
+                        severity="warning",
+                        field="coverage.bond",
+                        message=(
+                            "Conditional, optional, exception-qualified, or waivable service bond "
+                            "wording detected; administrator clarification required before "
+                            "publishing bond status."
+                        ),
+                    )
+                )
+        existing_ambig_excerpts = {
+            " ".join(c.source_excerpt.casefold().split()) for c in ambiguous_conditions
+        }
+        for b_excerpt in bond_analysis.conditional_excerpts:
+            norm_b = " ".join(b_excerpt.casefold().split())
+            if norm_b and norm_b not in existing_ambig_excerpts:
+                existing_ambig_excerpts.add(norm_b)
+                ambiguous_conditions.append(
+                    ExtractedAmbiguousCondition(
+                        source_excerpt=b_excerpt,
+                        reason=(
+                            "Conditional, scoped, optional, or qualified service bond arrangement "
+                            "preserved for administrator review rather than flattened to an "
+                            "unconditional fixed rule."
+                        ),
+                        suggested_type=RequirementType.SUBJECTIVE_REQUIREMENT,
+                    )
+                )
 
     if cycle_res.cycle_status == CycleStatus.RECURRING_NO_EXACT_DATE:
         warnings.append(

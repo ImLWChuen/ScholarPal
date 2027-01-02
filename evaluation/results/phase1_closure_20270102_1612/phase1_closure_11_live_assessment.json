@@ -1,0 +1,826 @@
+{
+  "model": "qwen2.5:7b-instruct",
+  "base_url": "http://127.0.0.1:11434",
+  "settings": {
+    "temperature": 0,
+    "max_retries": 2,
+    "timeout_seconds": 30,
+    "use_focused_schema": true,
+    "fallback_on_llm_error": false,
+    "use_source_provider": false
+  },
+  "total_cases": 11,
+  "deterministic_passed": 11,
+  "live_hybrid_passed": 11,
+  "eligibility_preservation_failures": 0,
+  "bond_only_false_positives": 0,
+  "extraction_or_schema_errors": 0,
+  "cases": [
+    {
+      "case_id": "SL-ELIG-01",
+      "group": "genuine_eligibility",
+      "input": "Example Education Scholarship\nExample Foundation\nIntake: 2026.\n\nEligibility\nOnly undergraduate students may apply and must sign a service bond.",
+      "expected_study_level": "Undergraduate",
+      "expected_bond_required": null,
+      "expected_bond_years": null,
+      "expected_desc": "Preserve mandatory Undergraduate eligibility alongside service bond.",
+      "deterministic": {
+        "requirements": [
+          {
+            "type": "study_level",
+            "operator": "in",
+            "value": [
+              "Undergraduate"
+            ],
+            "is_mandatory": true,
+            "is_subjective": false,
+            "source_excerpt": "Only undergraduate students may apply and must sign a service bond.",
+            "study_level_scope": null
+          }
+        ],
+        "study_level_requirements": [
+          {
+            "operator": "in",
+            "value": [
+              "Undergraduate"
+            ],
+            "is_mandatory": true,
+            "source_excerpt": "Only undergraduate students may apply and must sign a service bond."
+          }
+        ],
+        "bond_required": null,
+        "bond_years": null,
+        "bond_summary": null,
+        "warnings": [
+          {
+            "code": "DEADLINE_MISSING",
+            "field": "deadline",
+            "message": "Exact closing date is not stated in the captured snapshot."
+          }
+        ],
+        "ambiguous_conditions": []
+      },
+      "deterministic_pass": true,
+      "deterministic_note": "Matched expected study_level and bond constraints.",
+      "live_hybrid": {
+        "requirements": [
+          {
+            "type": "study_level",
+            "operator": "eq",
+            "value": "Undergraduate",
+            "is_mandatory": true,
+            "is_subjective": false,
+            "source_excerpt": "Only undergraduate students may apply",
+            "study_level_scope": null
+          }
+        ],
+        "study_level_requirements": [
+          {
+            "operator": "eq",
+            "value": "Undergraduate",
+            "is_mandatory": true,
+            "source_excerpt": "Only undergraduate students may apply"
+          }
+        ],
+        "bond_required": null,
+        "bond_years": null,
+        "bond_summary": null,
+        "warnings": [
+          {
+            "code": "DEADLINE_MISSING",
+            "field": "deadline",
+            "message": "Exact closing date is not stated in the captured snapshot."
+          }
+        ],
+        "ambiguous_conditions": [
+          {
+            "source_excerpt": "Only undergraduate students may apply and must sign a service bond.",
+            "reason": "Service bond requirement is not a mandatory eligibility condition."
+          }
+        ]
+      },
+      "live_hybrid_pass": true,
+      "live_hybrid_note": "Matched expected study_level and bond constraints.",
+      "error": null,
+      "latency_ms": 20146.1
+    },
+    {
+      "case_id": "SL-ELIG-02",
+      "group": "genuine_eligibility",
+      "input": "Example Education Scholarship\nExample Foundation\nIntake: 2026.\n\nEligibility\nUndergraduate students only, with a two-year service bond.",
+      "expected_study_level": "Undergraduate",
+      "expected_bond_required": null,
+      "expected_bond_years": null,
+      "expected_desc": "Preserve Undergraduate eligibility and 2-year service bond.",
+      "deterministic": {
+        "requirements": [
+          {
+            "type": "study_level",
+            "operator": "in",
+            "value": [
+              "Undergraduate"
+            ],
+            "is_mandatory": true,
+            "is_subjective": false,
+            "source_excerpt": "Undergraduate students only, with a two-year service bond.",
+            "study_level_scope": null
+          }
+        ],
+        "study_level_requirements": [
+          {
+            "operator": "in",
+            "value": [
+              "Undergraduate"
+            ],
+            "is_mandatory": true,
+            "source_excerpt": "Undergraduate students only, with a two-year service bond."
+          }
+        ],
+        "bond_required": true,
+        "bond_years": 2,
+        "bond_summary": "Undergraduate students only, with a two-year service bond.",
+        "warnings": [
+          {
+            "code": "DEADLINE_MISSING",
+            "field": "deadline",
+            "message": "Exact closing date is not stated in the captured snapshot."
+          }
+        ],
+        "ambiguous_conditions": []
+      },
+      "deterministic_pass": true,
+      "deterministic_note": "Matched expected study_level and bond constraints.",
+      "live_hybrid": {
+        "requirements": [
+          {
+            "type": "study_level",
+            "operator": "eq",
+            "value": "Undergraduate",
+            "is_mandatory": true,
+            "is_subjective": false,
+            "source_excerpt": "Undergraduate students only",
+            "study_level_scope": null
+          }
+        ],
+        "study_level_requirements": [
+          {
+            "operator": "eq",
+            "value": "Undergraduate",
+            "is_mandatory": true,
+            "source_excerpt": "Undergraduate students only"
+          }
+        ],
+        "bond_required": true,
+        "bond_years": 2,
+        "bond_summary": "Undergraduate students only, with a two-year service bond.",
+        "warnings": [
+          {
+            "code": "DEADLINE_MISSING",
+            "field": "deadline",
+            "message": "Exact closing date is not stated in the captured snapshot."
+          }
+        ],
+        "ambiguous_conditions": [
+          {
+            "source_excerpt": "with a two-year service bond",
+            "reason": "Service bond is not a mandatory requirement but a condition."
+          }
+        ]
+      },
+      "live_hybrid_pass": true,
+      "live_hybrid_note": "Matched expected study_level and bond constraints.",
+      "error": null,
+      "latency_ms": 7696.5
+    },
+    {
+      "case_id": "SL-ELIG-03",
+      "group": "genuine_eligibility",
+      "input": "Example Education Scholarship\nExample Foundation\nIntake: 2026.\n\nEligibility\nScholarship for undergraduate students with a 2-year bond.",
+      "expected_study_level": "Undergraduate",
+      "expected_bond_required": null,
+      "expected_bond_years": null,
+      "expected_desc": "Preserve Undergraduate programme classification and 2-year service bond.",
+      "deterministic": {
+        "requirements": [
+          {
+            "type": "study_level",
+            "operator": "in",
+            "value": [
+              "Undergraduate"
+            ],
+            "is_mandatory": true,
+            "is_subjective": false,
+            "source_excerpt": "Scholarship for undergraduate students with a 2-year bond.",
+            "study_level_scope": null
+          }
+        ],
+        "study_level_requirements": [
+          {
+            "operator": "in",
+            "value": [
+              "Undergraduate"
+            ],
+            "is_mandatory": true,
+            "source_excerpt": "Scholarship for undergraduate students with a 2-year bond."
+          }
+        ],
+        "bond_required": true,
+        "bond_years": 2,
+        "bond_summary": "Scholarship for undergraduate students with a 2-year bond.",
+        "warnings": [
+          {
+            "code": "DEADLINE_MISSING",
+            "field": "deadline",
+            "message": "Exact closing date is not stated in the captured snapshot."
+          }
+        ],
+        "ambiguous_conditions": []
+      },
+      "deterministic_pass": true,
+      "deterministic_note": "Matched expected study_level and bond constraints.",
+      "live_hybrid": {
+        "requirements": [
+          {
+            "type": "study_level",
+            "operator": "in",
+            "value": [
+              "Undergraduate"
+            ],
+            "is_mandatory": true,
+            "is_subjective": false,
+            "source_excerpt": "Scholarship for undergraduate students with a 2-year bond.",
+            "study_level_scope": null
+          }
+        ],
+        "study_level_requirements": [
+          {
+            "operator": "in",
+            "value": [
+              "Undergraduate"
+            ],
+            "is_mandatory": true,
+            "source_excerpt": "Scholarship for undergraduate students with a 2-year bond."
+          }
+        ],
+        "bond_required": true,
+        "bond_years": 2,
+        "bond_summary": "Scholarship for undergraduate students with a 2-year bond.",
+        "warnings": [
+          {
+            "code": "DEADLINE_MISSING",
+            "field": "deadline",
+            "message": "Exact closing date is not stated in the captured snapshot."
+          }
+        ],
+        "ambiguous_conditions": []
+      },
+      "live_hybrid_pass": true,
+      "live_hybrid_note": "Matched expected study_level and bond constraints.",
+      "error": null,
+      "latency_ms": 4795.9
+    },
+    {
+      "case_id": "SL-ELIG-04",
+      "group": "genuine_eligibility",
+      "input": "Example Education Scholarship\nExample Foundation\nIntake: 2026.\n\nEligibility\nOnly postgraduate applicants may apply and must serve a three-year service bond.",
+      "expected_study_level": "Postgraduate",
+      "expected_bond_required": null,
+      "expected_bond_years": null,
+      "expected_desc": "Preserve Postgraduate eligibility and 3-year service bond.",
+      "deterministic": {
+        "requirements": [
+          {
+            "type": "study_level",
+            "operator": "in",
+            "value": [
+              "Postgraduate"
+            ],
+            "is_mandatory": true,
+            "is_subjective": false,
+            "source_excerpt": "Only postgraduate applicants may apply and must serve a three-year service bond.",
+            "study_level_scope": null
+          }
+        ],
+        "study_level_requirements": [
+          {
+            "operator": "in",
+            "value": [
+              "Postgraduate"
+            ],
+            "is_mandatory": true,
+            "source_excerpt": "Only postgraduate applicants may apply and must serve a three-year service bond."
+          }
+        ],
+        "bond_required": true,
+        "bond_years": 3,
+        "bond_summary": "Only postgraduate applicants may apply and must serve a three-year service bond.",
+        "warnings": [
+          {
+            "code": "DEADLINE_MISSING",
+            "field": "deadline",
+            "message": "Exact closing date is not stated in the captured snapshot."
+          }
+        ],
+        "ambiguous_conditions": []
+      },
+      "deterministic_pass": true,
+      "deterministic_note": "Matched expected study_level and bond constraints.",
+      "live_hybrid": {
+        "requirements": [
+          {
+            "type": "study_level",
+            "operator": "eq",
+            "value": "Postgraduate",
+            "is_mandatory": true,
+            "is_subjective": false,
+            "source_excerpt": "Only postgraduate applicants may apply",
+            "study_level_scope": null
+          }
+        ],
+        "study_level_requirements": [
+          {
+            "operator": "eq",
+            "value": "Postgraduate",
+            "is_mandatory": true,
+            "source_excerpt": "Only postgraduate applicants may apply"
+          }
+        ],
+        "bond_required": true,
+        "bond_years": 3,
+        "bond_summary": "Only postgraduate applicants may apply and must serve a three-year service bond.",
+        "warnings": [
+          {
+            "code": "DEADLINE_MISSING",
+            "field": "deadline",
+            "message": "Exact closing date is not stated in the captured snapshot."
+          }
+        ],
+        "ambiguous_conditions": [
+          {
+            "source_excerpt": "must serve a three-year service bond",
+            "reason": "Service bond is not a direct eligibility requirement but a condition of acceptance."
+          }
+        ]
+      },
+      "live_hybrid_pass": true,
+      "live_hybrid_note": "Matched expected study_level and bond constraints.",
+      "error": null,
+      "latency_ms": 8193.2
+    },
+    {
+      "case_id": "SL-BOND-01",
+      "group": "bond_schedule_only",
+      "input": "Example Education Scholarship\nExample Foundation\nIntake: 2026.\n\nFunding\nService bond — Undergraduate: 2 years, postgraduate: 3 years.",
+      "expected_study_level": null,
+      "expected_bond_required": null,
+      "expected_bond_years": null,
+      "expected_desc": "No study_level requirement; bond_required=True, bond_years=None.",
+      "deterministic": {
+        "requirements": [],
+        "study_level_requirements": [],
+        "bond_required": true,
+        "bond_years": null,
+        "bond_summary": "Service bond — Undergraduate: 2 years, postgraduate: 3 years.",
+        "warnings": [
+          {
+            "code": "EXTRACTION_DISAGREEMENT",
+            "field": "coverage.bond_years",
+            "message": "Multiple or category-scoped service bond durations detected; general bond duration left unresolved for administrator review."
+          },
+          {
+            "code": "DEADLINE_MISSING",
+            "field": "deadline",
+            "message": "Exact closing date is not stated in the captured snapshot."
+          }
+        ],
+        "ambiguous_conditions": [
+          {
+            "source_excerpt": "Service bond — Undergraduate: 2 years, postgraduate: 3 years.",
+            "reason": "Conditional, scoped, optional, or qualified service bond arrangement preserved for administrator review rather than flattened to an unconditional fixed rule."
+          }
+        ]
+      },
+      "deterministic_pass": true,
+      "deterministic_note": "Matched expected study_level and bond constraints.",
+      "live_hybrid": {
+        "requirements": [],
+        "study_level_requirements": [],
+        "bond_required": true,
+        "bond_years": null,
+        "bond_summary": "Service bond — Undergraduate: 2 years, postgraduate: 3 years.",
+        "warnings": [
+          {
+            "code": "EXTRACTION_DISAGREEMENT",
+            "field": "coverage.bond_years",
+            "message": "Multiple or category-scoped service bond durations detected; general bond duration left unresolved for administrator review."
+          },
+          {
+            "code": "DEADLINE_MISSING",
+            "field": "deadline",
+            "message": "Exact closing date is not stated in the captured snapshot."
+          }
+        ],
+        "ambiguous_conditions": [
+          {
+            "source_excerpt": "Service bond — Undergraduate: 2 years, postgraduate: 3 years.",
+            "reason": "Conditional, scoped, optional, or qualified service bond arrangement preserved for administrator review rather than flattened to an unconditional fixed rule."
+          }
+        ]
+      },
+      "live_hybrid_pass": true,
+      "live_hybrid_note": "Matched expected study_level and bond constraints.",
+      "error": null,
+      "latency_ms": 3681.3
+    },
+    {
+      "case_id": "SL-BOND-02",
+      "group": "bond_schedule_only",
+      "input": "Example Education Scholarship\nExample Foundation\nIntake: 2026.\n\nFunding\nUndergraduate students only need to serve a two-year bond.",
+      "expected_study_level": null,
+      "expected_bond_required": null,
+      "expected_bond_years": null,
+      "expected_desc": "No study_level requirement ('only' qualifies bond); bond_required=True, bond_years=2.",
+      "deterministic": {
+        "requirements": [],
+        "study_level_requirements": [],
+        "bond_required": true,
+        "bond_years": 2,
+        "bond_summary": "Undergraduate students only need to serve a two-year bond.",
+        "warnings": [
+          {
+            "code": "DEADLINE_MISSING",
+            "field": "deadline",
+            "message": "Exact closing date is not stated in the captured snapshot."
+          }
+        ],
+        "ambiguous_conditions": []
+      },
+      "deterministic_pass": true,
+      "deterministic_note": "Matched expected study_level and bond constraints.",
+      "live_hybrid": {
+        "requirements": [],
+        "study_level_requirements": [],
+        "bond_required": true,
+        "bond_years": 2,
+        "bond_summary": "Undergraduate students only need to serve a two-year bond.",
+        "warnings": [
+          {
+            "code": "DEADLINE_MISSING",
+            "field": "deadline",
+            "message": "Exact closing date is not stated in the captured snapshot."
+          }
+        ],
+        "ambiguous_conditions": []
+      },
+      "live_hybrid_pass": true,
+      "live_hybrid_note": "Matched expected study_level and bond constraints.",
+      "error": null,
+      "latency_ms": 4044.3
+    },
+    {
+      "case_id": "SL-BOND-03",
+      "group": "bond_schedule_only",
+      "input": "Example Education Scholarship\nExample Foundation\nIntake: 2026.\n\nFunding\nOnly postgraduate recipients are required to complete a three-year service bond.",
+      "expected_study_level": null,
+      "expected_bond_required": null,
+      "expected_bond_years": null,
+      "expected_desc": "No study_level requirement ('only' qualifies bond obligation); bond preserved.",
+      "deterministic": {
+        "requirements": [],
+        "study_level_requirements": [],
+        "bond_required": true,
+        "bond_years": 3,
+        "bond_summary": "Only postgraduate recipients are required to complete a three-year service bond.",
+        "warnings": [
+          {
+            "code": "DEADLINE_MISSING",
+            "field": "deadline",
+            "message": "Exact closing date is not stated in the captured snapshot."
+          }
+        ],
+        "ambiguous_conditions": []
+      },
+      "deterministic_pass": true,
+      "deterministic_note": "Matched expected study_level and bond constraints.",
+      "live_hybrid": {
+        "requirements": [],
+        "study_level_requirements": [],
+        "bond_required": true,
+        "bond_years": 3,
+        "bond_summary": "Only postgraduate recipients are required to complete a three-year service bond.",
+        "warnings": [
+          {
+            "code": "DEADLINE_MISSING",
+            "field": "deadline",
+            "message": "Exact closing date is not stated in the captured snapshot."
+          }
+        ],
+        "ambiguous_conditions": []
+      },
+      "live_hybrid_pass": true,
+      "live_hybrid_note": "Matched expected study_level and bond constraints.",
+      "error": null,
+      "latency_ms": 3486.0
+    },
+    {
+      "case_id": "SL-MIX-01",
+      "group": "mixed_eligibility_and_bond",
+      "input": "Example Education Scholarship\nExample Foundation\nIntake: 2026.\n\nEligibility\nThis scholarship is open only to undergraduate students.\n\nFunding\nService bond — Undergraduate: 2 years, postgraduate: 3 years.",
+      "expected_study_level": "Undergraduate",
+      "expected_bond_required": null,
+      "expected_bond_years": null,
+      "expected_desc": "Undergraduate eligibility preserved without Postgraduate leak; bond_years=None.",
+      "deterministic": {
+        "requirements": [
+          {
+            "type": "study_level",
+            "operator": "in",
+            "value": [
+              "Undergraduate"
+            ],
+            "is_mandatory": true,
+            "is_subjective": false,
+            "source_excerpt": "This scholarship is open only to undergraduate students.",
+            "study_level_scope": null
+          }
+        ],
+        "study_level_requirements": [
+          {
+            "operator": "in",
+            "value": [
+              "Undergraduate"
+            ],
+            "is_mandatory": true,
+            "source_excerpt": "This scholarship is open only to undergraduate students."
+          }
+        ],
+        "bond_required": true,
+        "bond_years": null,
+        "bond_summary": "Service bond — Undergraduate: 2 years, postgraduate: 3 years.",
+        "warnings": [
+          {
+            "code": "EXTRACTION_DISAGREEMENT",
+            "field": "coverage.bond_years",
+            "message": "Multiple or category-scoped service bond durations detected; general bond duration left unresolved for administrator review."
+          },
+          {
+            "code": "DEADLINE_MISSING",
+            "field": "deadline",
+            "message": "Exact closing date is not stated in the captured snapshot."
+          }
+        ],
+        "ambiguous_conditions": [
+          {
+            "source_excerpt": "Service bond — Undergraduate: 2 years, postgraduate: 3 years.",
+            "reason": "Conditional, scoped, optional, or qualified service bond arrangement preserved for administrator review rather than flattened to an unconditional fixed rule."
+          }
+        ]
+      },
+      "deterministic_pass": true,
+      "deterministic_note": "Matched expected study_level and bond constraints.",
+      "live_hybrid": {
+        "requirements": [
+          {
+            "type": "study_level",
+            "operator": "in",
+            "value": [
+              "Undergraduate"
+            ],
+            "is_mandatory": true,
+            "is_subjective": false,
+            "source_excerpt": "This scholarship is open only to undergraduate students.",
+            "study_level_scope": null
+          }
+        ],
+        "study_level_requirements": [
+          {
+            "operator": "in",
+            "value": [
+              "Undergraduate"
+            ],
+            "is_mandatory": true,
+            "source_excerpt": "This scholarship is open only to undergraduate students."
+          }
+        ],
+        "bond_required": true,
+        "bond_years": null,
+        "bond_summary": "Service bond — Undergraduate: 2 years, postgraduate: 3 years.",
+        "warnings": [
+          {
+            "code": "EXTRACTION_DISAGREEMENT",
+            "field": "coverage.bond_years",
+            "message": "Multiple or category-scoped service bond durations detected; general bond duration left unresolved for administrator review."
+          },
+          {
+            "code": "DEADLINE_MISSING",
+            "field": "deadline",
+            "message": "Exact closing date is not stated in the captured snapshot."
+          }
+        ],
+        "ambiguous_conditions": [
+          {
+            "source_excerpt": "Service bond — Undergraduate: 2 years, postgraduate: 3 years.",
+            "reason": "Conditional, scoped, optional, or qualified service bond arrangement preserved for administrator review rather than flattened to an unconditional fixed rule."
+          }
+        ]
+      },
+      "live_hybrid_pass": true,
+      "live_hybrid_note": "Matched expected study_level and bond constraints.",
+      "error": null,
+      "latency_ms": 4670.1
+    },
+    {
+      "case_id": "SL-MIX-02",
+      "group": "mixed_eligibility_and_bond",
+      "input": "Example Education Scholarship\nExample Foundation\nIntake: 2026.\n\nEligibility\nService bond: undergraduate recipients serve 2 years and postgraduate recipients serve 4 years. Only undergraduate students may apply.",
+      "expected_study_level": "Undergraduate",
+      "expected_bond_required": null,
+      "expected_bond_years": null,
+      "expected_desc": "Undergraduate eligibility preserved from apply sentence (not bond schedule); bond_years=None.",
+      "deterministic": {
+        "requirements": [
+          {
+            "type": "study_level",
+            "operator": "in",
+            "value": [
+              "Undergraduate"
+            ],
+            "is_mandatory": true,
+            "is_subjective": false,
+            "source_excerpt": "Only undergraduate students may apply.",
+            "study_level_scope": null
+          }
+        ],
+        "study_level_requirements": [
+          {
+            "operator": "in",
+            "value": [
+              "Undergraduate"
+            ],
+            "is_mandatory": true,
+            "source_excerpt": "Only undergraduate students may apply."
+          }
+        ],
+        "bond_required": true,
+        "bond_years": null,
+        "bond_summary": "Service bond: undergraduate recipients serve 2 years and postgraduate recipients serve 4 years.",
+        "warnings": [
+          {
+            "code": "EXTRACTION_DISAGREEMENT",
+            "field": "coverage.bond_years",
+            "message": "Multiple or category-scoped service bond durations detected; general bond duration left unresolved for administrator review."
+          },
+          {
+            "code": "DEADLINE_MISSING",
+            "field": "deadline",
+            "message": "Exact closing date is not stated in the captured snapshot."
+          }
+        ],
+        "ambiguous_conditions": [
+          {
+            "source_excerpt": "Service bond: undergraduate recipients serve 2 years and postgraduate recipients serve 4 years.",
+            "reason": "Conditional, scoped, optional, or qualified service bond arrangement preserved for administrator review rather than flattened to an unconditional fixed rule."
+          }
+        ]
+      },
+      "deterministic_pass": true,
+      "deterministic_note": "Matched expected study_level and bond constraints.",
+      "live_hybrid": {
+        "requirements": [
+          {
+            "type": "study_level",
+            "operator": "eq",
+            "value": "Undergraduate",
+            "is_mandatory": true,
+            "is_subjective": false,
+            "source_excerpt": "Only undergraduate students may apply.",
+            "study_level_scope": null
+          }
+        ],
+        "study_level_requirements": [
+          {
+            "operator": "eq",
+            "value": "Undergraduate",
+            "is_mandatory": true,
+            "source_excerpt": "Only undergraduate students may apply."
+          }
+        ],
+        "bond_required": true,
+        "bond_years": null,
+        "bond_summary": "Service bond: undergraduate recipients serve 2 years and postgraduate recipients serve 4 years.",
+        "warnings": [
+          {
+            "code": "EXTRACTION_DISAGREEMENT",
+            "field": "coverage.bond_years",
+            "message": "Multiple or category-scoped service bond durations detected; general bond duration left unresolved for administrator review."
+          },
+          {
+            "code": "DEADLINE_MISSING",
+            "field": "deadline",
+            "message": "Exact closing date is not stated in the captured snapshot."
+          }
+        ],
+        "ambiguous_conditions": [
+          {
+            "source_excerpt": "Service bond: undergraduate recipients serve 2 years and postgraduate recipients serve 4 years.",
+            "reason": "Conditional, scoped, optional, or qualified service bond arrangement preserved for administrator review rather than flattened to an unconditional fixed rule."
+          }
+        ]
+      },
+      "live_hybrid_pass": true,
+      "live_hybrid_note": "Matched expected study_level and bond constraints.",
+      "error": null,
+      "latency_ms": 8587.4
+    },
+    {
+      "case_id": "SL-BOND-04",
+      "group": "bond_schedule_only",
+      "input": "Example Education Scholarship\nExample Foundation\nIntake: 2026.\n\nFunding\nThe service bond is restricted to undergraduate students.",
+      "expected_study_level": null,
+      "expected_bond_required": null,
+      "expected_bond_years": null,
+      "expected_desc": "No study_level requirement; bond-subject restriction only.",
+      "deterministic": {
+        "requirements": [],
+        "study_level_requirements": [],
+        "bond_required": null,
+        "bond_years": null,
+        "bond_summary": null,
+        "warnings": [
+          {
+            "code": "DEADLINE_MISSING",
+            "field": "deadline",
+            "message": "Exact closing date is not stated in the captured snapshot."
+          }
+        ],
+        "ambiguous_conditions": []
+      },
+      "deterministic_pass": true,
+      "deterministic_note": "Matched expected study_level and bond constraints.",
+      "live_hybrid": {
+        "requirements": [],
+        "study_level_requirements": [],
+        "bond_required": null,
+        "bond_years": null,
+        "bond_summary": null,
+        "warnings": [
+          {
+            "code": "DEADLINE_MISSING",
+            "field": "deadline",
+            "message": "Exact closing date is not stated in the captured snapshot."
+          }
+        ],
+        "ambiguous_conditions": []
+      },
+      "live_hybrid_pass": true,
+      "live_hybrid_note": "Matched expected study_level and bond constraints.",
+      "error": null,
+      "latency_ms": 4509.9
+    },
+    {
+      "case_id": "SL-BOND-05",
+      "group": "bond_schedule_only",
+      "input": "Example Education Scholarship\nExample Foundation\nIntake: 2026.\n\nFunding\nThe three-year service bond applies to undergraduate students only.",
+      "expected_study_level": null,
+      "expected_bond_required": true,
+      "expected_bond_years": 3,
+      "expected_desc": "No study_level requirement; bond_required=True, bond_years=3.",
+      "deterministic": {
+        "requirements": [],
+        "study_level_requirements": [],
+        "bond_required": true,
+        "bond_years": 3,
+        "bond_summary": "The three-year service bond applies to undergraduate students only.",
+        "warnings": [
+          {
+            "code": "DEADLINE_MISSING",
+            "field": "deadline",
+            "message": "Exact closing date is not stated in the captured snapshot."
+          }
+        ],
+        "ambiguous_conditions": []
+      },
+      "deterministic_pass": true,
+      "deterministic_note": "Matched expected study_level and bond constraints.",
+      "live_hybrid": {
+        "requirements": [],
+        "study_level_requirements": [],
+        "bond_required": true,
+        "bond_years": 3,
+        "bond_summary": "The three-year service bond applies to undergraduate students only.",
+        "warnings": [
+          {
+            "code": "DEADLINE_MISSING",
+            "field": "deadline",
+            "message": "Exact closing date is not stated in the captured snapshot."
+          }
+        ],
+        "ambiguous_conditions": []
+      },
+      "live_hybrid_pass": true,
+      "live_hybrid_note": "Matched expected study_level and bond constraints.",
+      "error": null,
+      "latency_ms": 3596.4
+    }
+  ]
+}

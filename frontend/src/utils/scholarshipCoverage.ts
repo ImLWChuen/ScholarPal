@@ -60,6 +60,178 @@ export function getCoverageTierBadgeVariant(
   return "info";
 }
 
+export type BondDisplayStatus = "bond_free" | "required" | "clarification" | "not_disclosed";
+
+export interface ResolvedBondPresentation {
+  status: BondDisplayStatus;
+  label: string;
+  badgeVariant: "success" | "warning" | "info" | null;
+  hasContradictoryBond: boolean;
+  bondYears: number | null;
+  bondRequired: boolean | null;
+  noteText: string | null;
+}
+
+const RELEVANT_BOND_TEXT_RE =
+  /\b(?:bond|bonds|bonded|bond[\s-]free|service\s+obligation|obligations?|serve|serving|ikatan|berkhidmat|kontrak\s+perkhidmatan)\b|服务合约|服務合約|服务协议|服務協議|服务期|服務期/i;
+
+const CONDITIONAL_OR_WAIVED_BOND_TEXT_RE =
+  /\b(?:unless|except\s+(?:when|if|for|where)|conditional\s+(?:upon|on)|conditioned\s+(?:upon|on)|(?:may|might|can|could)\s+be\s+waived|waiver|(?:subject\s+to|upon)\s+(?:approval|waiver|review|conditions?|terms)|optional|depending\s+on|depends\s+on|applicable\s+only\s+to|applies?\s+only\s+to|only\s+applies?\s+to|case[\s-]by[\s-]case|at\s+(?:the\s+)?discretion|for\s+the\s+first|between\s+\d+\s+and\s+\d+\s+years?|at\s+least\s+\d+\s+years?|minimum\s+(?:of\s+)?\d+\s+years?|conflict\w*|kecuali|melainkan|boleh\s+dikecualikan|tertakluk\s+kepada|bergantung\s+(?:kepada|pada)|hanya\s+(?:untuk|terpakai))\b|除非|可豁免|经批准|經批准|视情况而定|視情況而定|取决于|取決於|仅适用于|僅適用於/i;
+
+const BOND_YEAR_VALUE_RE = /\b(\d{1,2})\s*(?:-|\s)?(?:years?|tahun)\b|(\d{1,2})\s*年/gi;
+
+function hasMultipleDistinctBondDurations(text: string): boolean {
+  const uniqueYears = new Set<number>();
+  for (const m of text.matchAll(BOND_YEAR_VALUE_RE)) {
+    const rawNum = m[1] ?? m[2];
+    if (!rawNum) continue;
+    const n = Number(rawNum);
+    if (Number.isFinite(n) && n > 0 && n <= 15) {
+      uniqueYears.add(n);
+    }
+  }
+  return uniqueYears.size > 1;
+}
+
+export function isRelevantBondNote(text: string | null | undefined): boolean {
+  const cleaned = cleanText(text);
+  if (!cleaned) return false;
+  return RELEVANT_BOND_TEXT_RE.test(cleaned) || hasMultipleDistinctBondDurations(cleaned);
+}
+
+export function hasConditionalOrConflictingBondText(text: string | null | undefined): boolean {
+  const cleaned = cleanText(text);
+  if (!cleaned) return false;
+  return (
+    CONDITIONAL_OR_WAIVED_BOND_TEXT_RE.test(cleaned) ||
+    hasMultipleDistinctBondDurations(cleaned) ||
+    (/\bbond[\s-]free\b|\bno\s+(?:service\s+)?bond\b/i.test(cleaned) &&
+      /\b(?:must|required\s+to|obligated\s+to)\s+serve\b|\b\d{1,2}\s*(?:-|\s)?years?\s+(?:service\s+)?bond\b/i.test(
+        cleaned
+      ))
+  );
+}
+
+/**
+ * Shared service-bond presentation classifier used across catalogue, detail, and comparison views.
+ * Strictly enforces Rule 5: missing information stays unknown, generic notes never trigger bond
+ * clarification, and conditional, waived, contradictory, or scoped-conflict bonds resolve to
+ * "Requires Clarification".
+ */
+export function resolveBondPresentation(
+  input: {
+    bondRequired?: boolean | null;
+    bondYears?: number | null;
+    bondSummary?: string | null;
+    forceContradictory?: boolean;
+  },
+  options?: {
+    durationFormat?: "obligation" | "short";
+    unknownLabel?: string;
+  }
+): ResolvedBondPresentation {
+  const durationFormat = options?.durationFormat ?? "obligation";
+  const unknownLabel = options?.unknownLabel ?? "Not specified";
+  const explicitBondRequired =
+    typeof input.bondRequired === "boolean" ? input.bondRequired : null;
+  const bondYears = toFiniteNonNegativeNumber(input.bondYears);
+  const bondSummary = cleanText(input.bondSummary);
+  const relevantSummary = isRelevantBondNote(bondSummary) ? bondSummary : null;
+
+  const hasContradictoryBond =
+    Boolean(input.forceContradictory) ||
+    (explicitBondRequired === false && bondYears !== null && bondYears > 0) ||
+    (explicitBondRequired === true && bondYears === 0);
+
+  if (hasContradictoryBond) {
+    return {
+      status: "clarification",
+      label: "Requires Clarification",
+      badgeVariant: "info",
+      hasContradictoryBond: true,
+      bondYears,
+      bondRequired: null,
+      noteText: relevantSummary,
+    };
+  }
+
+  // Conditional negation, conditional waiver, or conflicting scoped durations must take
+  // priority over unconditional presentation even when duration or bondRequired is populated.
+  if (relevantSummary !== null && hasConditionalOrConflictingBondText(relevantSummary)) {
+    return {
+      status: "clarification",
+      label: "Requires Clarification",
+      badgeVariant: "info",
+      hasContradictoryBond: false,
+      bondYears: null,
+      bondRequired: explicitBondRequired,
+      noteText: relevantSummary,
+    };
+  }
+
+  if (explicitBondRequired === false || bondYears === 0) {
+    return {
+      status: "bond_free",
+      label: "Bond-Free",
+      badgeVariant: "success",
+      hasContradictoryBond: false,
+      bondYears,
+      bondRequired: false,
+      noteText: relevantSummary,
+    };
+  }
+
+  if (bondYears !== null && bondYears > 0) {
+    const label =
+      durationFormat === "short"
+        ? `${bondYears}-year bond`
+        : `${bondYears} ${bondYears === 1 ? "year" : "years"} obligation`;
+    return {
+      status: "required",
+      label,
+      badgeVariant: "warning",
+      hasContradictoryBond: false,
+      bondYears,
+      bondRequired: true,
+      noteText: relevantSummary,
+    };
+  }
+
+  if (explicitBondRequired === true) {
+    return {
+      status: "required",
+      label: "Bond Required",
+      badgeVariant: "warning",
+      hasContradictoryBond: false,
+      bondYears: null,
+      bondRequired: true,
+      noteText: relevantSummary,
+    };
+  }
+
+  if (relevantSummary !== null) {
+    return {
+      status: "clarification",
+      label: "Requires Clarification",
+      badgeVariant: "info",
+      hasContradictoryBond: false,
+      bondYears: null,
+      bondRequired: null,
+      noteText: relevantSummary,
+    };
+  }
+
+  return {
+    status: "not_disclosed",
+    label: unknownLabel,
+    badgeVariant: null,
+    hasContradictoryBond: false,
+    bondYears: null,
+    bondRequired: null,
+    noteText: null,
+  };
+}
+
 export interface ParsedScholarshipCoverage {
   coverageTier: CoverageTier | null;
   coverageTierLabel: string | null;
@@ -74,6 +246,8 @@ export interface ParsedScholarshipCoverage {
   bondRequired: boolean | null;
   bondYears: number | null;
   bondSummary: string | null;
+  bondStatus: BondDisplayStatus;
+  hasContradictoryBond: boolean;
   bondLabel: string;
   notes: string | null;
 }
@@ -236,23 +410,23 @@ export function parseScholarshipCoverage(
     }
   }
 
-  // Service bond duration & requirement status (Rule 5: unknown stays null, never coerced to 0)
+  // Service bond duration & requirement status (delegated to shared resolveBondPresentation)
   const bondYears = toFiniteNonNegativeNumber(raw.bond_years);
   const bondSummary = cleanText(raw.bond_summary);
-  const bondRequired =
-    typeof raw.bond_required === "boolean"
-      ? raw.bond_required
-      : bondYears !== null
-        ? bondYears > 0
-        : null;
-  let bondLabel = "Not specified";
-  if (bondYears !== null && bondYears > 0) {
-    bondLabel = `${bondYears} ${bondYears === 1 ? "year" : "years"} obligation`;
-  } else if (bondYears === 0 || bondRequired === false) {
-    bondLabel = "Bond-Free";
-  } else if (bondRequired === true || bondSummary !== null) {
-    bondLabel = "Bond Required";
-  }
+  const explicitBondRequired =
+    typeof raw.bond_required === "boolean" ? raw.bond_required : null;
+  const resolvedBond = resolveBondPresentation(
+    {
+      bondRequired: explicitBondRequired,
+      bondYears,
+      bondSummary,
+    },
+    { durationFormat: "obligation", unknownLabel: "Not specified" }
+  );
+  const hasContradictoryBond = resolvedBond.hasContradictoryBond;
+  const bondRequired = resolvedBond.bondRequired;
+  const bondStatus = resolvedBond.status;
+  const bondLabel = resolvedBond.label;
 
   const sourceExcerpt = cleanText(raw.source_excerpt);
   const explicitSummary = cleanText(raw.summary);
@@ -293,6 +467,8 @@ export function parseScholarshipCoverage(
     bondRequired,
     bondYears,
     bondSummary,
+    bondStatus,
+    hasContradictoryBond,
     bondLabel,
     notes,
   };

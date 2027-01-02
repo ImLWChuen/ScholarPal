@@ -1454,14 +1454,18 @@ export const ScholarshipDetailPage: React.FC = () => {
               <div className="spec-item">
                 <span className="spec-label">Service Bond:</span>
                 <span className="spec-val">
-                  {coverage.bondYears !== null && coverage.bondYears > 0 ? (
+                  {coverage.bondStatus === "clarification" ? (
+                    <Badge variant="info">{coverage.bondLabel}</Badge>
+                  ) : coverage.bondStatus === "bond_free" ? (
+                    <Badge variant="success">{coverage.bondLabel}</Badge>
+                  ) : coverage.bondStatus === "required" &&
+                    coverage.bondYears !== null &&
+                    coverage.bondYears > 0 ? (
                     <strong>{coverage.bondLabel}</strong>
-                  ) : coverage.bondYears === 0 || coverage.bondRequired === false ? (
-                    <Badge variant="success">Bond-Free</Badge>
-                  ) : coverage.bondRequired === true || coverage.bondSummary ? (
-                    <Badge variant="warning">Bond Required</Badge>
+                  ) : coverage.bondStatus === "required" ? (
+                    <Badge variant="warning">{coverage.bondLabel}</Badge>
                   ) : (
-                    "Not specified"
+                    coverage.bondLabel
                   )}
                 </span>
               </div>
