@@ -392,4 +392,91 @@ describe("Scholarship detail backend integration", () => {
     expect(sanitizeExternalPortalUrl("")).toBeNull();
     expect(sanitizeExternalPortalUrl(null)).toBeNull();
   });
+
+  it.each([
+    [
+      "explicit mandatory bond without duration",
+      { bond_required: true, bond_years: null, bond_summary: "Service bond applies upon graduation." },
+      "Bond Required",
+    ],
+    [
+      "explicit no bond",
+      { bond_required: false, bond_years: null, bond_summary: "No service bond required." },
+      "Bond-Free",
+    ],
+    [
+      "conditional obligation",
+      {
+        bond_required: null,
+        bond_years: null,
+        bond_summary: "No service bond is required unless the recipient studies overseas.",
+      },
+      "Requires Clarification",
+    ],
+    [
+      "conditional waiver",
+      {
+        bond_required: true,
+        bond_years: null,
+        bond_summary: "A service bond is required but may be waived subject to approval.",
+      },
+      "Requires Clarification",
+    ],
+    [
+      "contradictory evidence (bond_required=false with positive years)",
+      { bond_required: false, bond_years: 3, bond_summary: "Conflicting bond evidence." },
+      "Requires Clarification",
+    ],
+    [
+      "conflicting scoped durations",
+      {
+        bond_required: true,
+        bond_years: null,
+        bond_summary: "Service bond: 2 years for local students and 4 years for overseas students.",
+      },
+      "Requires Clarification",
+    ],
+    [
+      "mandatory bond with zero duration",
+      { bond_required: true, bond_years: 0 },
+      "Requires Clarification",
+    ],
+    [
+      "missing bond info with generic study location note",
+      { bond_required: null, bond_years: null, notes: "Study location: Malaysia" },
+      "Not specified",
+    ],
+  ] as const)(
+    "renders consistent R5 bond presentation on Overview tab for %s",
+    async (_label, coverageDetails, expectedBadgeText) => {
+      const user = userEvent.setup();
+      api.usePublishedScholarships.mockReturnValue({
+        data: [
+          {
+            ...sampleScholarship,
+            coverage_details: coverageDetails,
+          },
+        ],
+        isLoading: false,
+        isError: false,
+        error: null,
+        refetch: api.refetchList,
+      });
+
+      renderDetailPage();
+      await user.click(await screen.findByRole("button", { name: /Overview & Financial Terms/ }));
+
+      const serviceBondRow = screen.getByText("Service Bond:").closest(".spec-item");
+      expect(serviceBondRow).toBeTruthy();
+      expect(serviceBondRow?.textContent).toContain(expectedBadgeText);
+      if (expectedBadgeText === "Requires Clarification") {
+        expect(serviceBondRow?.textContent).not.toContain("Bond Required");
+        expect(serviceBondRow?.textContent).not.toContain("Bond-Free");
+      }
+      if (expectedBadgeText === "Not specified") {
+        expect(serviceBondRow?.textContent).not.toContain("Requires Clarification");
+        expect(serviceBondRow?.textContent).not.toContain("Bond Required");
+      }
+    },
+  );
 });

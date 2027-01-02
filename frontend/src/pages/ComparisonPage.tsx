@@ -47,6 +47,7 @@ import type {
 import {
   type CoverageTier,
   parseScholarshipCoverage,
+  resolveBondPresentation,
   sanitizeExternalPortalUrl,
 } from "../utils/scholarshipCoverage";
 
@@ -126,15 +127,22 @@ const EMPTY_OFFER_FORM: OfferFormState = {
   originalCoverageTerms: null,
 };
 
-function formatCurrency(amount: number | null | undefined, currency?: string | null): string {
+export function formatCurrency(
+  amount: number | null | undefined,
+  currency?: string | null,
+): string {
   if (amount === null || amount === undefined || !Number.isFinite(amount)) {
     return "Not disclosed";
   }
-  const code = (currency || "MYR").toUpperCase();
-  return `${code} ${amount.toLocaleString("en-MY", {
+  const formatted = amount.toLocaleString("en-MY", {
     minimumFractionDigits: amount % 1 === 0 ? 0 : 2,
     maximumFractionDigits: 2,
-  })}`;
+  });
+  const code = currency?.trim().toUpperCase();
+  if (!code) {
+    return `${formatted} (Currency unspecified)`;
+  }
+  return `${code} ${formatted}`;
 }
 
 function formatDeadline(iso: string | null | undefined): string {
@@ -775,7 +783,9 @@ export const ComparisonPage: React.FC = () => {
                 const app = appById.get(offer.application_id);
                 const label = app?.scholarship_title
                   ? `${app.scholarship_title} (Offer)`
-                  : `Award Offer (${offer.currency} ${offer.offer_amount ?? "TBA"})`;
+                  : offer.offer_amount !== null && offer.offer_amount !== undefined
+                    ? `Award Offer (${formatCurrency(offer.offer_amount, offer.currency)})`
+                    : `Award Offer (${offer.currency?.trim() ? `${offer.currency.trim().toUpperCase()} ` : ""}TBA)`;
                 return (
                   <div
                     key={offer.id}
@@ -1070,26 +1080,24 @@ export const ComparisonPage: React.FC = () => {
                       : parseScholarshipCoverage(
                           scholarshipById.get(opt.scholarship_id)?.coverage_details ?? null
                         );
+                  const bondNoteText = opt.bond_notes?.trim() || matchedCov.bondSummary || null;
+                  const resolvedBond = resolveBondPresentation(
+                    {
+                      bondRequired: matchedCov.bondRequired,
+                      bondYears: opt.bond_duration_years ?? matchedCov.bondYears,
+                      bondSummary: bondNoteText,
+                      forceContradictory: matchedCov.hasContradictoryBond,
+                    },
+                    { durationFormat: "short", unknownLabel: "Not disclosed" }
+                  );
                   return (
                     <td key={`${opt.item_type}:${opt.item_id}`}>
-                      {opt.bond_duration_years !== null &&
-                      opt.bond_duration_years !== undefined ? (
-                        opt.bond_duration_years === 0 ? (
-                          <Badge variant="success">Bond-Free (0 years)</Badge>
-                        ) : (
-                          <Badge variant="warning">
-                            {opt.bond_duration_years} year{opt.bond_duration_years === 1 ? "" : "s"}{" "}
-                            bond
-                          </Badge>
-                        )
-                      ) : matchedCov.bondRequired === false ? (
-                        <Badge variant="success">Bond-Free</Badge>
-                      ) : matchedCov.bondRequired === true || matchedCov.bondSummary ? (
-                        <Badge variant="warning">Bond Required</Badge>
+                      {resolvedBond.badgeVariant ? (
+                        <Badge variant={resolvedBond.badgeVariant}>{resolvedBond.label}</Badge>
                       ) : (
-                        <span className="text-muted">Not disclosed</span>
+                        <span className="text-muted">{resolvedBond.label}</span>
                       )}
-                      {opt.bond_notes && <p className="cell-note">{opt.bond_notes}</p>}
+                      {bondNoteText && <p className="cell-note">{bondNoteText}</p>}
                     </td>
                   );
                 })}

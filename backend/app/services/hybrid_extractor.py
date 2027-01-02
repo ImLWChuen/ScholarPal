@@ -28,12 +28,17 @@ from app.domain.extraction_review.schemas import (
 from app.services.deterministic_extractor import (
     _BM_FIELD_CANONICAL,
     _SCOPED_CGPA_OR_SPM_RE,
+    analyze_bond_evidence,
     extract_full_sentence_for_span,
+    extract_funding_currency_evidence,
     extract_structured_deterministically,
+    is_bond_schedule_only_sentence,
     is_cgpa_negated_or_waived,
+    is_clause_preference_only,
     is_nationality_negated_or_waived,
     is_preference_only,
     is_unrepresentable_cgpa_alternative,
+    split_clauses,
 )
 from app.services.source_excerpt import locate_excerpt
 
@@ -76,34 +81,321 @@ def _currency_present_in_snapshot(currency: str | None, snapshot_text: str) -> b
     if not currency:
         return False
     iso = currency.strip().upper()
-    if re.search(rf"\b{re.escape(iso)}\b", snapshot_text):
-        return True
-    if iso == "MYR" and re.search(r"\b(?:currency|mata\s+wang)\b", snapshot_text, re.IGNORECASE):
-        return bool(re.search(r"\b(?:RM|MYR)\b", snapshot_text))
-    return False
+    if iso == "RM":
+        iso = "MYR"
+    elif iso == "RMB":
+        iso = "CNY"
+    analysis = extract_funding_currency_evidence(snapshot_text)
+    if analysis.has_conflict:
+        return False
+    return iso in analysis.funding_currencies
 
 
 def _merge_coverage(
     det_cov: ExtractedCoverageDetails | None,
     llm_cov: ExtractedCoverageDetails | None,
     snapshot_text: str,
+    warnings_out: list[ExtractionWarning] | None = None,
 ) -> ExtractedCoverageDetails | None:
     if det_cov is None and llm_cov is None:
         return None
+
+    curr_analysis = extract_funding_currency_evidence(snapshot_text)
+    bond_analysis = analyze_bond_evidence(snapshot_text)
+
+    def _emit_cov_warning(field: str, message: str) -> None:
+        if warnings_out is not None:
+            warnings_out.append(
+                ExtractionWarning(
+                    code="EXTRACTION_DISAGREEMENT",
+                    severity="warning",
+                    field=field,
+                    message=message,
+                )
+            )
+
+    def _resolve_currency(det_curr: str | None, llm_curr: str | None) -> str | None:
+        norm_det = det_curr.strip().upper() if det_curr and det_curr.strip() else None
+        norm_llm = llm_curr.strip().upper() if llm_curr and llm_curr.strip() else None
+        if norm_llm == "RM":
+            norm_llm = "MYR"
+        elif norm_llm == "RMB":
+            norm_llm = "CNY"
+
+        if curr_analysis.has_conflict:
+            _emit_cov_warning(
+                "coverage.currency",
+                curr_analysis.conflict_reason
+                or (
+                    "Multiple funding currencies detected "
+                    f"({', '.join(curr_analysis.funding_currencies)}); "
+                    "currency left unspecified for administrator review."
+                ),
+            )
+            return None
+
+        resolved_det = norm_det or curr_analysis.currency
+        if resolved_det is not None:
+            if norm_llm is not None and norm_llm != resolved_det:
+                _emit_cov_warning(
+                    "coverage.currency",
+                    (
+                        f"Deterministic funding currency ({resolved_det}) disagreed with LLM "
+                        f"({norm_llm}); retained source-grounded currency."
+                    ),
+                )
+            return resolved_det
+
+        if norm_llm is not None and _currency_present_in_snapshot(norm_llm, snapshot_text):
+            return norm_llm
+        return None
+
+    def _resolve_bond(
+        det_req: bool | None,
+        det_yrs: int | None,
+        det_sum: str | None,
+        llm_req: bool | None,
+        llm_yrs: int | None,
+        llm_sum: str | None,
+    ) -> tuple[bool | None, int | None, str | None]:
+        if bond_analysis.is_conditional:
+            if llm_req is not None or llm_yrs is not None:
+                _emit_cov_warning(
+                    "coverage.bond",
+                    (
+                        "Source describes a conditional, optional, or scoped service bond; "
+                        "rejected unconditional LLM bond assertion for admin review."
+                    ),
+                )
+            return None, None, det_sum or bond_analysis.bond_summary or llm_sum
+
+        resolved_req = det_req if det_req is not None else bond_analysis.bond_required
+        resolved_det_yrs = (
+            None
+            if (bond_analysis.has_duration_conflict or bond_analysis.is_duration_uncertain)
+            else (det_yrs if det_yrs is not None else bond_analysis.bond_years)
+        )
+
+        if resolved_req is not None:
+            if llm_req is not None and llm_req != resolved_req:
+                _emit_cov_warning(
+                    "coverage.bond_required",
+                    (
+                        f"Deterministic bond_required ({resolved_req}) disagreed with LLM "
+                        f"({llm_req}); retained source-grounded bond status."
+                    ),
+                )
+            if resolved_req is False:
+                if llm_yrs is not None:
+                    _emit_cov_warning(
+                        "coverage.bond_years",
+                        f"Source negates service bond; rejected LLM bond_years ({llm_yrs}).",
+                    )
+                return False, None, det_sum or bond_analysis.bond_summary or llm_sum
+            # resolved_req is True
+            if bond_analysis.has_duration_conflict or bond_analysis.is_duration_uncertain:
+                if llm_yrs is not None:
+                    _emit_cov_warning(
+                        "coverage.bond_years",
+                        (
+                            "Source bond duration is conflicting, ranged, or minimum-qualified; "
+                            f"rejected fixed LLM bond_years ({llm_yrs})."
+                        ),
+                    )
+                return True, None, det_sum or bond_analysis.bond_summary or llm_sum
+            if resolved_det_yrs is not None:
+                if llm_yrs is not None and llm_yrs != resolved_det_yrs:
+                    _emit_cov_warning(
+                        "coverage.bond_years",
+                        (
+                            f"Deterministic bond_years ({resolved_det_yrs}) disagreed with LLM "
+                            f"({llm_yrs}); retained source-grounded duration."
+                        ),
+                    )
+                return True, resolved_det_yrs, det_sum or bond_analysis.bond_summary or llm_sum
+            if llm_yrs is not None:
+                _emit_cov_warning(
+                    "coverage.bond_years",
+                    (
+                        "Source did not confirm a numeric bond duration; "
+                        f"rejected unsupported LLM bond_years ({llm_yrs})."
+                    ),
+                )
+            return True, None, det_sum or bond_analysis.bond_summary or llm_sum
+
+        # No confirmed bond evidence in snapshot: never fabricate True or False
+        if not bond_analysis.has_bond_mention:
+            if llm_req is not None or llm_yrs is not None:
+                _emit_cov_warning(
+                    "coverage.bond",
+                    (
+                        "Snapshot contains no service bond information; "
+                        "rejected unsupported LLM bond value to preserve unknown state."
+                    ),
+                )
+            return None, None, det_sum
+
+        return None, None, det_sum or bond_analysis.bond_summary or llm_sum
+
+    def _resolve_monthly_fields(
+        det_allow: float | None,
+        det_stip: float | None,
+        llm_allow: float | None,
+        llm_stip: float | None,
+    ) -> tuple[float | None, float | None]:
+        # 1. Conflicting or ranged monthly amounts in source -> clear BOTH fields
+        if curr_analysis.has_allowance_amount_conflict:
+            if llm_allow is not None or llm_stip is not None:
+                _emit_cov_warning(
+                    "coverage.monthly_allowance",
+                    (
+                        "Multiple conflicting or ranged monthly allowance amounts detected; "
+                        "rejected LLM monthly_allowance/monthly_stipend for admin review."
+                    ),
+                )
+            return None, None
+
+        # 2. Annual-only source -> never allow LLM monthly division via either field
+        if curr_analysis.has_annual_only_amount and curr_analysis.monthly_allowance is None:
+            if llm_allow is not None or llm_stip is not None:
+                _emit_cov_warning(
+                    "coverage.monthly_allowance",
+                    (
+                        "Source states an annual/lump-sum amount without a monthly allowance; "
+                        "rejected inferred LLM monthly_allowance/monthly_stipend."
+                    ),
+                )
+            return None, None
+
+        # 3. Contradictory values across deterministic allowance vs stipend
+        if (
+            det_allow is not None
+            and det_stip is not None
+            and abs(float(det_allow) - float(det_stip)) > 1e-6
+        ):
+            _emit_cov_warning(
+                "coverage.monthly_allowance",
+                (
+                    f"Contradictory monthly_allowance ({det_allow}) and monthly_stipend "
+                    f"({det_stip}) detected; cleared both fields for admin review."
+                ),
+            )
+            return None, None
+
+        resolved_det = (
+            det_allow
+            if det_allow is not None
+            else (det_stip if det_stip is not None else curr_analysis.monthly_allowance)
+        )
+        if resolved_det is not None:
+            disagreed_vals = [
+                v
+                for v in (llm_allow, llm_stip)
+                if v is not None and abs(float(v) - float(resolved_det)) > 1e-6
+            ]
+            if disagreed_vals:
+                _emit_cov_warning(
+                    "coverage.monthly_allowance",
+                    (
+                        f"Deterministic monthly allowance ({resolved_det}) disagreed with LLM "
+                        f"({disagreed_vals[0]}); retained source-grounded allowance."
+                    ),
+                )
+            if det_allow is not None or curr_analysis.monthly_allowance is not None:
+                safe_stip = (
+                    det_stip
+                    if det_stip is not None
+                    else (
+                        llm_stip
+                        if (
+                            llm_stip is not None
+                            and abs(float(llm_stip) - float(resolved_det)) <= 1e-6
+                        )
+                        else None
+                    )
+                )
+                return resolved_det, safe_stip
+            return None, resolved_det
+
+        # 4. LLM-only monthly values: reject contradictory allowance vs stipend
+        if (
+            llm_allow is not None
+            and llm_stip is not None
+            and abs(float(llm_allow) - float(llm_stip)) > 1e-6
+        ):
+            _emit_cov_warning(
+                "coverage.monthly_allowance",
+                (
+                    f"LLM returned contradictory monthly_allowance ({llm_allow}) and "
+                    f"monthly_stipend ({llm_stip}); cleared both fields for admin review."
+                ),
+            )
+            return None, None
+        return llm_allow, llm_stip
+
     if det_cov is None:
         assert llm_cov is not None
-        safe_currency = (
-            llm_cov.currency
-            if _currency_present_in_snapshot(llm_cov.currency, snapshot_text)
-            else None
+        safe_currency = _resolve_currency(None, llm_cov.currency)
+        safe_monthly, safe_stipend = _resolve_monthly_fields(
+            None, None, llm_cov.monthly_allowance, llm_cov.monthly_stipend
         )
-        return llm_cov.model_copy(update={"currency": safe_currency})
+        b_req, b_yrs, b_sum = _resolve_bond(
+            None,
+            None,
+            None,
+            llm_cov.bond_required,
+            llm_cov.bond_years,
+            llm_cov.bond_summary,
+        )
+        return llm_cov.model_copy(
+            update={
+                "currency": safe_currency,
+                "monthly_allowance": safe_monthly,
+                "monthly_stipend": safe_stipend,
+                "bond_required": b_req,
+                "bond_years": b_yrs,
+                "bond_summary": b_sum,
+            }
+        )
     if llm_cov is None:
-        return det_cov
+        safe_currency = _resolve_currency(det_cov.currency, None)
+        safe_monthly, safe_stipend = _resolve_monthly_fields(
+            det_cov.monthly_allowance, det_cov.monthly_stipend, None, None
+        )
+        b_req, b_yrs, b_sum = _resolve_bond(
+            det_cov.bond_required,
+            det_cov.bond_years,
+            det_cov.bond_summary,
+            None,
+            None,
+            None,
+        )
+        return det_cov.model_copy(
+            update={
+                "currency": safe_currency,
+                "monthly_allowance": safe_monthly,
+                "monthly_stipend": safe_stipend,
+                "bond_required": b_req,
+                "bond_years": b_yrs,
+                "bond_summary": b_sum,
+            }
+        )
 
-    currency = det_cov.currency
-    if currency is None and _currency_present_in_snapshot(llm_cov.currency, snapshot_text):
-        currency = llm_cov.currency
+    currency = _resolve_currency(det_cov.currency, llm_cov.currency)
+    monthly_allowance, monthly_stipend = _resolve_monthly_fields(
+        det_cov.monthly_allowance,
+        det_cov.monthly_stipend,
+        llm_cov.monthly_allowance,
+        llm_cov.monthly_stipend,
+    )
+    bond_required, bond_years, bond_summary = _resolve_bond(
+        det_cov.bond_required,
+        det_cov.bond_years,
+        det_cov.bond_summary,
+        llm_cov.bond_required,
+        llm_cov.bond_years,
+        llm_cov.bond_summary,
+    )
 
     summary = det_cov.summary or llm_cov.summary
     if llm_cov.summary and (
@@ -117,16 +409,11 @@ def _merge_coverage(
         summary=summary,
         currency=currency,
         tuition=det_cov.tuition or llm_cov.tuition,
-        monthly_allowance=(
-            det_cov.monthly_allowance
-            if det_cov.monthly_allowance is not None
-            else llm_cov.monthly_allowance
-        ),
-        bond_required=(
-            det_cov.bond_required if det_cov.bond_required is not None else llm_cov.bond_required
-        ),
-        bond_years=det_cov.bond_years if det_cov.bond_years is not None else llm_cov.bond_years,
-        bond_summary=det_cov.bond_summary or llm_cov.bond_summary,
+        monthly_allowance=monthly_allowance,
+        monthly_stipend=monthly_stipend,
+        bond_required=bond_required,
+        bond_years=bond_years,
+        bond_summary=bond_summary,
         other_benefits=benefits,
         notes=det_cov.notes or llm_cov.notes,
     )
@@ -236,17 +523,46 @@ def _merge_documents(
     return merged, warnings
 
 
+_AMBIG_LEADING_CONJ_RE = re.compile(
+    r"^(?:(?:and|but|with|while|whereas|however|dan|tetapi|namun|manakala)\s+|"
+    r"(?:但|但是|不过|不過|并且|並且|并|並|且))",
+    re.IGNORECASE,
+)
+
+
+def _canonical_ambig_key(excerpt: str | None) -> str:
+    norm = _norm_text(excerpt).strip(" .,;。；，")
+    norm = _AMBIG_LEADING_CONJ_RE.sub("", norm).strip(" .,;。；，")
+    return norm
+
+
 def _merge_ambiguous(
     det_ambig: list[ExtractedAmbiguousCondition],
     llm_ambig: list[ExtractedAmbiguousCondition],
 ) -> list[ExtractedAmbiguousCondition]:
     merged: list[ExtractedAmbiguousCondition] = []
-    seen: set[str] = set()
+    canonical_keys: list[str] = []
     for cond in [*det_ambig, *llm_ambig]:
-        key = _norm_text(cond.source_excerpt)
-        if not key or key in seen:
+        key = _canonical_ambig_key(cond.source_excerpt)
+        if not key:
             continue
-        seen.add(key)
+        if key in canonical_keys:
+            continue
+        # Suppress duplicate when an already-retained preference clause is contained in a broader
+        # full-sentence duplicate (or replace broader entry with the tighter clause).
+        superseded = False
+        for idx, existing_key in enumerate(canonical_keys):
+            if existing_key in key and is_clause_preference_only(existing_key):
+                superseded = True
+                break
+            if key in existing_key and is_clause_preference_only(key):
+                canonical_keys[idx] = key
+                merged[idx] = cond
+                superseded = True
+                break
+        if superseded:
+            continue
+        canonical_keys.append(key)
         merged.append(cond)
     return merged
 
@@ -335,6 +651,100 @@ def _field_supported_by_contexts(value: Any, contexts: list[str]) -> bool:
     return False
 
 
+def _clause_matches_numeric_value(clause: str, value: Any) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    target = float(value)
+    for m in re.finditer(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?", clause):
+        try:
+            num = float(m.group(0).replace(",", ""))
+        except ValueError:
+            continue
+        if abs(num - target) < 1e-6:
+            return True
+    return False
+
+
+def _clause_supports_requirement(clause: str, req: ExtractedRequirement) -> bool:
+    if req.type == RequirementType.ACADEMIC_CGPA:
+        if _clause_matches_numeric_value(clause, req.value):
+            return True
+        return False
+    if req.type in _NUMERIC_REQUIREMENT_TYPES:
+        if _clause_matches_numeric_value(clause, req.value):
+            return True
+        return False
+    if req.type == RequirementType.ACADEMIC_CGPA_OR_SPM:
+        return bool(_CGPA_EVIDENCE_RE.search(clause) or _SPM_EVIDENCE_RE.search(clause))
+    if req.type == RequirementType.NATIONALITY:
+        return bool(_NATIONALITY_EVIDENCE_RE.search(clause))
+    if req.type == RequirementType.STATE_OF_ORIGIN:
+        return bool(isinstance(req.value, str) and req.value.casefold() in clause.casefold())
+    if req.type == RequirementType.STUDY_LEVEL:
+        return bool(_STUDY_LEVEL_EVIDENCE_RE.search(clause))
+    if req.type == RequirementType.FIELD_OF_STUDY:
+        return _field_supported_by_contexts(req.value, [clause])
+    if req.type == RequirementType.STEM_FIELD:
+        return bool(re.search(r"\bstem\b", clause, re.IGNORECASE))
+    if req.type == RequirementType.SUBJECTIVE_REQUIREMENT:
+        return bool(_SUBJECTIVE_EVIDENCE_RE.search(clause) or is_clause_preference_only(clause))
+    return True
+
+
+def _is_requirement_preference_only(
+    req: ExtractedRequirement,
+    contexts: list[str],
+    excerpt: str,
+) -> tuple[bool, str]:
+    """
+    Determine at clause granularity whether `req` originates from a preference-only clause,
+    preserving mandatory requirements that share a sentence with an unrelated preference.
+    """
+    # If the excerpt itself is a single preference-only clause, respect it directly.
+    if excerpt and len(split_clauses(excerpt)) == 1 and is_clause_preference_only(excerpt):
+        return True, excerpt.strip()
+
+    for ctx in contexts:
+        clauses = [c_text for _, _, c_text in split_clauses(ctx)]
+        if not clauses:
+            continue
+        if len(clauses) == 1:
+            if is_clause_preference_only(clauses[0]):
+                return True, clauses[0]
+            continue
+
+        matching = [c for c in clauses if _clause_supports_requirement(c, req)]
+        if matching:
+            if any(not is_clause_preference_only(c) for c in matching):
+                return False, ""
+            return True, matching[0]
+
+        # Numeric requirement whose number isn't in any clause (e.g. LLM guessed B40 = 4850):
+        # fall back to checking whether the clause mentioning the domain cue is preference-only.
+        if req.type in {
+            RequirementType.HOUSEHOLD_INCOME,
+            RequirementType.HOUSEHOLD_INCOME_MAX,
+        }:
+            inc_clauses = [
+                c
+                for c in clauses
+                if re.search(
+                    r"\b(?:income|b40|pendapatan|keluarga|financially|low-income)\b|低收入|家庭",
+                    c,
+                    re.IGNORECASE,
+                )
+            ]
+            if inc_clauses:
+                if any(not is_clause_preference_only(c) for c in inc_clauses):
+                    return False, ""
+                return True, inc_clauses[0]
+
+        if is_preference_only(ctx):
+            return True, ctx
+
+    return False, ""
+
+
 def _guard_llm_requirement(
     req: ExtractedRequirement,
     snapshot_text: str,
@@ -347,8 +757,9 @@ def _guard_llm_requirement(
     - Rejects negated, waived, or evidence-unsupported claims (e.g. nationality without
       citizenship evidence, study_level without study-level wording, hallucinated fields, or
       zero-threshold/non-academic `academic_cgpa_or_spm`).
-    - Reclassifies preference-only statements and unrepresentable CGPA alternatives into
-      `ambiguous_out` for human review rather than dropping legitimate context silently.
+    - Reclassifies preference-only clauses and unrepresentable CGPA alternatives into
+      `ambiguous_out` for human review rather than dropping legitimate context silently, while
+      preserving mandatory clauses in mixed sentences.
     - Normalizes single-metric `academic_cgpa_or_spm` to `academic_cgpa`/`academic_spm` and
       `field_of_study == 'STEM'` to `stem_field` so they reconcile cleanly with deterministic rules.
     """
@@ -366,10 +777,11 @@ def _guard_llm_requirement(
         has_spm = any(_SPM_EVIDENCE_RE.search(c) for c in contexts)
 
         if cgpa is not None and spm is not None and spm >= 1 and has_cgpa and has_spm:
-            if any(is_preference_only(c) for c in contexts):
+            is_pref, pref_excerpt = _is_requirement_preference_only(req, contexts, excerpt)
+            if is_pref:
                 ambiguous_out.append(
                     ExtractedAmbiguousCondition(
-                        source_excerpt=context or excerpt,
+                        source_excerpt=pref_excerpt or context or excerpt,
                         reason=(
                             "Academic alternative is stated as a preference rather than a "
                             "mandatory eligibility requirement."
@@ -419,10 +831,43 @@ def _guard_llm_requirement(
             return None
         if contexts and not any(_NATIONALITY_EVIDENCE_RE.search(c) for c in contexts):
             return None
+        is_pref, pref_excerpt = _is_requirement_preference_only(req, contexts, excerpt)
+        if is_pref:
+            ambiguous_out.append(
+                ExtractedAmbiguousCondition(
+                    source_excerpt=pref_excerpt or context or excerpt,
+                    reason=(
+                        "Citizenship condition is stated as a preference rather than a "
+                        "mandatory eligibility requirement."
+                    ),
+                    suggested_type=RequirementType.NATIONALITY,
+                    study_level_scope=req.study_level_scope,
+                )
+            )
+            return None
+        return req
+
+    if req.type == RequirementType.STATE_OF_ORIGIN:
+        is_pref, pref_excerpt = _is_requirement_preference_only(req, contexts, excerpt)
+        if is_pref:
+            ambiguous_out.append(
+                ExtractedAmbiguousCondition(
+                    source_excerpt=pref_excerpt or context or excerpt,
+                    reason=(
+                        "Geographical preference preserved for administrator review rather "
+                        "than converted into a mandatory state-of-origin requirement."
+                    ),
+                    suggested_type=RequirementType.STATE_OF_ORIGIN,
+                    study_level_scope=req.study_level_scope,
+                )
+            )
+            return None
         return req
 
     if req.type == RequirementType.STUDY_LEVEL:
         if contexts and not any(_STUDY_LEVEL_EVIDENCE_RE.search(c) for c in contexts):
+            return None
+        if contexts and all(is_bond_schedule_only_sentence(c) for c in contexts):
             return None
         return req
 
@@ -442,15 +887,30 @@ def _guard_llm_requirement(
             )
         if contexts and not _field_supported_by_contexts(req.value, contexts):
             return None
+        is_pref, pref_excerpt = _is_requirement_preference_only(req, contexts, excerpt)
+        if is_pref:
+            ambiguous_out.append(
+                ExtractedAmbiguousCondition(
+                    source_excerpt=pref_excerpt or context or excerpt,
+                    reason=(
+                        "Field preference preserved for administrator review rather than "
+                        "converted into a mandatory field restriction."
+                    ),
+                    suggested_type=RequirementType.FIELD_OF_STUDY,
+                    study_level_scope=req.study_level_scope,
+                )
+            )
+            return None
         return req
 
     if req.type == RequirementType.ACADEMIC_CGPA:
         if any(is_cgpa_negated_or_waived(c) for c in contexts):
             return None
-        if any(is_preference_only(c) for c in contexts):
+        is_pref, pref_excerpt = _is_requirement_preference_only(req, contexts, excerpt)
+        if is_pref:
             ambiguous_out.append(
                 ExtractedAmbiguousCondition(
-                    source_excerpt=context or excerpt,
+                    source_excerpt=pref_excerpt or context or excerpt,
                     reason=(
                         "CGPA threshold is stated as a preference rather than a "
                         "mandatory eligibility requirement."
@@ -478,10 +938,11 @@ def _guard_llm_requirement(
         return req
 
     if req.type in _NUMERIC_REQUIREMENT_TYPES:
-        if any(is_preference_only(c) for c in contexts):
+        is_pref, pref_excerpt = _is_requirement_preference_only(req, contexts, excerpt)
+        if is_pref:
             ambiguous_out.append(
                 ExtractedAmbiguousCondition(
-                    source_excerpt=context or excerpt,
+                    source_excerpt=pref_excerpt or context or excerpt,
                     reason=(
                         "Condition is stated as a preference rather than a mandatory "
                         "eligibility requirement."
@@ -494,10 +955,11 @@ def _guard_llm_requirement(
         return req
 
     if req.type == RequirementType.SUBJECTIVE_REQUIREMENT:
-        if any(is_preference_only(c) for c in contexts):
+        is_pref, pref_excerpt = _is_requirement_preference_only(req, contexts, excerpt)
+        if is_pref:
             ambiguous_out.append(
                 ExtractedAmbiguousCondition(
-                    source_excerpt=context or excerpt,
+                    source_excerpt=pref_excerpt or context or excerpt,
                     reason=(
                         "Unquantified preference or priority statement preserved for "
                         "administrative review."
@@ -883,9 +1345,8 @@ def merge_deterministic_and_llm_extraction(
         deadline = llm.deadline if llm.deadline.date() == det.deadline.date() else det.deadline
     else:
         deadline = det.deadline if det.deadline is not None else llm.deadline
-    coverage = _merge_coverage(det.coverage, llm.coverage, snapshot_text)
-
     warnings: list[ExtractionWarning] = []
+    coverage = _merge_coverage(det.coverage, llm.coverage, snapshot_text, warnings)
     guarded_ambiguous: list[ExtractedAmbiguousCondition] = []
 
     guarded_llm_reqs: list[ExtractedRequirement] = []
